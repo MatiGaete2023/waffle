@@ -395,6 +395,8 @@ pub fn calcular_en_periodo(
         corte,
         emision,
         tribunales: tribunales_elegidos,
+        // Con «todos», el resumen incluye también los tribunales consultados sin registros.
+        consultados: tribunales_disponibles(carpetas).unwrap_or_default(),
         registros: Vec::new(),
         observaciones: Vec::new(),
         lecturas: Vec::new(),
@@ -408,7 +410,8 @@ pub fn calcular_en_periodo(
 
     // -- lotes de registros (`_lote`)
     let mut consultas: Vec<ConsultaMeta4> = Vec::new();
-    let mut vistas: HashMap<(String, String, String), String> = HashMap::new();
+    // Identidad de cada consulta por carpeta de lote (no por nombre: varias carpetas pueden llamarse igual).
+    let mut vistas: HashMap<(String, String, String), (PathBuf, String)> = HashMap::new();
     let mut lotes: Vec<(String, Lote)> = Vec::new();
     for carpeta in expandir_lotes(carpetas)? {
         let nombre = etiqueta(&carpeta);
@@ -453,12 +456,12 @@ pub fn calcular_en_periodo(
                 texto(&seleccion, "modality"),
             );
             if !clave.0.is_empty() {
-                if let Some(previo) = vistas.get(&clave).filter(|p| **p != nombre) {
+                if let Some((_, previo)) = vistas.get(&clave).filter(|(c, _)| *c != carpeta) {
                     return Err(format!(
                         "La consulta {nombre_consulta} está en dos lotes ({previo} y {nombre}). Quita uno de los dos para no duplicar registros."
                     ));
                 }
-                vistas.insert(clave, nombre.clone());
+                vistas.insert(clave, (carpeta.clone(), nombre.clone()));
             }
             let evidencia = if manifiesto["archivos"].as_array().is_none_or(Vec::is_empty) {
                 if let Some(pdf) = manifiesto["evidencia"]["archivo"].as_str() {
@@ -745,6 +748,47 @@ mod tests {
             std::fs::write(ruta, t).unwrap();
         }
         (base, lote, bitacoras)
+    }
+
+    #[test]
+    fn un_lote_de_varias_pestanas_se_cuenta_una_vez_aunque_traiga_sus_partes() {
+        let (base, lote, bitacoras) = lote_residencia("varias-pestanas");
+        let corte = NaiveDate::from_ymd_opt(2026, 10, 8).unwrap();
+        let solo = calcular(std::slice::from_ref(&lote), std::slice::from_ref(&bitacoras), corte, corte, &[]).unwrap();
+        // Como el descargador con varias pestañas: la parte de cada pestaña queda dentro del lote, con el mismo nombre.
+        let parte = lote.join("Pestana-1").join("lote");
+        std::fs::create_dir_all(&parte).unwrap();
+        for entrada in std::fs::read_dir(&lote).unwrap().flatten().filter(|e| e.path().is_file()) {
+            std::fs::copy(entrada.path(), parte.join(entrada.file_name())).unwrap();
+        }
+        assert_eq!(expandir_lotes(std::slice::from_ref(&lote)).unwrap(), std::slice::from_ref(&lote), "las partes no son lotes aparte");
+        let con_partes = calcular(std::slice::from_ref(&lote), std::slice::from_ref(&bitacoras), corte, corte, &[]).unwrap();
+        assert_eq!(con_partes.registros.len(), solo.registros.len());
+        assert_eq!(con_partes.lotes, ["lote"]);
+        // Dos carpetas distintas con el mismo nombre y las mismas consultas se rechazan en vez de sumarse.
+        let otra = base.join("copia").join("lote");
+        std::fs::create_dir_all(&otra).unwrap();
+        for entrada in std::fs::read_dir(&lote).unwrap().flatten().filter(|e| e.path().is_file()) {
+            std::fs::copy(entrada.path(), otra.join(entrada.file_name())).unwrap();
+        }
+        let error = calcular(&[lote, otra], &[bitacoras], corte, corte, &[]).unwrap_err();
+        assert!(error.contains("dos lotes"), "{error}");
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn el_resumen_lista_los_tribunales_consultados_aunque_no_tengan_registros() {
+        let (base, lote, bitacoras) = lote_residencia("consultados");
+        let corte = NaiveDate::from_ymd_opt(2026, 10, 8).unwrap();
+        let mut m = calcular(&[lote], &[bitacoras], corte, corte, &[]).unwrap();
+        assert_eq!(m.consultados, ["TOMÉ"]);
+        // Con «todos», un tribunal consultado sin registros aparece con ceros en el resumen.
+        m.consultados.push("LAJA");
+        let filas = flow_meta4::salida::resumen(&m);
+        let nombres: Vec<String> = filas.iter().map(|f| f["TRIBUNAL"].as_str().unwrap().to_string()).collect();
+        assert_eq!(nombres, ["LAJA", "TOMÉ", "TOTAL"]);
+        assert_eq!(filas[0]["TOTAL REGISTROS"], 0);
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]

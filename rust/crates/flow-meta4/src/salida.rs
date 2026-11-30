@@ -200,7 +200,7 @@ pub fn resumen(m: &Meta4) -> Vec<BTreeMap<&'static str, Value>> {
         .iter()
         .filter(|t| match &m.tribunales {
             Some(elegidos) => elegidos.contains(t),
-            None => conteos.contains_key(**t),
+            None => conteos.contains_key(**t) || m.consultados.contains(t),
         })
         .map(|t| t.to_string())
         .collect();

@@ -247,7 +247,7 @@ pub fn cargar(registros: &Path) -> Result<Regeneracion, String> {
         avisos.push(format!("{sin_clasificar} registros sin clasificación siguen fuera de la planilla."));
     }
     let meta = Meta4 {
-        desde, corte, emision, tribunales, registros: registros_revisados, observaciones: Vec::new(),
+        desde, corte, emision, tribunales, consultados: Vec::new(), registros: registros_revisados, observaciones: Vec::new(),
         lecturas: controles, sin_bitacoras, filtros, lotes, avisos, fuentes: Vec::new(), hojas_previas,
     };
     Ok(Regeneracion { meta, bitacoras, huella_registros: libro.sha256 })

@@ -32,7 +32,7 @@ fn meta() -> flow_meta4::Meta4 {
     ];
     flow_meta4::Meta4 {
         desde: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
-        corte: fecha(), emision: fecha(), tribunales: None,
+        corte: fecha(), emision: fecha(), tribunales: None, consultados: Vec::new(),
         registros: vec![flow_meta4::Registro4 {
             lista: "Cumplimiento", categoria: Some("Residencia"), tribunal: Some("TOMÉ"),
             columnas, archivo: "captura.xls".into(), lote: "Lote ficticio".into(),

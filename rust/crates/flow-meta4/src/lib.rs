@@ -196,6 +196,8 @@ pub struct Meta4 {
     pub emision: NaiveDate,
     /// Tribunales incluidos; None = todos.
     pub tribunales: Option<Vec<&'static str>>,
+    /// Tribunales consultados en los lotes. Con «todos», el resumen los lista aunque no tengan registros.
+    pub consultados: Vec<&'static str>,
     pub registros: Vec<Registro4>,
     pub observaciones: Vec<ObservacionMes>,
     pub lecturas: Vec<Lectura>,
@@ -236,8 +238,13 @@ fn es_salida(nombre: &str) -> bool {
 }
 
 fn buscar_lotes(carpeta: &Path, profundidad: usize, hallados: &mut Vec<PathBuf>) {
-    if carpeta.join("resumen.json").is_file() && !hallados.iter().any(|h| h == carpeta) {
-        hallados.push(carpeta.to_path_buf());
+    if carpeta.join("resumen.json").is_file() {
+        if !hallados.iter().any(|h| h == carpeta) {
+            hallados.push(carpeta.to_path_buf());
+        }
+        // Un lote no contiene otros lotes: las sub-carpetas de un lote descargado con varias pestañas
+        // (`Pestana-N/…`) son sus partes, ya incorporadas al lote, y no se cuentan otra vez.
+        return;
     }
     if profundidad == 0 {
         return;
@@ -544,6 +551,7 @@ pub fn calcular(carpetas: &[PathBuf], corte: NaiveDate, emision: NaiveDate, eleg
         corte,
         emision,
         tribunales: tribunales_elegidos,
+        consultados: Vec::new(),
         registros: Vec::new(),
         observaciones: Vec::new(),
         lecturas: Vec::new(),

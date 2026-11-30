@@ -522,3 +522,11 @@ E-R3 · Meta 4: contraste ampliado (`92ab9c1`, CI Windows verde, run 45656558813
 - Hecho: `meta4::tribunales_disponibles` solo lista los tribunales con consultas en los lotes cargados; `tribunal()` reconoce Cabrero en sus variantes («Juzgado de Letras y Garantía de Cabrero», «Jgdo L y G de Cabrero»…), comprobado localmente.
 - Cambio: `meta4_ui.rs` nombra en ámbar los tribunales oficiales sin consultas («16 de 17… Sin consultas en los lotes cargados: CABRERO»). Sin cambio de reglas ni cálculo.
 - Pendiente: confirmar con el lote del usuario por qué no trae Cabrero (no elegido, ausente del catálogo SITFA o consulta fallida).
+
+## 2026-11-30 · Meta 4: partes de pestañas contadas dos veces y tribunales sin registros
+
+- Síntoma (usuario): informe Meta 4 con 5 lotes del mismo nombre y menos tribunales de los consultados.
+- Causa (reproducida): un lote de varias pestañas guarda sus partes en `Pestana-N/<mismo nombre>/`; `expandir_lotes` las tomaba como lotes y el control de duplicados comparaba por nombre, así que cada registro se contaba dos veces (prueba: 2 → 4).
+- Cambio: `flow_meta4::buscar_lotes` no desciende dentro de un lote; `meta4::calcular` identifica cada consulta por carpeta (dos carpetas con las mismas consultas se rechazan). `Meta4.consultados`: con «todos», el resumen lista los tribunales consultados aunque tengan cero registros.
+- Pruebas: `un_lote_de_varias_pestanas_se_cuenta_una_vez_aunque_traiga_sus_partes` (falla sin el cambio), `el_resumen_lista_los_tribunales_consultados_aunque_no_tengan_registros`; app 132 + 159 + 1, `flow-meta4` en verde, verificadores en verde.
+- Pendiente: regenerar el Meta 4 de noviembre con el ejecutable nuevo y comparar.
