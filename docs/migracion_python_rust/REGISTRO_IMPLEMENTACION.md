@@ -515,3 +515,10 @@ E-R3 · Meta 4: contraste ampliado (`92ab9c1`, CI Windows verde, run 45656558813
 - `paquete::Opciones`: `historias_extra`, `historicos_extra`; `combinar_historias`.
 - Pruebas: `bitacoras_repartidas_entre_pestanas_dan_el_mismo_paquete_y_se_pueden_retomar` (mismas tablas que con una pestaña; retomar sin releer), `historias_de_partes_se_combinan_…`; `cargo test` 130 + 159 + 1, clippy sin hallazgos nuevos, verificadores en verde.
 - Pendiente: SITFA real con 2–4 pestañas; medir tiempos y carga.
+
+## 2026-11-30 · Meta 4: tribunales ausentes visibles
+
+- Síntoma (usuario): Meta 4 lista 16 tribunales, falta CABRERO.
+- Hecho: `meta4::tribunales_disponibles` solo lista los tribunales con consultas en los lotes cargados; `tribunal()` reconoce Cabrero en sus variantes («Juzgado de Letras y Garantía de Cabrero», «Jgdo L y G de Cabrero»…), comprobado localmente.
+- Cambio: `meta4_ui.rs` nombra en ámbar los tribunales oficiales sin consultas («16 de 17… Sin consultas en los lotes cargados: CABRERO»). Sin cambio de reglas ni cálculo.
+- Pendiente: confirmar con el lote del usuario por qué no trae Cabrero (no elegido, ausente del catálogo SITFA o consulta fallida).

@@ -471,6 +471,20 @@ impl Meta4Vista {
                         ui.add_enabled(!self.ocupado, egui::Checkbox::new(s, *t));
                     }
                 });
+                // Solo se listan los tribunales con consultas en los lotes cargados: los ausentes se nombran.
+                let faltan: Vec<&str> = flow_meta4::tribunales::TRIBUNALES
+                    .into_iter()
+                    .filter(|t| !self.tribunales.iter().any(|(p, _)| p == t))
+                    .collect();
+                if !faltan.is_empty() {
+                    ui.label(RichText::new(format!(
+                        "{} de {} tribunales. Sin consultas en los lotes cargados: {}. Meta 4 no los cuenta; \
+                         inclúyelos en el lote de registros del Descargador y vuelve a cargarlo.",
+                        self.tribunales.len(),
+                        flow_meta4::tribunales::TRIBUNALES.len(),
+                        faltan.join(", ")
+                    )).color(p.amber));
+                }
             }
         });
         ui.add_space(8.0);
