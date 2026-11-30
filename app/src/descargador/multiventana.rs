@@ -1,15 +1,15 @@
 //! Conexión de hasta tres pestañas. El contexto de las bitácoras y la evidencia
 //! visible permanecen en el puente principal; cada lote compatible reparte consultas enteras.
 use super::{
-    flujo_csmp, lote, paquete, piloto, Alcance, Catalogo, Edicion, Perfil, PlanLote, Puente,
-    Seleccion, TODAS_LAS_MEDIDAS,
+    flujo_csmp, lote, paquete, piloto, Alcance, Catalogo, Edicion, Pantalla, Perfil, PlanLote,
+    Puente, Seleccion, TODAS_LAS_MEDIDAS,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub struct Conexion {
     pub principal: Arc<Puente>,
@@ -36,9 +36,18 @@ impl lote::Conexion for Conexion {
     ) -> Option<Result<Vec<Value>, String>> {
         let puentes = [&self.principal, &self.adicionales[0], &self.adicionales[1]];
         let puentes = &puentes[..solicitud.plan.consultas.len().min(puentes.len())];
-        let planes = repartir(solicitud.plan, puentes.len());
-        match preparar(puentes, &planes, solicitud) {
-            Ok(canales) => Some(ejecutar_preparado(&canales, &planes, solicitud, emitir)),
+        match preparar(puentes, solicitud, ESPERA_RECONEXION, emitir) {
+            Ok(canales) if canales.len() > 1 => {
+                let planes = repartir(solicitud.plan, canales.len());
+                Some(ejecutar_preparado(&canales, &planes, solicitud, emitir))
+            }
+            Ok(_) => {
+                emitir(lote::Evento::Aviso(
+                    "Ninguna pestaña adicional respondió. Se continúa con la pestaña principal."
+                        .into(),
+                ));
+                None
+            }
             Err(e) if solicitud.cancelar.load(Ordering::SeqCst) => Some(Err(e)),
             Err(e) => {
                 emitir(lote::Evento::Aviso(format!(
@@ -47,6 +56,28 @@ impl lote::Conexion for Conexion {
                 None
             }
         }
+    }
+}
+
+/// Tiempo que se espera a una pestaña adicional que dejó de consultar antes de repartir sin ella.
+const ESPERA_RECONEXION: Duration = Duration::from_secs(15);
+
+/// Lo que `preparar` necesita de una conexión de pestaña. `Puente` en producción; ficticia en pruebas.
+pub(super) trait Pestana: Sync {
+    fn conexion(&self) -> &(dyn lote::Conexion + Sync);
+    fn conectada(&self) -> bool;
+    fn catalogo_de(&self, pantalla: Pantalla) -> Result<Catalogo, String>;
+}
+
+impl Pestana for Arc<Puente> {
+    fn conexion(&self) -> &(dyn lote::Conexion + Sync) {
+        self.as_ref()
+    }
+    fn conectada(&self) -> bool {
+        self.conectado()
+    }
+    fn catalogo_de(&self, pantalla: Pantalla) -> Result<Catalogo, String> {
+        self.catalogo(Edicion::Integral, pantalla)
     }
 }
 
@@ -94,52 +125,86 @@ fn seleccion(p: &Perfil) -> Seleccion {
     s
 }
 
-fn preparar<'a>(
-    puentes: &[&'a Arc<Puente>],
-    partes: &[PlanLote],
+fn esperar_conexion(p: &dyn Pestana, espera: Duration, cancelar: &AtomicBool) -> bool {
+    let limite = Instant::now() + espera;
+    loop {
+        if p.conectada() {
+            return true;
+        }
+        if cancelar.load(Ordering::SeqCst) || Instant::now() >= limite {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn comprobar(
+    p: &dyn Pestana,
+    n: usize,
     solicitud: &lote::Solicitud<'_>,
+    espera: Duration,
+    documentos: &mut BTreeSet<String>,
+) -> Result<Catalogo, String> {
+    if !esperar_conexion(p, espera, solicitud.cancelar) {
+        return Err(format!("La pestaña {n} está desconectada."));
+    }
+    // Comprobar documentos distintos antes de navegar en una pestaña auxiliar.
+    p.conexion()
+        .llamar("catalog", json!({}), Duration::from_secs(10))
+        .map_err(|e| format!("Pestaña {n} · {e}"))?;
+    let caps = p
+        .conexion()
+        .llamar(
+            "capabilities",
+            json!({"documento_piloto": true}),
+            Duration::from_secs(10),
+        )
+        .map_err(|e| format!("Pestaña {n} · {e}"))?;
+    piloto::registrar_documento(&caps, documentos).map_err(|e| format!("Pestaña {n} · {e}"))?;
+    let catalogo = p
+        .catalogo_de(solicitud.catalogo.pantalla)
+        .map_err(|e| format!("Pestaña {n} · {e}"))?;
+    // Cada pestaña admitida debe poder ejecutar cualquier consulta del plan: el reparto
+    // depende de cuántas respondan.
+    if solicitud.plan.consultas.iter().any(|q| {
+        catalogo
+            .preparar(Edicion::Integral, &seleccion(q))
+            .as_ref()
+            .ok()
+            != Some(q)
+    }) {
+        return Err(format!(
+            "La pestaña {n} no tiene el mismo alcance disponible."
+        ));
+    }
+    Ok(catalogo)
+}
+
+/// Comprueba las pestañas. La principal es obligatoria; una adicional que no responde se
+/// excluye con un aviso y el lote se reparte entre las que quedan.
+pub(super) fn preparar<'a, P: Pestana>(
+    puentes: &[&'a P],
+    solicitud: &lote::Solicitud<'_>,
+    espera: Duration,
+    emitir: &mut dyn FnMut(lote::Evento),
 ) -> Result<Vec<Canal<'a>>, String> {
     let mut documentos = BTreeSet::new();
-    for (i, p) in puentes.iter().enumerate() {
-        if solicitud.cancelar.load(Ordering::SeqCst) {
-            return Err("Descarga cancelada.".into());
-        }
-        if !p.conectado() {
-            return Err(format!("La pestaña {} está desconectada.", i + 1));
-        }
-        // Comprobar documentos distintos antes de navegar en una pestaña auxiliar.
-        p.llamar("catalog", json!({}), Duration::from_secs(10))
-            .map_err(|e| format!("Pestaña {} · {e}", i + 1))?;
-        let caps = p
-            .llamar(
-                "capabilities",
-                json!({"documento_piloto": true}),
-                Duration::from_secs(10),
-            )
-            .map_err(|e| format!("Pestaña {} · {e}", i + 1))?;
-        piloto::registrar_documento(&caps, &mut documentos)?;
-    }
     let mut canales = Vec::with_capacity(puentes.len());
-    for (i, (&p, parte)) in puentes.iter().zip(partes).enumerate() {
+    for (i, &p) in puentes.iter().enumerate() {
         if solicitud.cancelar.load(Ordering::SeqCst) {
             return Err("Descarga cancelada.".into());
         }
-        let catalogo = p
-            .catalogo(Edicion::Integral, solicitud.catalogo.pantalla)
-            .map_err(|e| format!("Pestaña {} · {e}", i + 1))?;
-        if parte.consultas.iter().any(|q| {
-            catalogo
-                .preparar(Edicion::Integral, &seleccion(q))
-                .as_ref()
-                .ok()
-                != Some(q)
-        }) {
-            return Err(format!(
-                "La pestaña {} no tiene el mismo alcance disponible.",
-                i + 1
-            ));
+        let espera = if i == 0 { Duration::ZERO } else { espera };
+        match comprobar(p, i + 1, solicitud, espera, &mut documentos) {
+            Ok(catalogo) => canales.push((p.conexion(), catalogo)),
+            Err(e) if i == 0 => return Err(e),
+            Err(e) => emitir(lote::Evento::Aviso(format!(
+                "{e} Se reparte sin esa pestaña."
+            ))),
         }
-        canales.push((p.as_ref() as &(dyn lote::Conexion + Sync), catalogo));
+    }
+    if solicitud.cancelar.load(Ordering::SeqCst) {
+        return Err("Descarga cancelada.".into());
     }
     Ok(canales)
 }
@@ -422,13 +487,49 @@ mod pruebas {
     struct Ficticio {
         sitio: Mutex<sitfa_ficticio::SitfaFicticio>,
         fallar: bool,
+        conectada: bool,
+        documento: &'static str,
+    }
+    impl Ficticio {
+        fn nuevo(pantalla: &'static str, conectada: bool, documento: &'static str) -> Self {
+            Ficticio {
+                sitio: Mutex::new(sitfa_ficticio::SitfaFicticio::nuevo(pantalla, &[])),
+                fallar: false,
+                conectada,
+                documento,
+            }
+        }
     }
     impl lote::Conexion for Ficticio {
         fn llamar(&self, comando: &str, payload: Value, plazo: Duration) -> Result<Value, String> {
             if self.fallar && comando == "lock" {
                 return Err("Falla sintética de conexión.".into());
             }
+            match comando {
+                "catalog" => return Ok(json!({})),
+                "capabilities" => {
+                    return Ok(json!({
+                        "tipo": "CSMP_RUS_CAPACIDADES", "version": "2.9.0", "escritura_rus": false,
+                        "protocolos": { "bitacoras_lectura": 1, "descarga_conjunta": 1, "pdf_seleccion": 1,
+                            "pdf_copia_fija": 1, "calendario_lectura": 1, "historia_lectura": 1,
+                            "historico_lectura": 2, "search_and_download": 1 },
+                        "flow_rust_version": "2.11.1", "documento_piloto": self.documento
+                    }))
+                }
+                _ => {}
+            }
             self.sitio.lock().unwrap().llamar(comando, payload, plazo)
+        }
+    }
+    impl Pestana for Ficticio {
+        fn conexion(&self) -> &(dyn lote::Conexion + Sync) {
+            self
+        }
+        fn conectada(&self) -> bool {
+            self.conectada
+        }
+        fn catalogo_de(&self, pantalla: Pantalla) -> Result<Catalogo, String> {
+            Ok(sitfa_ficticio::catalogo(pantalla.codigo()))
         }
     }
 
@@ -457,8 +558,8 @@ mod pruebas {
         let n = plan.consultas.len().min(3);
         let sesiones: Vec<_> = (0..n)
             .map(|i| Ficticio {
-                sitio: Mutex::new(sitfa_ficticio::SitfaFicticio::nuevo(pantalla, &[])),
                 fallar: fallar && i == 0,
+                ..Ficticio::nuevo(pantalla, true, "ficticio")
             })
             .collect();
         let canales: Vec<Canal<'_>> = sesiones
@@ -523,6 +624,105 @@ mod pruebas {
             2
         );
         assert_eq!(lote::pendientes(&carpeta).unwrap().selecciones.len(), 2);
+        let _ = std::fs::remove_dir_all(raiz);
+    }
+
+    #[test]
+    fn pestana_adicional_sin_respuesta_se_excluye_y_el_lote_se_reparte_entre_las_demas() {
+        let pantalla = "seguimiento";
+        let catalogo = sitfa_ficticio::catalogo(pantalla);
+        let seleccion = SeleccionLote {
+            tribunales: vec!["901".into(), "902".into()],
+            modalidades: vec!["1".into(), "2".into()],
+            pestanas: vec!["Espera".into()],
+            fechas: Some(("2026-10-01".parse().unwrap(), "2026-10-30".parse().unwrap())),
+            ..Default::default()
+        };
+        let plan = catalogo.planificar(Edicion::Integral, &seleccion).unwrap();
+        assert_eq!(plan.consultas.len(), 4);
+        let raiz = lote::carpeta_nueva(
+            &std::env::temp_dir().join("flow-sintetico-multiventana-exclusion"),
+        )
+        .unwrap();
+        let cancelar = AtomicBool::new(false);
+        let opciones = lote::Opciones {
+            evidencia: false,
+            ..Default::default()
+        };
+        let solicitud = lote::Solicitud {
+            catalogo: &catalogo,
+            edicion: Edicion::Integral,
+            plan: &plan,
+            destino: &raiz,
+            opciones: &opciones,
+            cancelar: &cancelar,
+        };
+        let principal = Ficticio::nuevo(pantalla, true, "doc-1");
+        let caida = Ficticio::nuevo(pantalla, false, "doc-2");
+        let tercera = Ficticio::nuevo(pantalla, true, "doc-3");
+        let mut avisos = Vec::new();
+        let canales = preparar(
+            &[&principal, &caida, &tercera],
+            &solicitud,
+            Duration::ZERO,
+            &mut |e| {
+                if let lote::Evento::Aviso(t) = e {
+                    avisos.push(t);
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(canales.len(), 2);
+        assert_eq!(avisos.len(), 1);
+        assert!(
+            avisos[0].contains("pestaña 2 está desconectada")
+                && avisos[0].contains("sin esa pestaña"),
+            "{avisos:?}"
+        );
+        let mut carpeta = None;
+        let salida = ejecutar_preparado(
+            &canales,
+            &repartir(&plan, canales.len()),
+            &solicitud,
+            &mut |e| {
+                if let lote::Evento::Carpeta(ruta) = e {
+                    carpeta = Some(ruta);
+                }
+            },
+        );
+        assert_eq!(salida.unwrap().len(), 4);
+        let lote = paquete::cargar_lote(&carpeta.unwrap()).unwrap();
+        assert_eq!(lote.resumen["pestanas_conectadas"], 2);
+        assert_eq!(lote.consultas.len(), 4);
+
+        // La misma pestaña SITFA conectada con dos códigos se excluye igual que una caída.
+        let repetida = Ficticio::nuevo(pantalla, true, "doc-1");
+        let mut avisos = Vec::new();
+        let canales = preparar(
+            &[&principal, &repetida, &tercera],
+            &solicitud,
+            Duration::ZERO,
+            &mut |e| {
+                if let lote::Evento::Aviso(t) = e {
+                    avisos.push(t);
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(canales.len(), 2);
+        assert!(avisos[0].contains("misma pestaña"), "{avisos:?}");
+
+        // Sin la principal no hay reparto: el llamador vuelve a la conexión principal o informa el error.
+        let principal_caida = Ficticio::nuevo(pantalla, false, "doc-1");
+        let error = preparar(
+            &[&principal_caida, &tercera],
+            &solicitud,
+            Duration::ZERO,
+            &mut |_| {},
+        )
+        .err()
+        .unwrap();
+        assert!(error.contains("pestaña 1 está desconectada"), "{error}");
         let _ = std::fs::remove_dir_all(raiz);
     }
 }

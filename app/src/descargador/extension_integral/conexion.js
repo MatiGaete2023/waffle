@@ -149,10 +149,32 @@ async function execute(command,payload={}) {
   }
   throw failure("SCREEN_OPEN");
 }
+// Chrome no debe descartar esta pestaña de conexión mientras está enlazada: al descartarla, el
+// descargador deja de recibir consultas y la marca como desconectada.
+async function protegerConexion(proteger) {
+  try {const propia=await chrome.tabs.getCurrent();if(propia?.id)await chrome.tabs.update(propia.id,{autoDiscardable:!proteger});}
+  catch (_) {}
+}
+// Un corte breve del enlace local no termina la conexión: se reintenta antes de rendirse.
+async function nextTask() {
+  const hasta=Date.now()+60000;
+  for(let aviso=false;;) {
+    try {
+      const task=await bridge("/next");
+      if(aviso)status("Conectado. Se recuperó el enlace con el descargador. Mantén abierta esta pestaña.");
+      return task;
+    } catch (error) {
+      if(!running||!["LOCAL_UNREACHABLE","LOCAL_TIMEOUT"].includes(error?.code)||Date.now()>=hasta)throw error;
+      aviso=true;status("Se interrumpió el enlace con el descargador. Reintentando…");
+      await new Promise(resolve=>setTimeout(resolve,1000));
+    }
+  }
+}
 async function disconnect() {
   running=false;
   if (frameId!==null) {try {await execute("unlock");} catch (_) {}}
   try {await chrome.tabs.update(tabId,{autoDiscardable:true});} catch (_) {}
+  await protegerConexion(false);
   key=null;endpoint=null;frameId=null;connecting=false;
   byId("connect").disabled=false;byId("disconnect").disabled=true;byId("code").disabled=false;
 }
@@ -168,6 +190,7 @@ byId("connect").addEventListener("click",async()=>{
     // Validar el enlace local no depende de que Seguimiento ya esté abierto.
     const enlace=await bridge("/connect",{});puenteRust=Number.isInteger(enlace.parallel);
     running=true;connecting=false;byId("code").value="";
+    await protegerConexion(true);
     byId("connect").disabled=true;byId("disconnect").disabled=false;
     status("Conectado. Vuelve al Descargador: las opciones se cargan solas. Mantén abierta esta pestaña.");
     // El puente es la autoridad del despacho. Con Flow Python (sin `parallel`) permanece secuencial.
@@ -199,7 +222,7 @@ byId("connect").addEventListener("click",async()=>{
     try {
       while(running&&!fallo){
         if(activos.size>=(degradado?1:tope)){await Promise.race(activos);continue;}
-        const task=await bridge("/next");
+        const task=await nextTask();
         if(!running||fallo)break;
         tope=Number.isInteger(task.parallel)?Math.max(1,Math.min(3,task.parallel)):1;
         if(task.idle)continue;

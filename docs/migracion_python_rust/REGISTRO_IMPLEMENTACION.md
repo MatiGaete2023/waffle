@@ -491,3 +491,10 @@ E-R3 · Meta 4: contraste ampliado (`92ab9c1`, CI Windows verde, run 45656558813
 - `CONTINUACION.md` reescrito: resumen, reparto, capacidades observadas de cada ejecutor (Terra sin `cargo`), procedimiento, lecciones y prompt del orquestador nuevo.
 - Pendiente al relevo: cerrar E-Q11 con el run 45740546126 y lanzar una entrega nueva.
 
+## 2026-11-30 · Desconexión de pestañas adicionales en tres pestañas
+
+- Síntoma (usuario): con tres pestañas, «La pestaña 3 está desconectada. Se continúa con la pestaña principal.»; terminó con dos.
+- Causas en código: `Puente::conectado` exigía una consulta `/next` en 20 s, pero con tope 1 la extensión no consulta mientras ejecuta una tarea; un error transitorio de `/next` terminaba la conexión para siempre; la pestaña `conexion.html` podía ser descartada por Chrome; `multiventana::preparar` abandonaba todo el reparto por una sola pestaña adicional.
+- Cambio: `puente.rs` cuenta como conectada una tarea tomada dentro de su plazo; `multiventana.rs` espera 15 s y excluye con aviso la pestaña adicional que no responde, repartiendo entre las restantes; extensión Integral 2.11.2 (`conexion.js`) reintenta `/next` 60 s y fija `autoDiscardable:false` en su pestaña.
+- Pruebas: `tarea_larga_en_curso_no_cuenta_como_desconexion`, `pestana_adicional_sin_respuesta_se_excluye_y_el_lote_se_reparte_entre_las_demas`; `cargo test` local 127 + 159 + 1 en verde.
+- Pendiente: validar en SITFA real; CI de este commit.

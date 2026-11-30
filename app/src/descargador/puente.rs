@@ -82,6 +82,9 @@ impl Despacho {
             ahora.saturating_duration_since(*inicio) <= *plazo + Duration::from_secs(90)
         });
     }
+    fn tarea_en_plazo(&self) -> bool {
+        self.en_vuelo.values().any(|(_, inicio, plazo)| inicio.elapsed() <= *plazo)
+    }
     fn admite(&self, comando: &str) -> bool {
         self.en_vuelo.is_empty() || (lectura_paralela(comando) && self.en_vuelo.values().all(|(p, _, _)| *p) && self.en_vuelo.len() < self.limite())
     }
@@ -669,12 +672,15 @@ impl Puente {
         format!("{}-{}", self.puerto, self.estado.codigo)
     }
 
-    /// La extensión se conectó y sigue consultando.
+    /// La extensión se conectó y sigue consultando, o tiene una tarea tomada dentro de su plazo.
+    /// Con tope 1 la extensión no consulta `/next` mientras ejecuta una tarea: una búsqueda SITFA
+    /// de más de `VIGENCIA_CONEXION` no significa que la pestaña se haya desconectado.
     pub fn conectado(&self) -> bool {
-        !self.estado.cerrado.load(Ordering::SeqCst)
-            && tomar(&self.estado.origen).is_some()
-            && tomar(&self.estado.visto)
-                .is_some_and(|t| t.elapsed() < VIGENCIA_CONEXION)
+        if self.estado.cerrado.load(Ordering::SeqCst) || tomar(&self.estado.origen).is_none() {
+            return false;
+        }
+        let reciente = tomar(&self.estado.visto).is_some_and(|t| t.elapsed() < VIGENCIA_CONEXION);
+        reciente || tomar(&self.estado.despacho).tarea_en_plazo()
     }
 
     pub(super) fn llamar(
@@ -852,6 +858,25 @@ mod tests {
         d.en_vuelo.insert("sintetica".into(), (true, Instant::now(), Duration::from_secs(30)));
         assert!(!d.admite("history_open"));
         d.resultado(true); assert_eq!(d.limite(), 1);
+    }
+
+    #[test]
+    fn tarea_larga_en_curso_no_cuenta_como_desconexion() {
+        let p = Puente::abrir().unwrap();
+        let origen = format!("chrome-extension://{}", "a".repeat(32));
+        assert_eq!(pedir(&p, "POST", "/connect", &origen, &json!({})).0, 200);
+        assert!(p.conectado());
+        // Sin consultas recientes y sin tarea tomada: desconectada.
+        *tomar(&p.estado.visto) = Some(Instant::now() - VIGENCIA_CONEXION - Duration::from_secs(1));
+        assert!(!p.conectado());
+        // La extensión tomó una búsqueda que sigue dentro de su plazo: conectada aunque no consulte `/next`.
+        tomar(&p.estado.despacho).en_vuelo.insert("busqueda".into(), (false, Instant::now() - Duration::from_secs(40), Duration::from_secs(75)));
+        assert!(p.conectado());
+        // Vencido el plazo de esa tarea, vuelve a contar solo la última consulta.
+        tomar(&p.estado.despacho).en_vuelo.insert("busqueda".into(), (false, Instant::now() - Duration::from_secs(80), Duration::from_secs(75)));
+        assert!(!p.conectado());
+        p.cerrar();
+        assert!(!p.conectado());
     }
 
     #[test]
