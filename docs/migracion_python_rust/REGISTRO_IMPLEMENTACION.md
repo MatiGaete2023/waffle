@@ -506,3 +506,12 @@ E-R3 · Meta 4: contraste ampliado (`92ab9c1`, CI Windows verde, run 45656558813
 - Cambio (`conexion.js`): clasificación del rechazo, comprobación y recarga de pestaña descartada, catálogo marco principal → todos los marcos con 3 intentos, redescubrimiento de marco, `autoDiscardable:false` en SITFA durante la conexión, `documento_piloto = pestana-<tabId>`. `puente.rs`: textos por código. Piloto y multiventana: hasta 4 conexiones y etapa (`catálogo`/`capacidades`) en el error.
 - Pruebas: `cada_codigo_de_acceso_a_la_pestana_tiene_su_propio_texto`, multiventana con 4 pestañas (3/4 al fallar una), `extension.rs` con 2.11.3 y claves de `conexion.js`; `cargo test` 128 + 159 + 1 y verificadores en verde.
 - No adoptado del informe: archivo `acceso.js`, botón «Renovar código», versión real y pestaña atada en `/connect` (cambia protocolo), `flujo.json` en prelectura fallida. Pendiente: SITFA real; bitácoras repartidas.
+
+## 2026-11-30 · Bitácoras, historia e histórico repartidos entre pestañas
+
+- Pedido del usuario: paquetes con todos los datos usando varias pestañas; sin paridad Python, funcionando en Rust/Windows.
+- `lote::Conexion::pestanas_bitacoras` (multiventana: pestañas comprobadas, tope de lectura igual a la principal; reenviado por `ReusoConsultas`).
+- `flujo_paquete`: `dividir_alcance`, cola de partes por pestaña (`bitacoras_repartidas`), `partes_guardadas` para retomar, `combinar_diarios`, libro conjunto `Bitacoras_RUS`. Sin reparto (o retomando uno sin pestañas) se mantiene el camino de una conexión.
+- `paquete::Opciones`: `historias_extra`, `historicos_extra`; `combinar_historias`.
+- Pruebas: `bitacoras_repartidas_entre_pestanas_dan_el_mismo_paquete_y_se_pueden_retomar` (mismas tablas que con una pestaña; retomar sin releer), `historias_de_partes_se_combinan_…`; `cargo test` 130 + 159 + 1, clippy sin hallazgos nuevos, verificadores en verde.
+- Pendiente: SITFA real con 2–4 pestañas; medir tiempos y carga.

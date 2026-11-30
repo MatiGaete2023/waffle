@@ -801,6 +801,10 @@ pub struct Opciones {
     pub emparejar: bool,
     pub historia: Option<PathBuf>,
     pub historico: Option<PathBuf>,
+    /// Historias de otras partes del mismo lote de bitácoras (lectura repartida entre pestañas).
+    pub historias_extra: Vec<PathBuf>,
+    /// Carpetas de bitácoras de otras partes con su Ingreso Histórico.
+    pub historicos_extra: Vec<PathBuf>,
     pub meses: u32,
     pub avisos: Vec<(String, String)>,
     /// `consolidated`: el libro «Para CSMP» dentro del paquete; si el lote no es apto, el paquete sale sin él y la
@@ -810,7 +814,10 @@ pub struct Opciones {
 
 impl Default for Opciones {
     fn default() -> Self {
-        Self { bitacoras: Vec::new(), emparejar: false, historia: None, historico: None, meses: 4, avisos: Vec::new(), consolidado: false }
+        Self {
+            bitacoras: Vec::new(), emparejar: false, historia: None, historico: None, historias_extra: Vec::new(),
+            historicos_extra: Vec::new(), meses: 4, avisos: Vec::new(), consolidado: false,
+        }
     }
 }
 
@@ -1447,6 +1454,26 @@ fn contexto_anterior(anteriores: &[Value]) -> Vec<Value> {
     salida
 }
 
+/// Une el estado de dos lecturas de historia del mismo lote repartido: completa solo si ambas lo son.
+fn combinar_historias(estado: &mut Value, otro: &Value) {
+    if otro["estado"] != "COMPLETA" {
+        estado["estado"] = otro["estado"].clone();
+    }
+    for clave in ["vinculos", "errores_listado"] {
+        if let Some(mas) = otro[clave].as_array() {
+            if !estado[clave].is_array() {
+                estado[clave] = json!([]);
+            }
+            estado[clave].as_array_mut().unwrap().extend(mas.iter().cloned());
+        }
+    }
+    if let (Some(a), Some(b)) = (estado["causas"].as_object_mut(), otro["causas"].as_object()) {
+        for (k, v) in b {
+            a.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+    }
+}
+
 fn nombre_lote(manifiesto: &Path) -> String {
     let r = manifiesto.canonicalize().unwrap_or_else(|_| manifiesto.to_path_buf());
     r.parent().and_then(Path::parent).and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
@@ -1868,6 +1895,7 @@ pub fn empaquetar_lote(
         meses,
         avisos: avisos.to_vec(),
         consolidado,
+        ..Default::default()
     };
     let e = exportar_con(&[carpeta.to_path_buf()], destino, &opciones)?;
     let historico_incompleto = e.historico_incompleto;
@@ -1937,15 +1965,23 @@ pub fn exportar_con(carpetas: &[PathBuf], destino: &Path, op: &Opciones) -> Resu
         huella += &json_python(&json!(hashes), false);
         huella += if op.emparejar { "MATCH" } else { "ALL" };
     }
-    let historia = op.historia.as_deref().map(cargar_historias_con_huella).transpose()?;
+    let mut historia = op.historia.as_deref().map(cargar_historias_con_huella).transpose()?;
+    if let Some((estado, causas, hash)) = historia.as_mut() {
+        for extra in &op.historias_extra {
+            let (otro, mas, h) = cargar_historias_con_huella(extra)?;
+            combinar_historias(estado, &otro);
+            causas.extend(mas);
+            hash.push_str(&h);
+        }
+    }
     if let Some((_, _, hash)) = &historia {
         huella += &format!("HISTORIA{hash}");
     }
     let mut entradas_historico: Option<Vec<Value>> = None;
-    if let Some(h) = &op.historico {
+    for h in op.historico.iter().chain(if op.historico.is_some() { op.historicos_extra.iter() } else { [].iter() }) {
         let manifiesto = h.join(super::historico::MANIFIESTO);
         let estado = if !manifiesto.exists() {
-            entradas_historico = Some(Vec::new());
+            entradas_historico.get_or_insert_with(Vec::new);
             "AUSENTE".to_string()
         } else {
             match dentro(h, super::historico::MANIFIESTO).and_then(|r| leer_archivo_acotado(&r, LOTE_MAX)).and_then(|b| {
@@ -1953,7 +1989,7 @@ pub fn exportar_con(carpetas: &[PathBuf], destino: &Path, op: &Opciones) -> Resu
                 super::historico::cargar(h, &ahora).map(|e| (sha256(&b), e))
             }) {
                 Ok((s, e)) => {
-                    entradas_historico = Some(e);
+                    entradas_historico.get_or_insert_with(Vec::new).extend(e);
                     s
                 }
                 Err(_) => "INVALIDO".to_string(),
@@ -2194,7 +2230,9 @@ pub fn exportar_con(carpetas: &[PathBuf], destino: &Path, op: &Opciones) -> Resu
         exportar_escritos(causas, &lote, &mut d, &capturada);
     }
     if let Some(h) = &op.historico {
-        let pendientes = historico_pendientes(&op.bitacoras, h, entradas_historico.as_deref());
+        let pendientes = std::iter::once(h)
+            .chain(&op.historicos_extra)
+            .any(|h| historico_pendientes(&op.bitacoras, h, entradas_historico.as_deref()));
         exportar_historico(entradas_historico.as_deref(), &mut d, &capturada, pendientes);
     }
     let cobertura_de = |d: &Datos, pantallas: &[&str]| agregar(d.filas("consultas").iter()
@@ -2241,6 +2279,17 @@ pub fn exportar_con(carpetas: &[PathBuf], destino: &Path, op: &Opciones) -> Resu
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn historias_de_partes_se_combinan_y_solo_quedan_completas_si_todas_lo_son() {
+        let mut a = json!({"estado": "COMPLETA", "vinculos": [{"clave": "a"}], "errores_listado": [], "causas": {"a": {}}});
+        let b = json!({"estado": "INCOMPLETA", "vinculos": [{"clave": "b"}], "errores_listado": [{"error": "X"}], "causas": {"b": {}}});
+        combinar_historias(&mut a, &b);
+        assert_eq!(a["estado"], "INCOMPLETA");
+        assert_eq!(a["vinculos"].as_array().unwrap().len(), 2);
+        assert_eq!(a["errores_listado"].as_array().unwrap().len(), 1);
+        assert_eq!(a["causas"].as_object().unwrap().len(), 2);
+    }
+
     use super::*;
     use base64::Engine;
 

@@ -376,6 +376,320 @@ fn alcance_guardado(raiz: &Path, estado: &Value) -> Result<LoteBitacoras, String
     Err(SIN_ALCANCE.into())
 }
 
+/// Divide el alcance de bitácoras en hasta `n` partes por la dimensión con más valores (tribunales primero en empate).
+/// Cada parte es un lote de bitácoras completo: su pestaña consulta el listado y lee sus filas.
+fn dividir_alcance(alcance: &LoteBitacoras, n: usize) -> Vec<LoteBitacoras> {
+    let largos = [alcance.tribunales.len(), alcance.modalidades.len(), alcance.pestanas.len()];
+    let mut dimension = 0;
+    for (i, largo) in largos.iter().enumerate() {
+        if *largo > largos[dimension] {
+            dimension = i;
+        }
+    }
+    let partes = n.min(largos[dimension]);
+    if partes < 2 {
+        return vec![alcance.clone()];
+    }
+    let valores = match dimension {
+        0 => &alcance.tribunales,
+        1 => &alcance.modalidades,
+        _ => &alcance.pestanas,
+    };
+    let mut salida = vec![alcance.clone(); partes];
+    for parte in &mut salida {
+        match dimension {
+            0 => parte.tribunales.clear(),
+            1 => parte.modalidades.clear(),
+            _ => parte.pestanas.clear(),
+        }
+    }
+    for (i, valor) in valores.iter().enumerate() {
+        let parte = &mut salida[i % partes];
+        match dimension {
+            0 => parte.tribunales.push(valor.clone()),
+            1 => parte.modalidades.push(valor.clone()),
+            _ => parte.pestanas.push(valor.clone()),
+        }
+    }
+    salida
+}
+
+/// Parte de un reparto de bitácoras: su alcance y la carpeta que alcanzó a crear, si existe.
+type ParteBitacoras = (LoteBitacoras, Option<PathBuf>);
+
+/// Partes de un reparto anterior de bitácoras, con la carpeta que alcanzó a crear cada una.
+fn partes_guardadas(
+    raiz: &Path,
+    estado: &Value,
+    fechas: Option<(NaiveDate, NaiveDate)>,
+) -> Result<Option<Vec<ParteBitacoras>>, String> {
+    let Some(partes) = estado["bitacoras_partes"].as_array().filter(|p| !p.is_empty()) else {
+        return Ok(None);
+    };
+    let lista = |v: &Value, k: &str| -> Result<Vec<String>, String> {
+        v[k].as_array()
+            .ok_or(SIN_ALCANCE)?
+            .iter()
+            .map(|x| x.as_str().map(str::to_string).ok_or_else(|| SIN_ALCANCE.to_string()))
+            .collect()
+    };
+    partes
+        .iter()
+        .map(|p| {
+            let alcance = LoteBitacoras {
+                tribunales: lista(&p["alcance"], "tribunals")?,
+                modalidades: lista(&p["alcance"], "modalities")?,
+                pestanas: lista(&p["alcance"], "tabs")?,
+                fechas,
+            };
+            let carpeta = p["carpeta"]
+                .as_str()
+                .map(|r| raiz.join(relativa(r)))
+                .filter(|c| c.join(MANIFIESTO).is_file());
+            Ok((alcance, carpeta))
+        })
+        .collect::<Result<Vec<_>, String>>()
+        .map(Some)
+}
+
+fn relativa_a(raiz: &Path, carpeta: &Path) -> String {
+    let resuelta = carpeta.canonicalize().unwrap_or_else(|_| carpeta.to_path_buf());
+    let raiz_canonica = raiz.canonicalize().unwrap_or_else(|_| raiz.to_path_buf());
+    resuelta
+        .strip_prefix(&raiz_canonica)
+        .or_else(|_| resuelta.strip_prefix(raiz))
+        .unwrap_or(&resuelta)
+        .to_string_lossy()
+        .into_owned()
+}
+
+enum Parte {
+    Avance(usize, String, Value),
+    Carpeta(usize, PathBuf),
+    Fin(usize, Result<Value, String>),
+}
+
+/// Estado del reparto que solo modifica el hilo que coordina: control del paquete y avance visible.
+struct Reparto<'e> {
+    estado: &'e mut Value,
+    control: &'e Path,
+    raiz: &'e Path,
+    emitir: &'e mut dyn FnMut(Evento),
+    total: usize,
+    carpetas: Vec<Option<PathBuf>>,
+    resultados: Vec<Option<Result<Value, String>>>,
+    error: Option<String>,
+}
+
+impl Reparto<'_> {
+    fn recibir(&mut self, mensaje: Parte) {
+        match mensaje {
+            Parte::Avance(i, nombre, mut valor) => {
+                if nombre == "query" {
+                    if let Some(etiqueta) = valor["label"].as_str() {
+                        valor["label"] = json!(format!("Parte {} de {} · {etiqueta}", i + 1, self.total));
+                    }
+                }
+                (self.emitir)(Evento::Avance(nombre, valor));
+            }
+            Parte::Carpeta(i, carpeta) => {
+                self.estado["bitacoras_partes"][i]["carpeta"] = json!(relativa_a(self.raiz, &carpeta));
+                self.carpetas[i] = Some(carpeta);
+                if let Err(e) = escribir_control(self.control, self.estado) {
+                    self.error.get_or_insert(e);
+                }
+            }
+            Parte::Fin(i, resultado) => self.resultados[i] = Some(resultado),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn correr_parte(
+    conexion: &dyn Conexion,
+    catalogo: &Catalogo,
+    alcance: &LoteBitacoras,
+    retomar: Option<PathBuf>,
+    indice: usize,
+    op: &Opciones,
+    respaldo: &Path,
+    cancelar: &AtomicBool,
+    avance: bitacoras::Avance<'_>,
+) -> Result<Value, String> {
+    let destino = respaldo.join(format!("bitacoras-parte-{}", indice + 1));
+    let historia_anterior = retomar.as_ref().map(|c| c.join("historia").join("historias.json")).filter(|h| h.is_file());
+    let opciones = bitacoras::Opciones {
+        pausa: op.pausa,
+        retomar,
+        reutilizar_base: None,
+        rapido: op.rapido,
+        calendarios: op.calendarios,
+        historico: op.historico,
+        historia: op.historia.then_some(op.meses),
+        historia_anterior,
+        ahora: None,
+    };
+    bitacoras::ejecutar_con_avance(conexion, catalogo, alcance, &destino, &opciones, cancelar, avance)
+}
+
+fn mensaje_avance(indice: usize, nombre: &str, valor: Value) -> Parte {
+    if nombre == "folder" {
+        Parte::Carpeta(indice, PathBuf::from(valor.as_str().unwrap_or("")))
+    } else {
+        Parte::Avance(indice, nombre.to_string(), valor)
+    }
+}
+
+/// Une los resultados de las partes como si fueran un solo lote de bitácoras.
+fn combinar_diarios(partes: &[Value]) -> Value {
+    let estados: Vec<&str> = partes.iter().map(|d| d["estado"].as_str().unwrap_or("")).collect();
+    let estado = if estados.contains(&"CANCELADA") {
+        "CANCELADA"
+    } else if estados.iter().all(|e| *e == "COMPLETA") {
+        "COMPLETA"
+    } else {
+        "INCOMPLETA"
+    };
+    let mut total = json!({
+        "estado": estado, "folder": partes[0]["folder"], "manifest": partes[0]["manifest"],
+        "detalle": partes.iter().map(|d| d["detalle"].as_str().unwrap_or("")).find(|d| !d.is_empty()).unwrap_or(""),
+        "partes": partes.len(),
+    });
+    for clave in ["leidas", "fallidas", "consultas_fallidas", "calendarios_leidos", "calendarios_fallidos"] {
+        total[clave] = json!(partes.iter().filter_map(|d| d[clave].as_u64()).sum::<u64>());
+    }
+    let mut historicos = serde_json::Map::new();
+    let mut faltantes = serde_json::Map::new();
+    for d in partes {
+        for (k, v) in d["historicos"].as_object().into_iter().flatten() {
+            let n = historicos.get(k).and_then(Value::as_u64).unwrap_or(0) + v.as_u64().unwrap_or(0);
+            historicos.insert(k.clone(), json!(n));
+        }
+        for (tribunal, item) in d["faltantes_por_tribunal"].as_object().into_iter().flatten() {
+            let destino = faltantes.entry(tribunal.clone()).or_insert_with(|| json!({"nombre": item["nombre"]}));
+            for (k, v) in item.as_object().into_iter().flatten().filter(|(k, _)| *k != "nombre") {
+                let n = destino[k].as_u64().unwrap_or(0) + v.as_u64().unwrap_or(0);
+                destino[k] = json!(n);
+            }
+        }
+    }
+    total["historicos"] = Value::Object(historicos);
+    total["faltantes_por_tribunal"] = Value::Object(faltantes);
+    total
+}
+
+/// Bitácoras, calendarios, historia e histórico repartidos: cada parte del alcance es un lote completo que una
+/// pestaña consulta y lee. Las pestañas toman partes de una cola; sin pestañas adicionales, la principal las lee
+/// una tras otra (retomar un reparto). Cada parte queda en el control para retomarla por separado.
+#[allow(clippy::too_many_arguments)]
+fn bitacoras_repartidas(
+    principal: &dyn Conexion,
+    catalogo: &Catalogo,
+    partes: Vec<ParteBitacoras>,
+    canales: Vec<(&(dyn Conexion + Sync), Catalogo)>,
+    op: &Opciones,
+    respaldo: &Path,
+    raiz: &Path,
+    estado: &mut Value,
+    control: &Path,
+    cancelar: &AtomicBool,
+    emitir: &mut dyn FnMut(Evento),
+) -> Result<(Value, Vec<PathBuf>), String> {
+    let total = partes.len();
+    estado["bitacoras_partes"] = json!(partes
+        .iter()
+        .map(|(a, c)| json!({
+            "alcance": {"tribunals": a.tribunales, "modalities": a.modalidades, "tabs": a.pestanas},
+            "carpeta": c.as_ref().map(|c| relativa_a(raiz, c)),
+        }))
+        .collect::<Vec<_>>());
+    escribir_control(control, estado)?;
+    emitir(Evento::Estado(if canales.len() > 1 {
+        format!("Bitácoras repartidas en {total} partes entre {} pestañas…", canales.len())
+    } else {
+        format!("Bitácoras en {total} partes, una tras otra en la pestaña principal…")
+    }));
+    let mut reparto = Reparto {
+        estado,
+        control,
+        raiz,
+        emitir,
+        total,
+        carpetas: partes.iter().map(|(_, c)| c.clone()).collect(),
+        resultados: (0..total).map(|_| None).collect(),
+        error: None,
+    };
+    if canales.len() > 1 {
+        let cola = std::sync::Mutex::new(partes.into_iter().enumerate().collect::<std::collections::VecDeque<_>>());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|grupo| {
+            for (con, cat) in &canales {
+                let (tx, cola) = (tx.clone(), &cola);
+                let con: &(dyn Conexion + Sync) = *con;
+                grupo.spawn(move || loop {
+                    let siguiente = cola.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+                    let Some((i, (alcance, retomar))) = siguiente else { break };
+                    let envio = tx.clone();
+                    let avance = move |nombre: &str, valor: Value| {
+                        let _ = envio.send(mensaje_avance(i, nombre, valor));
+                    };
+                    let resultado = correr_parte(con, cat, &alcance, retomar, i, op, respaldo, cancelar, &avance);
+                    let _ = tx.send(Parte::Fin(i, resultado));
+                });
+            }
+            drop(tx);
+            for mensaje in rx {
+                reparto.recibir(mensaje);
+            }
+        });
+    } else {
+        let celda = std::cell::RefCell::new(&mut reparto);
+        for (i, (alcance, retomar)) in partes.into_iter().enumerate() {
+            let avance = |nombre: &str, valor: Value| celda.borrow_mut().recibir(mensaje_avance(i, nombre, valor));
+            let resultado = correr_parte(principal, catalogo, &alcance, retomar, i, op, respaldo, cancelar, &avance);
+            celda.borrow_mut().recibir(Parte::Fin(i, resultado));
+        }
+    }
+    if let Some(e) = reparto.error.take() {
+        return Err(e);
+    }
+    let mut diarios = Vec::with_capacity(total);
+    let mut errores = Vec::new();
+    for (i, r) in reparto.resultados.iter().enumerate() {
+        match r {
+            Some(Ok(v)) => diarios.push(v.clone()),
+            Some(Err(e)) => errores.push(format!("Parte {} · {e}", i + 1)),
+            None => errores.push(format!("Parte {} · no terminó.", i + 1)),
+        }
+    }
+    if !errores.is_empty() {
+        return Err(format!(
+            "Las bitácoras repartidas quedaron incompletas; usa «Retomar paquete…» para completar solo lo pendiente. {}",
+            errores.join(" · ")
+        ));
+    }
+    let carpetas: Vec<PathBuf> = diarios
+        .iter()
+        .map(|d| d["folder"].as_str().map(PathBuf::from).ok_or_else(|| "Una parte de bitácoras no identificó su carpeta.".to_string()))
+        .collect::<Result<_, _>>()?;
+    let respaldo_canonico = respaldo.canonicalize().unwrap_or_else(|_| respaldo.to_path_buf());
+    if !carpetas.iter().all(|c| c.canonicalize().is_ok_and(|c| c.starts_with(&respaldo_canonico))) {
+        return Err(FUENTES_FUERA.into());
+    }
+    for (i, c) in carpetas.iter().enumerate() {
+        reparto.estado["bitacoras_partes"][i]["carpeta"] = json!(relativa_a(raiz, c));
+    }
+    registrar_origen(reparto.estado, control, respaldo, raiz, "bitacoras", &carpetas[0], reparto.emitir)?;
+    let mut combinado = combinar_diarios(&diarios);
+    // Libro de bitácoras de todas las partes; un fallo no anula la lectura.
+    let manifiestos: Vec<PathBuf> = carpetas.iter().map(|c| c.join(MANIFIESTO)).collect();
+    match super::excel::exportar_bitacoras(&manifiestos, &super::excel::nombre_libre(respaldo, "Bitacoras_RUS")) {
+        Ok(r) => combinado["excel"] = json!(r.display().to_string()),
+        Err(e) => (reparto.emitir)(Evento::Aviso(format!("No se generó el libro conjunto de bitácoras: {e}"))),
+    }
+    Ok((combinado, carpetas))
+}
+
 /// `Batch.plan(catalog)` para el alcance guardado, con el catálogo de Seguimiento ya cargado.
 fn plan_del_alcance(alcance: &LoteBitacoras, catalogo: &Catalogo, edicion: Edicion) -> Result<PlanLote, String> {
     let lote = crate::descargador::SeleccionLote {
@@ -543,6 +857,11 @@ impl Conexion for ReusoConsultas<'_> {
     }
     fn habilitar_lecturas(&self, integral: bool) { self.real.habilitar_lecturas(integral); }
     fn soporta_search_and_download(&self) -> bool { self.real.soporta_search_and_download() }
+    fn pestanas_bitacoras(
+        &self, solicitud: &lote::Solicitud<'_>, emitir: &mut dyn FnMut(EventoLote),
+    ) -> Vec<(&(dyn Conexion + Sync), Catalogo)> {
+        self.real.pestanas_bitacoras(solicitud, emitir)
+    }
 }
 impl Drop for ReusoConsultas<'_> {
     fn drop(&mut self) {
@@ -664,41 +983,71 @@ fn correr(
         estado["alcance_ingresos"]["bitacoras_aplicado"] = Value::Null;
         escribir_control(&control, &estado)?;
         let previas = anterior.get("bitacoras").filter(|c| c.join(MANIFIESTO).is_file()).cloned();
-        let historia_anterior = previas.as_ref().map(|c| c.join("historia").join("historias.json")).filter(|h| h.is_file());
-        let opciones_bit = bitacoras::Opciones {
-            pausa: op.pausa,
-            retomar: previas.clone(),
-            reutilizar_base: None,
-            rapido: op.rapido,
-            calendarios: op.calendarios,
-            historico: op.historico,
-            historia: op.historia.then_some(op.meses),
-            historia_anterior,
-            ahora: None,
-        };
-        let carpeta_bitacoras = std::cell::RefCell::new(None::<PathBuf>);
-        let diarios = {
-            // `Avance` es un `Fn`: el emisor y la carpeta se comparten por dentro (RefCell) para no pedir `FnMut`.
-            let emisor = std::cell::RefCell::new(&mut *emitir);
-            let avance = |nombre: &str, valor: Value| {
-                if nombre == "folder" {
-                    *carpeta_bitacoras.borrow_mut() = valor.as_str().map(PathBuf::from);
-                } else {
-                    let mut emitir = emisor.borrow_mut();
-                    emitir(Evento::Avance(nombre.to_string(), valor));
-                }
+        let guardadas = partes_guardadas(raiz, &estado, alcance.fechas)?;
+        // Reparto entre pestañas: al retomar un reparto, o en un lote nuevo con varias pestañas que respondan.
+        let mut reparto = None;
+        if guardadas.is_some() || previas.is_none() {
+            let opciones_prueba = OpcionesLote::default();
+            let solicitud = lote::Solicitud {
+                catalogo, edicion, plan, destino: &respaldo, opciones: &opciones_prueba, cancelar,
             };
-            bitacoras::ejecutar_con_avance(conexion, catalogo, alcance, &respaldo, &opciones_bit, cancelar, &avance)?
+            let mut relé = |evento: EventoLote| if let EventoLote::Aviso(a) = evento { emitir(Evento::Aviso(a)) };
+            let canales = conexion.pestanas_bitacoras(&solicitud, &mut relé);
+            let partes = match guardadas {
+                Some(p) => Some(p),
+                None if canales.len() > 1 => {
+                    let division = dividir_alcance(alcance, canales.len());
+                    (division.len() > 1).then(|| division.into_iter().map(|a| (a, None)).collect())
+                }
+                None => None,
+            };
+            if let Some(partes) = partes {
+                reparto = Some((partes, canales));
+            }
+        }
+        let (diarios, carpetas_bit) = if let Some((partes, canales)) = reparto {
+            bitacoras_repartidas(
+                conexion, catalogo, partes, canales, &op, &respaldo, raiz, &mut estado, &control, cancelar, emitir,
+            )?
+        } else {
+            let historia_anterior = previas.as_ref().map(|c| c.join("historia").join("historias.json")).filter(|h| h.is_file());
+            let opciones_bit = bitacoras::Opciones {
+                pausa: op.pausa,
+                retomar: previas.clone(),
+                reutilizar_base: None,
+                rapido: op.rapido,
+                calendarios: op.calendarios,
+                historico: op.historico,
+                historia: op.historia.then_some(op.meses),
+                historia_anterior,
+                ahora: None,
+            };
+            let carpeta_bitacoras = std::cell::RefCell::new(None::<PathBuf>);
+            let diarios = {
+                // `Avance` es un `Fn`: el emisor y la carpeta se comparten por dentro (RefCell) para no pedir `FnMut`.
+                let emisor = std::cell::RefCell::new(&mut *emitir);
+                let avance = |nombre: &str, valor: Value| {
+                    if nombre == "folder" {
+                        *carpeta_bitacoras.borrow_mut() = valor.as_str().map(PathBuf::from);
+                    } else {
+                        let mut emitir = emisor.borrow_mut();
+                        emitir(Evento::Avance(nombre.to_string(), valor));
+                    }
+                };
+                bitacoras::ejecutar_con_avance(conexion, catalogo, alcance, &respaldo, &opciones_bit, cancelar, &avance)?
+            };
+            checkpoint(cancelar)?;
+            let carpeta_bitacoras = carpeta_bitacoras
+                .into_inner()
+                .or_else(|| diarios["folder"].as_str().map(PathBuf::from))
+                .ok_or_else(|| "El lote de bitácoras no identificó su carpeta; no se creó el paquete.".to_string())?;
+            registrar_origen(&mut estado, &control, &respaldo, raiz, "bitacoras", &carpeta_bitacoras, emitir)?;
+            (diarios, vec![carpeta_bitacoras])
         };
         checkpoint(cancelar)?;
-        let carpeta_bitacoras = carpeta_bitacoras
-            .into_inner()
-            .or_else(|| diarios["folder"].as_str().map(PathBuf::from))
-            .ok_or_else(|| "El lote de bitácoras no identificó su carpeta; no se creó el paquete.".to_string())?;
         if diarios["estado"] == "COMPLETA" && diarios["consultas_fallidas"].as_u64() == Some(0) {
             estado["alcance_ingresos"]["bitacoras_aplicado"] = alcance_json(plan.fechas);
         }
-        registrar_origen(&mut estado, &control, &respaldo, raiz, "bitacoras", &carpeta_bitacoras, emitir)?;
         let n = |k: &str| diarios[k].as_u64().unwrap_or(0);
         let mut resumen_bit = format!(
             "bitácoras {}; leídas {}; no leídas {}; consultas fallidas {}",
@@ -735,28 +1084,32 @@ fn correr(
 
         // -- paquete (`package_current_lot`)
         fase(&mut estado, &control, "paquete", cancelar, emitir)?;
-        let manifiesto = PathBuf::from(diarios["manifest"].as_str().unwrap_or(""));
-        let dentro = manifiesto
-            .canonicalize()
-            .map(|m| m.starts_with(respaldo.canonicalize().unwrap_or_else(|_| respaldo.clone())))
-            .unwrap_or(false);
-        if !dentro {
+        let respaldo_canonico = respaldo.canonicalize().unwrap_or_else(|_| respaldo.clone());
+        let manifiestos: Vec<PathBuf> = carpetas_bit.iter().map(|c| c.join(MANIFIESTO)).collect();
+        if manifiestos.is_empty()
+            || !manifiestos.iter().all(|m| m.canonicalize().is_ok_and(|m| m.starts_with(&respaldo_canonico)))
+        {
             return Err(CONTROL_FUERA.into());
         }
-        let resumen_historia = if op.historia {
-            std::fs::read(carpeta_bitacoras.join("historia").join("historias.json"))
-                .ok()
-                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        let manifiesto = manifiestos[0].clone();
+        let historias: Vec<PathBuf> = carpetas_bit.iter().map(|c| c.join("historia").join("historias.json")).collect();
+        let resumenes_historia: Vec<Option<Value>> = if op.historia {
+            historias
+                .iter()
+                .map(|h| std::fs::read(h).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()))
+                .collect()
         } else {
-            None
+            Vec::new()
         };
-        let mut historia_ok = resumen_historia.as_ref().is_some_and(|r| r["estado"] == "COMPLETA");
-        let ruta_historia = if op.historia && op.historia_en_paquete {
-            let candidata = carpeta_bitacoras.join("historia").join("historias.json");
-            candidata.is_file().then_some(candidata)
+        let resumen_historia = resumenes_historia.first().cloned().flatten();
+        let mut historia_ok = !resumenes_historia.is_empty()
+            && resumenes_historia.iter().all(|r| r.as_ref().is_some_and(|r| r["estado"] == "COMPLETA"));
+        let historias_existentes: Vec<PathBuf> = if op.historia && op.historia_en_paquete {
+            historias.iter().filter(|h| h.is_file()).cloned().collect()
         } else {
-            None
+            Vec::new()
         };
+        let ruta_historia = historias_existentes.first().cloned();
         let mut avisos = Vec::new();
         if !informes_completos {
             avisos.push(("CALENDARIO_INCOMPLETO".to_string(), CALENDARIO_INCOMPLETO.to_string()));
@@ -764,10 +1117,12 @@ fn correr(
         let mut lotes = vec![consultas.clone()];
         lotes.extend(carpetas_informes.iter().cloned());
         let opciones_paquete = |historia: Option<&Path>| OpcionesPaquete {
-            bitacoras: vec![manifiesto.clone()],
+            bitacoras: manifiestos.clone(),
             emparejar: true,
             historia: historia.map(Path::to_path_buf),
-            historico: op.historico.then(|| manifiesto.parent().map(Path::to_path_buf)).flatten(),
+            historias_extra: if historia.is_some() { historias_existentes.iter().skip(1).cloned().collect() } else { Vec::new() },
+            historico: op.historico.then(|| carpetas_bit[0].clone()),
+            historicos_extra: if op.historico { carpetas_bit.iter().skip(1).cloned().collect() } else { Vec::new() },
             meses: op.meses,
             avisos: avisos.clone(),
             consolidado: op.consolidado,
@@ -1976,6 +2331,100 @@ pub(crate) mod pruebas {
         let b = zip(tres.paquete.parent().unwrap()).unwrap();
         let (a, b) = normalizar_zip(&a, &b);
         assert_eq!(a, b, "el paquete distribuido debe conservar la cobertura y las tablas del habitual");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn bitacoras_repartidas_entre_pestanas_dan_el_mismo_paquete_y_se_pueden_retomar() {
+        use std::sync::Mutex;
+        struct Pestaña(Mutex<Doble>, std::sync::atomic::AtomicUsize, std::sync::atomic::AtomicUsize);
+        impl Conexion for Pestaña {
+            fn llamar(&self, comando: &str, carga: Value, plazo: Duration) -> Result<Value, String> {
+                if comando == "diary_open" || carga["command"] == "diary_open" {
+                    self.1.fetch_add(1, Ordering::SeqCst);
+                }
+                if comando == "search" {
+                    self.2.fetch_add(1, Ordering::SeqCst);
+                }
+                self.0.lock().unwrap().llamar(comando, carga, plazo)
+            }
+        }
+        let nueva = || Pestaña(Mutex::new(Doble::nuevo()), Default::default(), Default::default());
+        struct Varias {
+            principal: Doble,
+            pestanas: [Pestaña; 3],
+        }
+        impl Conexion for Varias {
+            fn llamar(&self, comando: &str, carga: Value, plazo: Duration) -> Result<Value, String> {
+                self.principal.llamar(comando, carga, plazo)
+            }
+            fn pestanas_bitacoras(
+                &self, solicitud: &lote::Solicitud<'_>, _emitir: &mut dyn FnMut(EventoLote),
+            ) -> Vec<(&(dyn Conexion + Sync), Catalogo)> {
+                self.pestanas.iter().map(|p| (p as &(dyn Conexion + Sync), solicitud.catalogo.clone())).collect()
+            }
+        }
+        let fechas = Some(("2026-10-01".parse().unwrap(), "2026-11-27".parse().unwrap()));
+        let catalogo: Catalogo = serde_json::from_value(catalogo_json("seguimiento")).unwrap();
+        let lote = SeleccionLote {
+            tribunales: vec!["901".into(), "902".into()], pestanas: vec!["Cumplimiento".into()],
+            modalidades: vec!["2".into()], medidas: vec![TODAS_LAS_MEDIDAS.into()], fechas, ..Default::default()
+        };
+        let plan = catalogo.planificar(Edicion::Integral, &lote).unwrap();
+        let alcance = LoteBitacoras {
+            tribunales: lote.tribunales, modalidades: lote.modalidades, pestanas: lote.pestanas, fechas,
+        };
+        assert_eq!(dividir_alcance(&alcance, 4).len(), 2, "dos tribunales: dos partes aunque haya cuatro pestañas");
+        let op = Opciones {
+            pausa: Duration::ZERO, pdf_vacias: false, calendarios: true, historia: true, historico: true,
+            informes: true, fecha_informes: "2026-11-27".parse().unwrap(), ..Default::default()
+        };
+        let varias = Varias {
+            principal: Doble::nuevo(), pestanas: std::array::from_fn(|_| nueva()),
+        };
+        let base = carpeta("bitacoras-repartidas");
+        let ejecutar_en = |conexion: &dyn Conexion, nombre: &str| ejecutar(
+            conexion, &catalogo, Edicion::Integral, &plan, &alcance, &base.join(nombre), &op,
+            &AtomicBool::new(false), &mut |_| {},
+        ).unwrap();
+        let uno = ejecutar_en(&Doble::nuevo(), "uno");
+        let repartido = ejecutar_en(&varias, "repartido");
+        let raiz = repartido.paquete.parent().unwrap().to_path_buf();
+        let control = paquete::leer_json(&raiz.join("respaldo").join(PROCESO)).unwrap();
+        let partes = control["bitacoras_partes"].as_array().unwrap();
+        assert_eq!(partes.len(), 2);
+        assert!(partes.iter().all(|p| p["carpeta"].as_str().is_some_and(|c| raiz.join(relativa(c)).join(MANIFIESTO).is_file())));
+        assert_eq!(partes[0]["alcance"]["tribunals"], json!(["901"]));
+        assert_eq!(partes[1]["alcance"]["tribunals"], json!(["902"]));
+        // Cada parte consultó su listado en su propia pestaña y leyó ahí sus bitácoras.
+        let consultaron = varias.pestanas.iter().filter(|p| p.2.load(Ordering::SeqCst) > 0).count();
+        assert!((1..=2).contains(&consultaron), "{consultaron}");
+        assert_eq!(varias.pestanas.iter().map(|p| p.2.load(Ordering::SeqCst)).sum::<usize>(), 2, "una búsqueda por parte");
+        assert_eq!(varias.pestanas.iter().map(|p| p.1.load(Ordering::SeqCst)).sum::<usize>(), 3, "las tres bitácoras sintéticas");
+        assert_eq!(uno.parcial, repartido.parcial);
+        let a = zip(uno.paquete.parent().unwrap()).unwrap();
+        let b = zip(&raiz).unwrap();
+        let (a, b) = normalizar_zip(&a, &b);
+        assert_eq!(a, b, "repartir las bitácoras debe dar las mismas tablas que leerlas en una pestaña");
+        assert!(b["tablas"]["bitacoras"].as_u64().is_some_and(|n| n > 0), "{b}");
+
+        // Retomar sin pestañas adicionales: las partes guardadas se leen una tras otra en la principal y
+        // reutilizan lo ya leído por cada parte.
+        let guardadas = partes_guardadas(&raiz, &control, fechas).unwrap().unwrap();
+        assert_eq!(guardadas.len(), 2);
+        assert!(guardadas.iter().all(|(_, c)| c.is_some()));
+        let mut estado = control.clone();
+        let principal = nueva();
+        let (diarios, carpetas) = bitacoras_repartidas(
+            &principal, &catalogo, guardadas, Vec::new(), &op, &raiz.join("respaldo"), &raiz, &mut estado,
+            &raiz.join("respaldo").join(PROCESO), &AtomicBool::new(false), &mut |_| {},
+        ).unwrap();
+        assert_eq!(carpetas.len(), 2);
+        assert_eq!(diarios["partes"], 2);
+        // El doble no sirve historia ni histórico: las partes quedan INCOMPLETA igual que en una pestaña.
+        assert_eq!(diarios["estado"], "INCOMPLETA");
+        assert_eq!(diarios["leidas"], 3);
+        assert_eq!(principal.1.load(Ordering::SeqCst), 0, "lo leído no se vuelve a pedir");
         let _ = std::fs::remove_dir_all(&base);
     }
 

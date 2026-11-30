@@ -642,6 +642,11 @@ impl Puente {
         }
     }
 
+    /// Tope de lecturas simultáneas configurado para esta conexión.
+    pub fn concurrencia(&self) -> usize {
+        tomar(&self.estado.despacho).configurado.clamp(1, MAX_EN_VUELO)
+    }
+
     /// La extensión verificada es Integral (habilita las lecturas de contexto) o no (Lite, o verificación fallida).
     pub(super) fn habilitar_lecturas(&self, integral: bool) {
         self.estado.integral.store(integral, Ordering::SeqCst);

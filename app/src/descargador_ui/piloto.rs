@@ -135,7 +135,7 @@ impl Piloto {
             .show(ui, |ui| {
                 ui.checkbox(&mut self.usar_tres, "Usar varias pestañas en las descargas (hasta cuatro)");
                 ui.label("La pestaña 1 usa la conexión principal. Abre SITFA en hasta tres pestañas más (ideal: una ventana por pestaña) y pega un código distinto en cada una. Extensión Integral 2.11.3.");
-                ui.label("Los listados se reparten entre las conexiones. Las bitácoras, historia e histórico usan la sesión principal. Con PDF o filtros del formulario se usa la pestaña principal.");
+                ui.label("Los listados y, en «Consultar y crear paquete», las bitácoras con calendarios, historia e histórico se reparten entre las conexiones (por tribunal, modalidad o pestaña). Con PDF o filtros del formulario se usa la pestaña principal.");
                 ui.ctx().request_repaint_after(Duration::from_millis(500));
                 for (i, extra) in self.adicionales.iter_mut().enumerate() {
                     ui.horizontal_wrapped(|ui| {

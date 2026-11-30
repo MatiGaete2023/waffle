@@ -39,6 +39,13 @@ pub trait Conexion {
         None
     }
 
+    /// Pestañas comprobadas para repartir las bitácoras de un lote, la principal primero. Vacío: se leen en esta conexión.
+    fn pestanas_bitacoras(
+        &self, _solicitud: &Solicitud<'_>, _emitir: &mut dyn FnMut(Evento),
+    ) -> Vec<(&(dyn Conexion + Sync), Catalogo)> {
+        Vec::new()
+    }
+
     fn llamar(&self, comando: &str, payload: Value, plazo: Duration) -> Result<Value, String>;
     /// E-Q3: el puente real solo acepta las lecturas de contexto tras verificar la extensión Integral.
     fn habilitar_lecturas(&self, _integral: bool) {}

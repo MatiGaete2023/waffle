@@ -30,6 +30,34 @@ impl lote::Conexion for Conexion {
         self.principal.soporta_search_and_download()
     }
 
+    fn pestanas_bitacoras(
+        &self,
+        solicitud: &lote::Solicitud<'_>,
+        emitir: &mut dyn FnMut(lote::Evento),
+    ) -> Vec<Canal<'_>> {
+        let puentes: Vec<&Arc<Puente>> = std::iter::once(&self.principal)
+            .chain(&self.adicionales)
+            .take(piloto::PESTANAS)
+            .collect();
+        match preparar(&puentes, solicitud, ESPERA_RECONEXION, emitir) {
+            Ok(canales) if canales.len() > 1 => {
+                // Cada pestaña adicional lee con el mismo tope que la principal.
+                let tope = self.principal.concurrencia();
+                for adicional in &self.adicionales {
+                    adicional.configurar_concurrencia(tope);
+                }
+                canales
+            }
+            Ok(_) => Vec::new(),
+            Err(e) => {
+                emitir(lote::Evento::Aviso(format!(
+                    "{e} Las bitácoras se leen en la pestaña principal."
+                )));
+                Vec::new()
+            }
+        }
+    }
+
     fn ejecutar_distribuido(
         &self,
         solicitud: &lote::Solicitud<'_>,
