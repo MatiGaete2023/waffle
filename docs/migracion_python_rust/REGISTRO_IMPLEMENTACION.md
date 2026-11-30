@@ -498,3 +498,11 @@ E-R3 · Meta 4: contraste ampliado (`92ab9c1`, CI Windows verde, run 45656558813
 - Cambio: `puente.rs` cuenta como conectada una tarea tomada dentro de su plazo; `multiventana.rs` espera 15 s y excluye con aviso la pestaña adicional que no responde, repartiendo entre las restantes; extensión Integral 2.11.2 (`conexion.js`) reintenta `/next` 60 s y fija `autoDiscardable:false` en su pestaña.
 - Pruebas: `tarea_larga_en_curso_no_cuenta_como_desconexion`, `pestana_adicional_sin_respuesta_se_excluye_y_el_lote_se_reparte_entre_las_demas`; `cargo test` local 127 + 159 + 1 en verde.
 - Pendiente: validar en SITFA real; CI de este commit.
+
+## 2026-11-30 · SITE_ACCESS intermitente y cuarta conexión (extensión 2.11.3)
+
+- Síntoma (usuario): «Pestaña 1 · Comprueba que Chrome siga abierto en SITFA…» de forma intermitente al iniciar el piloto. Base: informe DeepSeek (`informes/INFORME_TRES_PESTANAS_SITE_ACCESS_20261130.md`), contrastado con el código.
+- Causas en código: `catch` vacío en `inject` (todo rechazo era `SITE_ACCESS`); pestaña SITFA desprotegida del descarte fuera de `lock`..`unlock`; `catalog` siempre con `allFrames`; `frameId` sin redescubrimiento; deduplicación por `documentId`.
+- Cambio (`conexion.js`): clasificación del rechazo, comprobación y recarga de pestaña descartada, catálogo marco principal → todos los marcos con 3 intentos, redescubrimiento de marco, `autoDiscardable:false` en SITFA durante la conexión, `documento_piloto = pestana-<tabId>`. `puente.rs`: textos por código. Piloto y multiventana: hasta 4 conexiones y etapa (`catálogo`/`capacidades`) en el error.
+- Pruebas: `cada_codigo_de_acceso_a_la_pestana_tiene_su_propio_texto`, multiventana con 4 pestañas (3/4 al fallar una), `extension.rs` con 2.11.3 y claves de `conexion.js`; `cargo test` 128 + 159 + 1 y verificadores en verde.
+- No adoptado del informe: archivo `acceso.js`, botón «Renovar código», versión real y pestaña atada en `/connect` (cambia protocolo), `flujo.json` en prelectura fallida. Pendiente: SITFA real; bitácoras repartidas.

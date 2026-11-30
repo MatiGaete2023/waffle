@@ -1,4 +1,4 @@
-//! Conexión de hasta tres pestañas. El contexto de las bitácoras y la evidencia
+//! Conexión de hasta cuatro pestañas. El contexto de las bitácoras y la evidencia
 //! visible permanecen en el puente principal; cada lote compatible reparte consultas enteras.
 use super::{
     flujo_csmp, lote, paquete, piloto, Alcance, Catalogo, Edicion, Pantalla, Perfil, PlanLote,
@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 
 pub struct Conexion {
     pub principal: Arc<Puente>,
-    pub adicionales: [Arc<Puente>; 2],
+    /// Hasta `piloto::PESTANAS - 1` conexiones adicionales.
+    pub adicionales: Vec<Arc<Puente>>,
 }
 
 impl lote::Conexion for Conexion {
@@ -34,9 +35,11 @@ impl lote::Conexion for Conexion {
         solicitud: &lote::Solicitud<'_>,
         emitir: &mut dyn FnMut(lote::Evento),
     ) -> Option<Result<Vec<Value>, String>> {
-        let puentes = [&self.principal, &self.adicionales[0], &self.adicionales[1]];
-        let puentes = &puentes[..solicitud.plan.consultas.len().min(puentes.len())];
-        match preparar(puentes, solicitud, ESPERA_RECONEXION, emitir) {
+        let puentes: Vec<&Arc<Puente>> = std::iter::once(&self.principal)
+            .chain(&self.adicionales)
+            .take(piloto::PESTANAS.min(solicitud.plan.consultas.len()))
+            .collect();
+        match preparar(&puentes, solicitud, ESPERA_RECONEXION, emitir) {
             Ok(canales) if canales.len() > 1 => {
                 let planes = repartir(solicitud.plan, canales.len());
                 Some(ejecutar_preparado(&canales, &planes, solicitud, emitir))
@@ -151,7 +154,7 @@ fn comprobar(
     // Comprobar documentos distintos antes de navegar en una pestaña auxiliar.
     p.conexion()
         .llamar("catalog", json!({}), Duration::from_secs(10))
-        .map_err(|e| format!("Pestaña {n} · {e}"))?;
+        .map_err(|e| format!("Pestaña {n} · catálogo · {e}"))?;
     let caps = p
         .conexion()
         .llamar(
@@ -159,7 +162,7 @@ fn comprobar(
             json!({"documento_piloto": true}),
             Duration::from_secs(10),
         )
-        .map_err(|e| format!("Pestaña {n} · {e}"))?;
+        .map_err(|e| format!("Pestaña {n} · capacidades · {e}"))?;
     piloto::registrar_documento(&caps, documentos).map_err(|e| format!("Pestaña {n} · {e}"))?;
     let catalogo = p
         .catalogo_de(solicitud.catalogo.pantalla)
@@ -555,7 +558,7 @@ mod pruebas {
             ..Default::default()
         };
         let plan = catalogo.planificar(Edicion::Integral, &seleccion).unwrap();
-        let n = plan.consultas.len().min(3);
+        let n = plan.consultas.len().min(piloto::PESTANAS);
         let sesiones: Vec<_> = (0..n)
             .map(|i| Ficticio {
                 fallar: fallar && i == 0,
@@ -602,7 +605,11 @@ mod pruebas {
             let (carpeta, plan, salida) = descargar(pantalla, &raiz.join(pantalla), false);
             assert_eq!(salida.unwrap().len(), n, "{pantalla}");
             let lote = paquete::cargar_lote(&carpeta).unwrap();
-            assert_eq!(lote.resumen["pestanas_conectadas"], n.min(3), "{pantalla}");
+            assert_eq!(
+                lote.resumen["pestanas_conectadas"],
+                n.min(piloto::PESTANAS),
+                "{pantalla}"
+            );
             assert_eq!(lote.consultas.len(), n);
             assert_eq!(
                 flujo_paquete::rango_comprobado_lote(&carpeta, &lote.resumen).unwrap(),
@@ -614,16 +621,17 @@ mod pruebas {
                 .all(|(_, m)| m["archivos"].as_array().is_some_and(|v| !v.is_empty())));
         }
         let (carpeta, _, salida) = descargar("seguimiento", &raiz.join("parcial"), true);
-        assert!(salida.unwrap_err().contains("2/4 consultas"));
+        // Cuatro pestañas, una consulta cada una; falla la primera.
+        assert!(salida.unwrap_err().contains("3/4 consultas"));
         assert!(paquete::cargar_lote(&carpeta).is_err());
         assert_eq!(
             paquete::cargar_lote_con(&carpeta, true)
                 .unwrap()
                 .consultas
                 .len(),
-            2
+            3
         );
-        assert_eq!(lote::pendientes(&carpeta).unwrap().selecciones.len(), 2);
+        assert_eq!(lote::pendientes(&carpeta).unwrap().selecciones.len(), 1);
         let _ = std::fs::remove_dir_all(raiz);
     }
 

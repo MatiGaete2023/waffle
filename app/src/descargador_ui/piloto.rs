@@ -14,7 +14,7 @@ enum Mensaje {
 
 #[derive(Default)]
 pub struct Piloto {
-    adicionales: [Option<Arc<Puente>>; 2],
+    adicionales: [Option<Arc<Puente>>; piloto::PESTANAS - 1],
     usar_tres: bool,
     recepcion: Option<mpsc::Receiver<Mensaje>>,
     cancelar: Option<Arc<AtomicBool>>,
@@ -114,12 +114,12 @@ impl Piloto {
     }
 
     pub fn conexion(&self, principal: Arc<Puente>) -> Arc<dyn lote::Conexion + Send + Sync> {
-        match (&self.adicionales, self.usar_tres) {
-            ([Some(dos), Some(tres)], true) => Arc::new(multiventana::Conexion {
-                principal,
-                adicionales: [dos.clone(), tres.clone()],
-            }),
-            _ => principal,
+        // Se reparte entre la principal y las adicionales abiertas; las que no respondan se excluyen al iniciar.
+        let adicionales: Vec<_> = self.adicionales.iter().flatten().cloned().collect();
+        if self.usar_tres && !adicionales.is_empty() {
+            Arc::new(multiventana::Conexion { principal, adicionales })
+        } else {
+            principal
         }
     }
 
@@ -130,11 +130,11 @@ impl Piloto {
             .flatten()
             .filter(|p| p.conectado())
             .count();
-        egui::CollapsingHeader::new("Descarga con tres pestañas")
+        egui::CollapsingHeader::new("Descarga con varias pestañas")
             .default_open(self.usar_tres)
             .show(ui, |ui| {
-                ui.checkbox(&mut self.usar_tres, "Usar tres pestañas en las descargas");
-                ui.label("La pestaña 1 usa la conexión principal. Abre SITFA en otras dos pestañas y pega un código distinto en cada una. Extensión Integral 2.11.1 o posterior.");
+                ui.checkbox(&mut self.usar_tres, "Usar varias pestañas en las descargas (hasta cuatro)");
+                ui.label("La pestaña 1 usa la conexión principal. Abre SITFA en hasta tres pestañas más (ideal: una ventana por pestaña) y pega un código distinto en cada una. Extensión Integral 2.11.3.");
                 ui.label("Los listados se reparten entre las conexiones. Las bitácoras, historia e histórico usan la sesión principal. Con PDF o filtros del formulario se usa la pestaña principal.");
                 ui.ctx().request_repaint_after(Duration::from_millis(500));
                 for (i, extra) in self.adicionales.iter_mut().enumerate() {
@@ -159,8 +159,8 @@ impl Piloto {
                 }
                 if let Some(e) = &self.error { ui.colored_label(p.red, e); }
             });
-        if self.usar_tres && actual < 2 {
-            ui.colored_label(p.amber, "Conecta las pestañas 2 y 3 para repartir la descarga. Mientras tanto se usa la principal.");
+        if self.usar_tres && actual == 0 {
+            ui.colored_label(p.amber, "Conecta al menos una pestaña adicional para repartir la descarga. Mientras tanto se usa la principal.");
         }
     }
 
@@ -174,8 +174,8 @@ impl Piloto {
         destino: &str,
         pausa: Duration,
     ) {
-        egui::CollapsingHeader::new("Piloto · tres pestañas de Seguimiento").show(ui, |ui| {
-            ui.label("Abre Seguimiento en las tres pestañas y conéctalas desde «1. Conexión y Alcance».");
+        egui::CollapsingHeader::new("Piloto · varias pestañas de Seguimiento").show(ui, |ui| {
+            ui.label("Abre Seguimiento en cada pestaña y conéctalas desde «1. Conexión y Alcance».");
             ui.label("Usa el mismo alcance para ambas mediciones. El piloto usa la pausa indicada, JSON para consultas vacías y los filtros del lote.");
             ui.label(RichText::new("Si las pestañas comparten sesión de SITFA, compara las filas antes de usar el resultado.").color(p.muted));
             let activa = self.activo();
@@ -188,15 +188,15 @@ impl Piloto {
             let alcanzable = plan.filter(|p| !p.consultas.is_empty());
             let extras: Vec<_> = self.adicionales.iter().flatten().filter(|p| p.conectado()).cloned().collect();
             let listo = !ocupado && !activa && principal.is_some() && alcanzable.is_some() && !destino.trim().is_empty();
-            let listo_tres = listo && extras.len() == 2
-                && alcanzable.is_some_and(|p| p.consultas.len() >= piloto::PESTANAS);
+            let n_varias = (1 + extras.len()).min(alcanzable.map_or(0, |p| p.consultas.len()));
+            let listo_tres = listo && n_varias >= 2;
             ui.horizontal_wrapped(|ui| {
                 let medir = ui.add_enabled(listo, egui::Button::new("Medir con una pestaña")).clicked();
-                let probar = ui.add_enabled(listo_tres, egui::Button::new("Ejecutar con tres pestañas")).clicked();
+                let probar = ui.add_enabled(listo_tres, egui::Button::new(format!("Ejecutar con {} pestañas", n_varias.max(2)))).clicked();
                 if let (Some(primera), Some(plan)) = (principal, alcanzable) {
                     if medir || probar {
                         let mut puentes = vec![primera];
-                        if probar { puentes.extend(extras); }
+                        if probar { puentes.extend(extras.into_iter().take(n_varias - 1)); }
                         self.iniciar(ui, puentes, plan.clone(), PathBuf::from(destino.trim()), pausa);
                     }
                 }
@@ -208,8 +208,8 @@ impl Piloto {
                 }
                 if activa { ui.spinner(); }
             });
-            if alcanzable.is_some_and(|p| p.consultas.len() < piloto::PESTANAS) {
-                ui.label("La ejecución con tres pestañas requiere al menos tres consultas planificadas.");
+            if alcanzable.is_some_and(|p| p.consultas.len() < 2) {
+                ui.label("La ejecución con varias pestañas requiere al menos dos consultas planificadas.");
             }
             for (i, texto) in self.avance.iter().enumerate().filter(|(_, t)| !t.is_empty()) {
                 ui.label(format!("Pestaña {} · {texto}", i + 1));
@@ -219,7 +219,7 @@ impl Piloto {
                 if ui.button("Abrir carpeta del piloto").clicked() { crate::ui::abrir_en_sistema(&ruta); }
                 if let Some(m) = &self.medidas {
                     ui.label(format!("{:.1} s · {} consultas · {} filas · {} XLS", m.tiempo_ms as f64 / 1000.0, m.consultas, m.registros, m.xls));
-                    if m.pestanas == piloto::PESTANAS {
+                    if m.pestanas > 1 {
                         if let Some(una) = self.referencia.clone() {
                             if ui.button("Comparar con la última medición de una pestaña").clicked() { self.comparar(ui, una, ruta.clone()); }
                         }
@@ -235,8 +235,8 @@ impl Piloto {
                 let paridad = c.columnas_coinciden && c.filas_nuevas == 0 && c.filas_ausentes == 0;
                 let color = if paridad { p.green } else { p.amber };
                 ui.colored_label(color, format!(
-                    "Una: {:.1} s, {} filas · Tres: {:.1} s, {} filas · {} nuevas, {} ausentes · Columnas {}",
-                    c.una.tiempo_ms as f64 / 1000.0, c.una.registros, c.tres.tiempo_ms as f64 / 1000.0, c.tres.registros,
+                    "Una: {:.1} s, {} filas · {}: {:.1} s, {} filas · {} nuevas, {} ausentes · Columnas {}",
+                    c.una.tiempo_ms as f64 / 1000.0, c.una.registros, c.tres.pestanas, c.tres.tiempo_ms as f64 / 1000.0, c.tres.registros,
                     c.filas_nuevas, c.filas_ausentes, if c.columnas_coinciden { "iguales" } else { "distintas" }
                 ));
             }

@@ -14,7 +14,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const TIPO: &str = "PILOTO_LISTADOS";
-pub const PESTANAS: usize = 3;
+/// Máximo de conexiones simultáneas (la principal y hasta tres adicionales).
+pub const PESTANAS: usize = 4;
 
 #[derive(Debug)]
 pub enum Evento {
@@ -49,7 +50,7 @@ struct Fase {
 }
 
 fn repartir(plan: &PlanLote, n: usize) -> Result<Vec<PlanLote>, String> {
-    if !matches!(n, 1 | PESTANAS) || plan.consultas.len() < n {
+    if !(1..=PESTANAS).contains(&n) || plan.consultas.len() < n {
         return Err(format!(
             "Se necesitan al menos {n} consultas completas para esta medición."
         ));
@@ -82,7 +83,7 @@ pub(super) fn registrar_documento(
     let doc = capacidades["documento_piloto"]
         .as_str()
         .filter(|s| !s.is_empty() && s.len() <= 128)
-        .ok_or("Actualiza y recarga la extensión Integral 2.11.1 en Chrome para usar varias pestañas.")?;
+        .ok_or("Actualiza y recarga la extensión Integral 2.11.3 en Chrome para usar varias pestañas.")?;
     if documentos.insert(doc.to_owned()) {
         Ok(())
     } else {
@@ -107,7 +108,9 @@ pub fn ejecutar(
                 return Err("Piloto cancelado.".into());
             }
             // Leer el catálogo visible. El piloto no navega ni cambia de pantalla en Chrome.
-            let datos = p.llamar("catalog", json!({}), Duration::from_secs(15))?;
+            let datos = p
+                .llamar("catalog", json!({}), Duration::from_secs(15))
+                .map_err(|e| format!("catálogo · {e}"))?;
             let catalogo: Catalogo =
                 serde_json::from_value(datos).map_err(|_| "Catálogo inválido.")?;
             if catalogo.pantalla != Pantalla::Seguimiento
@@ -134,11 +137,13 @@ pub fn ejecutar(
             {
                 return Err("Abre Seguimiento con acceso a las opciones del lote.".into());
             }
-            let caps = p.llamar(
-                "capabilities",
-                json!({"documento_piloto": true}),
-                Duration::from_secs(15),
-            )?;
+            let caps = p
+                .llamar(
+                    "capabilities",
+                    json!({"documento_piloto": true}),
+                    Duration::from_secs(15),
+                )
+                .map_err(|e| format!("capacidades · {e}"))?;
             registrar_documento(&caps, &mut documentos)?;
             p.registrar_search_and_download(caps["protocolos"]["search_and_download"] == 1);
             Ok(catalogo)
@@ -373,7 +378,7 @@ fn inventario(carpeta: &Path) -> Result<Inventario, String> {
 
 pub fn comparar(una: &Path, tres: &Path) -> Result<Comparacion, String> {
     let (una_med, tres_med) = (leer_medidas(una)?, leer_medidas(tres)?);
-    if una_med.pestanas != 1 || tres_med.pestanas != PESTANAS {
+    if una_med.pestanas != 1 || !(2..=PESTANAS).contains(&tres_med.pestanas) {
         return Err("Selecciona la medición completa de una pestaña como referencia.".into());
     }
     let (a, b) = (inventario(una)?, inventario(tres)?);

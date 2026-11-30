@@ -570,7 +570,11 @@ fn mensaje_error(comando: &str, datos: &Value) -> String {
         "PAYLOAD_TOO_LARGE" => "La respuesta excede el presupuesto de lectura del puente local; acota la consulta.",
         "LOCAL_TIMEOUT" => "Se agotó el plazo de lectura del puente local.",
         "FOLLOWUP_REQUIRED" => "Entra a Seguimiento en la pestaña SITFA y vuelve a cargar las opciones.",
-        "SITE_ACCESS" => "Comprueba que Chrome siga abierto en SITFA y que la extensión pueda acceder a esa pestaña.",
+        "SITE_ACCESS" => "Chrome no permitió acceder a la pestaña SITFA. Comprueba que siga abierta en familia.pjud.cl; si se repite, cierra esa conexión y vuelve a conectarla desde la pestaña SITFA.",
+        "TAB_MISSING" => "La pestaña SITFA de esa conexión se cerró o se reemplazó. Vuelve a conectarla con el icono de la extensión desde la pestaña SITFA.",
+        "TAB_DISCARDED" => "Chrome suspendió la pestaña SITFA para ahorrar memoria y no volvió a cargarla. Ábrela, espera a que cargue y reintenta.",
+        "TAB_NOT_SITFA" => "La pestaña de esa conexión ya no muestra SITFA. Vuelve a Seguimiento en esa pestaña y reintenta.",
+        "SITE_PERMISSION" => "La extensión no tiene acceso a familia.pjud.cl. En chrome://extensions → Detalles → Acceso al sitio, elige «En todos los sitios» y pulsa Recargar.",
         "MULTIPLE_FORMS" => "Se encontró más de un formulario de Seguimiento. Abre la conexión desde una pestaña con un solo formulario.",
         "SCREEN_OPEN" => "No se pudo abrir la pantalla elegida. Revisa la sesión SITFA y vuelve a cargar las opciones.",
         "EVIDENCE_CAPTURE" => "No se pudo capturar la consulta vacía. Mantén SITFA visible, pulsa el icono de la extensión desde SITFA y vuelve a conectar. Los archivos guardados se conservan.",
@@ -774,6 +778,7 @@ mod tests {
     use crate::descargador::{Edicion, Pantalla};
     use std::io::Write;
     use std::net::{Ipv4Addr, TcpStream};
+    use std::collections::BTreeSet;
 
     fn pedir(
         puente: &Puente,
@@ -858,6 +863,17 @@ mod tests {
         d.en_vuelo.insert("sintetica".into(), (true, Instant::now(), Duration::from_secs(30)));
         assert!(!d.admite("history_open"));
         d.resultado(true); assert_eq!(d.limite(), 1);
+    }
+
+    #[test]
+    fn cada_codigo_de_acceso_a_la_pestana_tiene_su_propio_texto() {
+        let codigos = ["SITE_ACCESS", "TAB_MISSING", "TAB_DISCARDED", "TAB_NOT_SITFA", "SITE_PERMISSION"];
+        let textos: BTreeSet<String> =
+            codigos.iter().map(|c| mensaje_error("catalog", &json!({"ok": false, "error": c}))).collect();
+        assert_eq!(textos.len(), codigos.len());
+        let generico = mensaje_error("catalog", &json!({"ok": false, "error": "OTRO"}));
+        assert!(!textos.contains(&generico));
+        assert!(mensaje_error("search", &json!({"error": "TAB_DISCARDED"})).contains("suspendió"));
     }
 
     #[test]

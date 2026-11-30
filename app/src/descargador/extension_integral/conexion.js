@@ -34,6 +34,10 @@ const messages={
   PAYLOAD_TOO_LARGE:"La respuesta excede el presupuesto de lectura del puente local. Acota la consulta.",
   LOCAL_TIMEOUT:"El descargador local no respondió a tiempo. Comprueba que siga abierto y vuelve a conectar.",
   LOCAL_PROTOCOL:"El descargador y la extensión no completaron el enlace. Actualiza ambos y vuelve a conectar.",
+  TAB_MISSING:"La pestaña SITFA de esta conexión se cerró o se reemplazó. Abre la conexión de nuevo con el icono de la extensión desde la pestaña SITFA que quieras usar.",
+  TAB_DISCARDED:"Chrome suspendió la pestaña SITFA para ahorrar memoria y no volvió a cargarla. Ábrela, espera a que cargue y reintenta.",
+  TAB_NOT_SITFA:"La pestaña de esta conexión ya no muestra SITFA. Vuelve a Seguimiento en esa pestaña o conecta desde otra pestaña SITFA.",
+  SITE_PERMISSION:"La extensión no tiene acceso a familia.pjud.cl. En chrome://extensions → Detalles → Acceso al sitio, elige «En todos los sitios» y pulsa Recargar.",
   SITE_ACCESS:"El enlace local funciona, pero Chrome no permite acceder a la pestaña SITFA. Comprueba que siga abierta y que la extensión tenga acceso a familia.pjud.cl. Abre de nuevo la conexión desde esa pestaña.",
   FOLLOWUP_REQUIRED:"El enlace local funciona, pero no se encuentra el formulario de Seguimiento. Entra a Seguimiento en la pestaña original de SITFA y, en el Descargador, elige «Más › Recargar opciones de SITFA».",
   MULTIPLE_FORMS:"Se encontró más de un formulario de Seguimiento. Abre la conexión desde una pestaña con un solo formulario.",
@@ -68,14 +72,84 @@ const allowedCommands=new Set([
   "diary_open","history_open","calendar_open","historico_open",
 ]);
 const allowedInjectCommands=new Set([...allowedCommands,"evidence_show","navigate"]);
+// Clasifica el rechazo de chrome.scripting sin exponer URLs ni datos de la página.
+function claseAcceso(error) {
+  const texto=String(error?.message||error||"");
+  if(/No tab with id|Invalid tab ID|No window with id/i.test(texto))return "TAB_MISSING";
+  if(/Frame with ID .* (was removed|is showing error page)|No frame with id|frame.*(removed|deleted)/i.test(texto))return "FRAME_GONE";
+  if(/discard/i.test(texto))return "TAB_DISCARDED";
+  if(/Cannot access contents of url "?(chrome|edge|about|data)/i.test(texto))return "TAB_NOT_SITFA";
+  if(/manifest must request permission|Missing host permission|permission to access/i.test(texto))return "SITE_PERMISSION";
+  return "SITE_ACCESS";
+}
+let pestanaPerdida=false;
+chrome.tabs.onRemoved.addListener(id=>{if(id===tabId)pestanaPerdida=true;});
+chrome.tabs.onUpdated.addListener((id,info)=>{if(id===tabId&&info.status==="loading")frameId=null;});
+const pausa=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+// Comprueba la pestaña SITFA antes de inyectar. Una pestaña descartada se vuelve a cargar una vez.
+async function pestanaLista() {
+  if(pestanaPerdida)throw failure("TAB_MISSING");
+  let tab;
+  try {tab=await chrome.tabs.get(tabId);} catch (_) {pestanaPerdida=true;throw failure("TAB_MISSING");}
+  if(tab.discarded) {
+    try {await chrome.tabs.reload(tabId);} catch (_) {throw failure("TAB_DISCARDED");}
+    const hasta=Date.now()+20000;
+    for(;;) {
+      await pausa(300);
+      try {tab=await chrome.tabs.get(tabId);} catch (_) {pestanaPerdida=true;throw failure("TAB_MISSING");}
+      if(!tab.discarded&&tab.status==="complete")break;
+      if(Date.now()>=hasta)throw failure("TAB_DISCARDED");
+    }
+    frameId=null;
+  }
+  let origen=null;
+  try {origen=tab.url?new URL(tab.url).origin:null;} catch (_) {}
+  // Sin `tabs`, Chrome solo informa la URL de los sitios permitidos: sin URL, decide la inyección.
+  if(origen!==null&&origen!=="https://familia.pjud.cl")throw failure("TAB_NOT_SITFA");
+}
+async function inyectar(target,command,payload) {
+  if(typeof sitfaTask!=="function"||!chrome.scripting?.executeScript)throw failure("SITE_ACCESS");
+  try {return await chrome.scripting.executeScript({target,world:"MAIN",func:sitfaTask,args:[command,payload]});}
+  catch (error) {
+    console.warn("Flow · inyección rechazada:",String(error?.message||error));
+    let clase=claseAcceso(error);
+    // El mismo texto de Chrome cubre «sin permiso» y «la pestaña está en otro sitio».
+    if(clase==="SITE_PERMISSION"&&await chrome.permissions.contains({origins:["https://familia.pjud.cl/*"]}).catch(()=>false))clase="TAB_NOT_SITFA";
+    throw failure(clase);
+  }
+}
+const conResultado=results=>results.filter(r=>r.result!==null&&r.result!==undefined);
+// Catálogo: primero el marco principal; si el formulario vive en otro marco, todos los marcos con reintentos breves.
+async function inyectarCatalogo(command,payload) {
+  const principal=conResultado(await inyectar({tabId},command,payload));
+  if(principal.length)return principal;
+  let ultimo;
+  for(let intento=0;intento<3;intento++) {
+    if(intento)await pausa(200*intento);
+    try {return await inyectar({tabId,allFrames:true},command,payload);}
+    catch (error) {ultimo=error;if(error.code!=="SITE_ACCESS"&&error.code!=="FRAME_GONE")throw error;}
+  }
+  throw failure(ultimo?.code==="FRAME_GONE"?"SITE_ACCESS":ultimo?.code||"SITE_ACCESS");
+}
 async function inject(command,payload={}) {
   if(!allowedInjectCommands.has(command)) throw failure("SITFA_TASK");
+  await pestanaLista();
   let results;
-  try {
-    results=await chrome.scripting.executeScript({target:frameId===null||command==="catalog"?{tabId,allFrames:true}:{tabId,frameIds:[frameId]},
-      world:"MAIN",func:sitfaTask,args:[command,payload]});
-  } catch (_) {throw failure("SITE_ACCESS");}
-  const candidates=results.filter(r=>r.result!==null&&r.result!==undefined);
+  if(command==="catalog"||frameId===null) {
+    results=await inyectarCatalogo(command,payload);
+  } else {
+    try {results=await inyectar({tabId,frameIds:[frameId]},command,payload);}
+    catch (error) {
+      if(error.code!=="FRAME_GONE"&&error.code!=="SITE_ACCESS")throw error;
+      // El formulario cambió de marco (recarga de SITFA): se redescubre una vez y se repite la lectura.
+      frameId=null;await pestanaLista();
+      const marco=conResultado(await inyectarCatalogo("catalog",{}));
+      if(marco.length!==1)throw failure(marco.length?"MULTIPLE_FORMS":"FOLLOWUP_REQUIRED");
+      frameId=marco[0].frameId;
+      results=await inyectar({tabId,frameIds:[frameId]},command,payload);
+    }
+  }
+  const candidates=conResultado(results);
   if (!candidates.length) throw failure(command==="catalog"?"FOLLOWUP_REQUIRED":"SITFA_TASK");
   if (candidates.length!==1) throw failure("MULTIPLE_FORMS");
   if(candidates[0].result?.__sitfaError) throw Object.assign(failure(Object.hasOwn(messages,candidates[0].result.__sitfaError)?candidates[0].result.__sitfaError:"SITFA_TASK"),
@@ -83,7 +157,8 @@ async function inject(command,payload={}) {
   const candidate=candidates[0];
   frameId=candidate.frameId;
   if (command==="capabilities" && payload.documento_piloto===true) {
-    return {...candidate.result, documento_piloto:candidate.documentId};
+    // La pestaña identifica la conexión: dos códigos en la misma pestaña se rechazan aunque se recargue.
+    return {...candidate.result, documento_piloto:"pestana-"+tabId};
   }
   return candidate.result;
 }
@@ -117,7 +192,8 @@ async function execute(command,payload={}) {
       return {png:png.slice("data:image/png;base64,".length),digest:payload.digest};
     } catch (error) {
       const motivo=evidenceReasons.includes(error?.motivo)?error.motivo:evidenceReasons.includes(error?.message)?error.message:
-        error?.code==="SITE_ACCESS"?"acceso":error?.code?"pagina":stage;
+        error?.code==="SITE_ACCESS"?"acceso":error?.code==="SITE_PERMISSION"?"permiso":
+        ["TAB_MISSING","TAB_DISCARDED","TAB_NOT_SITFA"].includes(error?.code)?"pestaña":error?.code?"pagina":stage;
       throw Object.assign(failure("EVIDENCE_CAPTURE"),{motivo});
     }
     finally {chrome.tabs.onActivated.removeListener(activated);try {await inject("evidence_close");}catch(_) {}}
@@ -128,8 +204,8 @@ async function execute(command,payload={}) {
     return res;
   }
   if(command==="unlock") {
-    try {return await inject(command,payload);}
-    finally {try {await chrome.tabs.update(tabId,{autoDiscardable:true});} catch (_) {}}
+    // La pestaña SITFA sigue protegida del descarte mientras dure la conexión; se libera al desconectar.
+    return inject(command,payload);
   }
   if(command!=="catalog" || !payload.screen) return inject(command,payload);
   if(!["seguimiento","litigantes","calendario_informes","calendario_medidas","carga"].includes(payload.screen)) throw failure("SCREEN_OPEN");
@@ -191,6 +267,7 @@ byId("connect").addEventListener("click",async()=>{
     const enlace=await bridge("/connect",{});puenteRust=Number.isInteger(enlace.parallel);
     running=true;connecting=false;byId("code").value="";
     await protegerConexion(true);
+    try {await chrome.tabs.update(tabId,{autoDiscardable:false});} catch (_) {}
     byId("connect").disabled=true;byId("disconnect").disabled=false;
     status("Conectado. Vuelve al Descargador: las opciones se cargan solas. Mantén abierta esta pestaña.");
     // El puente es la autoridad del despacho. Con Flow Python (sin `parallel`) permanece secuencial.
