@@ -1,7 +1,7 @@
 //! Piloto de listados de Seguimiento. Cada conexión ejecuta consultas completas.
 use super::{
-    archivo_local, comprobar_extension, lote, paquete, resultados, Alcance, Catalogo, Edicion,
-    Pantalla, PlanLote, Puente, Seleccion, TODAS_LAS_MEDIDAS,
+    archivo_local, comprobar_extension, lote, multiventana, paquete, resultados, Alcance, Catalogo,
+    Edicion, Pantalla, PlanLote, Puente, Seleccion, TODAS_LAS_MEDIDAS,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -83,7 +83,12 @@ pub(super) fn registrar_documento(
     let doc = capacidades["documento_piloto"]
         .as_str()
         .filter(|s| !s.is_empty() && s.len() <= 128)
-        .ok_or("Actualiza y recarga la extensión Integral 2.11.3 en Chrome para usar varias pestañas.")?;
+        .ok_or_else(|| {
+            format!(
+                "Actualiza y recarga la extensión Integral {} en Chrome para usar varias pestañas.",
+                super::extension::version(Edicion::Integral)
+            )
+        })?;
     if documentos.insert(doc.to_owned()) {
         Ok(())
     } else {
@@ -239,7 +244,9 @@ fn ejecutar_preparado(
         pausa,
     };
     let inicio = Instant::now();
+    let turnos = lote::Turnos::default();
     let fases = std::thread::scope(|grupo| {
+        let turnos = &turnos;
         let trabajos: Vec<_> = canales
             .iter()
             .zip(planes)
@@ -248,7 +255,10 @@ fn ejecutar_preparado(
                 let destino = carpeta.join(format!("Pestaña {}", i + 1));
                 let opciones = &opciones;
                 grupo.spawn(move || {
-                    descargar_fase(canal, plan, &destino, opciones, cancelar, |texto| {
+                    multiventana::escalonar(i, cancelar);
+                    let conexion = multiventana::ConTurno { interior: canal.0, turnos };
+                    let canal: Canal<'_> = (&conexion, canal.1.clone());
+                    descargar_fase(&canal, plan, &destino, opciones, cancelar, |texto| {
                         emitir(Evento::Avance { pestana: i, texto });
                     })
                 })
@@ -520,6 +530,62 @@ mod tests {
         assert_eq!((d.consultas, d.xls, d.registros), (4, 3, 9));
         let cambio = comparar(&una, &distinta).unwrap();
         assert_eq!((cambio.filas_nuevas, cambio.filas_ausentes), (0, 3));
+    }
+
+    struct Compartida(Mutex<sitfa_ficticio::SitfaFicticio>, bool);
+
+    impl lote::Conexion for Compartida {
+        fn soporta_search_and_download(&self) -> bool {
+            self.1
+        }
+        fn llamar(&self, comando: &str, payload: Value, plazo: Duration) -> Result<Value, String> {
+            self.0.lock().unwrap().llamar(comando, payload, plazo)
+        }
+    }
+
+    /// H1 en el piloto: reparte y lanza sus hilos por separado de la multiventana.
+    #[test]
+    fn piloto_cuatro_pestanas_una_plantilla_no_cruzan_xls() {
+        let destino = Carpeta::nueva();
+        let mut catalogo = sitfa_ficticio::catalogo("seguimiento");
+        for t in 903..=912 {
+            catalogo.tribunales.insert(t.to_string(), format!("Juzgado de Familia Ficticio {t}"));
+        }
+        let plan = catalogo
+            .planificar(
+                Edicion::Integral,
+                &SeleccionLote {
+                    tribunales: (901..=912).map(|t| t.to_string()).collect(),
+                    modalidades: vec!["1".into()],
+                    pestanas: vec!["Espera".into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        for compuesto in [true, false] {
+            let servidor = Arc::new(sitfa_ficticio::Servidor::default());
+            let tabs: Vec<_> = (0..4)
+                .map(|i| {
+                    let mut s = sitfa_ficticio::SitfaFicticio::compartido("seguimiento", &[], servidor.clone(), i);
+                    s.compuesto = compuesto;
+                    Compartida(Mutex::new(s), compuesto)
+                })
+                .collect();
+            let canales: Vec<Canal<'_>> = tabs
+                .iter()
+                .map(|t| (t as &(dyn lote::Conexion + Sync), catalogo.clone()))
+                .collect();
+            let medidas = ejecutar_preparado(
+                &canales,
+                &repartir(&plan, 4).unwrap(),
+                &destino.0.join(compuesto.to_string()),
+                Duration::ZERO,
+                &AtomicBool::new(false),
+                &|_| {},
+            )
+            .unwrap_or_else(|e| panic!("compuesto={compuesto}: {e}"));
+            assert_eq!((medidas.consultas, medidas.xls, medidas.registros), (12, 12, 36));
+        }
     }
 
     #[test]

@@ -7,18 +7,19 @@ use super::sitfa::{
     siguiente_consulta, validar_descarga, validar_pantalla_evidencia, validar_respuesta, Consulta,
     Pares, Respuesta,
 };
-use super::xls::{huella, Verificador};
-use super::{Alcance, Catalogo, Edicion, Pantalla, Perfil, PlanLote, Puente, Seleccion};
+use super::xls::{huella, Verificador, XLS_NO_COINCIDE};
+use super::{codigo_de_error, Alcance, Catalogo, Edicion, Pantalla, Perfil, PlanLote, Puente, Seleccion};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::NaiveDate;
 use regex::Regex;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::cell::Cell;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, LazyLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
@@ -52,6 +53,96 @@ pub trait Conexion {
     /// V-PAG-01: la extensión Integral >= 2.11.0 anuncia `search_and_download`.
     fn soporta_search_and_download(&self) -> bool {
         false
+    }
+    /// Conexión de la extensión Integral con varias pestañas: también reparte los lotes con formato Lite.
+    fn admite_reparto_lite(&self) -> bool {
+        false
+    }
+    /// Turno compartido entre pestañas para el tramo búsqueda→Excel. `None`: una sola pestaña, sin turno.
+    fn turnos(&self) -> Option<&Turnos> {
+        None
+    }
+}
+
+/// Turno global de la captura en pantalla del PDF: solo una pestaña puede estar al frente.
+pub const TURNO_CAPTURA: &str = "__captura__";
+const TURNO_UNICO: &str = "*";
+
+/// SITFA publica el Excel en un archivo por usuario y plantilla (`<usuario>_<plantilla>.xls`) que cada búsqueda
+/// reescribe. Las pestañas de una sesión se turnan, por plantilla y en orden de llegada, el tramo búsqueda→Excel.
+#[derive(Default)]
+pub struct Turnos {
+    colas: Mutex<BTreeMap<String, VecDeque<u64>>>,
+    libre: Condvar,
+    siguiente: AtomicU64,
+    /// Plantilla recibida → clave de turno que la usó.
+    plantillas: Mutex<BTreeMap<String, String>>,
+    /// Dos claves resultaron compartir plantilla: desde entonces hay un solo turno.
+    unico: AtomicBool,
+}
+
+/// Turno tomado; se libera al soltarlo, también si la operación falla.
+pub struct Turno<'a> {
+    turnos: &'a Turnos,
+    clave: String,
+    numero: u64,
+}
+
+impl Turnos {
+    /// La plantilla de la pantalla; en Seguimiento, que solo la conoce al responder, la pestaña y la modalidad.
+    pub fn clave(&self, consulta: &Consulta) -> String {
+        if self.unico.load(Ordering::SeqCst) {
+            return TURNO_UNICO.into();
+        }
+        match consulta.plantilla {
+            Some(plantilla) => plantilla.into(),
+            None => format!(
+                "{}|{}",
+                consulta.pestana,
+                consulta.objetivo.get("TIP_Consulta").map(String::as_str).unwrap_or("")
+            ),
+        }
+    }
+
+    /// Comprueba el supuesto «una plantilla por clave» con la plantilla que devolvió SITFA.
+    fn aprender(&self, clave: &str, plantilla: &str) {
+        if clave == TURNO_UNICO {
+            return;
+        }
+        let mut vistas = self.plantillas.lock().unwrap_or_else(|e| e.into_inner());
+        if vistas.entry(plantilla.into()).or_insert_with(|| clave.into()) != clave {
+            self.unico.store(true, Ordering::SeqCst);
+        }
+    }
+
+    pub fn tomar(&self, clave: &str, cancelar: &AtomicBool, mensaje: &str) -> Result<Turno<'_>, String> {
+        let numero = self.siguiente.fetch_add(1, Ordering::SeqCst);
+        let mut colas = self.colas.lock().unwrap_or_else(|e| e.into_inner());
+        colas.entry(clave.into()).or_default().push_back(numero);
+        // `turno` existe desde ya: si se cancela la espera, su `Drop` lo saca de la cola.
+        let turno = Turno { turnos: self, clave: clave.into(), numero };
+        while colas.get(clave).and_then(VecDeque::front) != Some(&numero) {
+            if cancelar.load(Ordering::SeqCst) {
+                drop(colas);
+                return Err(mensaje.into());
+            }
+            colas = self
+                .libre
+                .wait_timeout(colas, Duration::from_millis(50))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        Ok(turno)
+    }
+}
+
+impl Drop for Turno<'_> {
+    fn drop(&mut self) {
+        let mut colas = self.turnos.colas.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cola) = colas.get_mut(&self.clave) {
+            cola.retain(|n| *n != self.numero);
+        }
+        self.turnos.libre.notify_all();
     }
 }
 
@@ -511,7 +602,7 @@ fn cancelado(cancelar: &AtomicBool, mensaje: &str) -> Result<(), String> {
 }
 
 /// Espera cancelable, como `PauseGate.wait`.
-fn pausa(duracion: Duration, cancelar: &AtomicBool, mensaje: &str) -> Result<(), String> {
+pub(super) fn pausa(duracion: Duration, cancelar: &AtomicBool, mensaje: &str) -> Result<(), String> {
     let mut resta = duracion;
     while !resta.is_zero() {
         cancelado(cancelar, mensaje)?;
@@ -546,6 +637,25 @@ struct Lote<'a> {
     opciones: &'a Opciones,
     cancelar: &'a AtomicBool,
     carpeta: PathBuf,
+    /// Descargas repetidas de la consulta en curso porque el Excel no coincidía (solo con varias pestañas).
+    reintentos_xls: Cell<u32>,
+}
+
+/// Tiempos de una página: respuesta de SITFA a la búsqueda y espera del turno entre pestañas.
+#[derive(Clone, Copy, Default)]
+struct Medida {
+    latencia_busqueda_ms: u64,
+    espera_turno_ms: u64,
+}
+
+/// Una página consultada: su HTML y, si tiene registros, el Excel recibido dentro del mismo turno.
+struct Bajada {
+    html: Vec<u8>,
+    pagina: Option<super::sitfa::Pagina>,
+    /// El fallo del Excel se entrega aquí para que la verificación quede en el manifiesto de la consulta.
+    datos: Option<Result<Vec<u8>, String>>,
+    latencia: Duration,
+    medida: Medida,
 }
 
 fn escribir_manifiesto(
@@ -603,6 +713,7 @@ fn procesar_pagina_descargada(
     listado: Option<&super::vinculos::Seleccion>,
     caso: &(String, String),
     manifiesto: &str,
+    medida: Medida,
 ) -> Result<Option<Vec<String>>, String> {
     let (libro, digest) = verificador.verificar(datos, pagina, consulta)?;
     let columnas_xls = (numero == 1 && consulta.pantalla == Pantalla::Seguimiento)
@@ -628,6 +739,7 @@ fn procesar_pagina_descargada(
             libro.registros.values().sum::<usize>()
         },
         "coincide_con_html": true, "estado": "OK",
+        "latencia_busqueda_ms": medida.latencia_busqueda_ms, "espera_turno_ms": medida.espera_turno_ms,
     }));
     // `motor.run_sequence`: en Seguimiento cada página conserva los vínculos de ingreso comprobados del
     // listado (`search_page.bindings` → `vinculos_ingreso`), que el paquete usa para la identidad remota.
@@ -652,6 +764,95 @@ impl Lote<'_> {
         escribir_manifiesto(&self.carpeta, nombre, caso, archivos, total, estado)
     }
 
+    /// Un intento de página: búsqueda y, si hay registros, su Excel.
+    fn bajar_una(
+        &self,
+        pares: &Pares,
+        consulta: &Consulta,
+        previa: Option<(usize, &super::sitfa::Pagina)>,
+    ) -> Result<Bajada, String> {
+        let compuesto = self.conexion.soporta_search_and_download();
+        let inicio = Instant::now();
+        let respuesta = if compuesto {
+            let mut payload = json!({"pairs": pares, "timeout": ESPERA_SITFA_MS, "index_dom": false});
+            let plantilla = previa.map(|(_, p)| p.plantilla.as_str()).or(consulta.plantilla);
+            if let Some(plantilla) = plantilla {
+                payload["template"] = json!(plantilla);
+            }
+            self.pedir("search_and_download", payload)?
+        } else {
+            self.pedir("search", json!({"pairs": pares, "timeout": ESPERA_SITFA_MS}))?
+        };
+        let latencia = inicio.elapsed();
+        let html = cuerpo(if compuesto { &respuesta["html"] } else { &respuesta }, false)?;
+        let medida = Medida { latencia_busqueda_ms: latencia.as_millis() as u64, espera_turno_ms: 0 };
+        let pagina = match validar_respuesta(&html, pares, consulta, previa)? {
+            Respuesta::ConRegistros(pagina) => pagina,
+            Respuesta::SinRegistros => {
+                return Ok(Bajada { html, pagina: None, datos: None, latencia, medida })
+            }
+        };
+        let datos = (|| -> Result<Vec<u8>, String> {
+            // Primera página: una cancelación recibida durante la búsqueda se atiende antes de pedir el Excel.
+            if previa.is_none() {
+                cancelado(self.cancelar, CANCELADO_PAGINAS)?;
+            }
+            let plantilla = previa.map_or(pagina.plantilla.as_str(), |(_, p)| p.plantilla.as_str());
+            validar_descarga(&pagina.excel_url, plantilla)?;
+            if compuesto {
+                extraer_excel_compuesto(&respuesta, &pagina, plantilla, self)
+            } else {
+                cuerpo(
+                    &self.pedir("download", json!({"url": pagina.excel_url, "timeout": ESPERA_SITFA_MS}))?,
+                    true,
+                )
+            }
+        })();
+        Ok(Bajada { html, pagina: Some(pagina), datos: Some(datos), latencia, medida })
+    }
+
+    /// Página con su turno: el turno cubre solo búsqueda→Excel, nunca la pausa, el cotejo ni la escritura.
+    /// Si con varias pestañas el Excel no coincide, se repite una vez antes de darlo por fallido.
+    fn bajar(
+        &self,
+        pares: &Pares,
+        consulta: &Consulta,
+        previa: Option<(usize, &super::sitfa::Pagina)>,
+        cancelacion: &str,
+    ) -> Result<Bajada, String> {
+        let Some(turnos) = self.conexion.turnos() else {
+            return self.bajar_una(pares, consulta, previa);
+        };
+        let intentar = || -> Result<Bajada, String> {
+            let clave = turnos.clave(consulta);
+            let inicio = Instant::now();
+            let turno = turnos.tomar(&clave, self.cancelar, cancelacion)?;
+            let espera = inicio.elapsed().as_millis() as u64;
+            let mut bajada = self.bajar_una(pares, consulta, previa)?;
+            if let Some(pagina) = &bajada.pagina {
+                turnos.aprender(&clave, &pagina.plantilla);
+            }
+            drop(turno);
+            bajada.medida.espera_turno_ms = espera;
+            Ok(bajada)
+        };
+        let primera = intentar()?;
+        let ajeno = match (&primera.pagina, &primera.datos) {
+            (Some(pagina), Some(Ok(datos))) => Verificador::default()
+                .verificar(datos, pagina, consulta)
+                .err()
+                .is_some_and(|e| e == XLS_NO_COINCIDE),
+            _ => false,
+        };
+        if !ajeno {
+            return Ok(primera);
+        }
+        self.reintentos_xls.set(self.reintentos_xls.get() + 1);
+        let mut segunda = intentar()?;
+        segunda.medida.espera_turno_ms += primera.medida.espera_turno_ms;
+        Ok(segunda)
+    }
+
     /// `motor.run_sequence`: `search_and_download` + pipelining local cuando la extensión es >= 2.11.0,
     /// o `POST(n) → XLS(n) → validar → fsync → releer → POST(n+1)` en modo legado. Sin reintentos silenciosos.
     #[allow(clippy::too_many_arguments)]
@@ -666,8 +867,9 @@ impl Lote<'_> {
         emitir: &mut dyn FnMut(Evento),
         etiqueta_consulta: &str,
         html_primera: &[u8],
-        datos_primera: Option<Vec<u8>>,
+        datos_primera: Result<Vec<u8>, String>,
         latencia_primera: Duration,
+        medida_primera: Medida,
         listado: Option<&super::vinculos::Seleccion>,
     ) -> Result<(Vec<Value>, Option<Vec<String>>), String> {
         let total = primera.total;
@@ -679,7 +881,7 @@ impl Lote<'_> {
             let worker_fallo = AtomicBool::new(false);
             let fallo_w = &worker_fallo;
             std::thread::scope(|scope| -> Result<(), String> {
-                let (tx, rx) = mpsc::sync_channel::<(usize, super::sitfa::Pagina, Vec<u8>, Vec<u8>, String)>(1);
+                let (tx, rx) = mpsc::sync_channel::<(usize, super::sitfa::Pagina, Vec<u8>, Vec<u8>, String, Medida)>(1);
                 let (tx_evt, rx_evt) = mpsc::channel::<usize>();
                 let carpeta = &self.carpeta;
                 let worker = scope.spawn(move || -> (Vec<Value>, Option<Vec<String>>, Result<(), String>) {
@@ -687,7 +889,7 @@ impl Lote<'_> {
                     let mut res_local = Vec::new();
                     let mut cols_p1 = None;
                     let mut err = Ok(());
-                    for (numero, pagina_n, html_n, datos_n, archivo_n) in rx {
+                    for (numero, pagina_n, html_n, datos_n, archivo_n, medida_n) in rx {
                         match procesar_pagina_descargada(
                             carpeta,
                             &mut verificador,
@@ -702,6 +904,7 @@ impl Lote<'_> {
                             listado,
                             caso,
                             manifiesto,
+                            medida_n,
                         ) {
                             Ok(cols) => {
                                 if numero == 1 {
@@ -719,14 +922,16 @@ impl Lote<'_> {
                     (res_local, cols_p1, err)
                 });
 
-                let mut datos_p1 = datos_primera;
+                let mut datos_p1 = Some(datos_primera);
                 let main_res = (|| -> Result<(), String> {
                     let mut actuales = pares.clone();
                     let mut pagina = primera.clone();
                     let mut html_actual = html_primera.to_vec();
                     let mut latencia_red = latencia_primera;
                     for numero in 1..=total {
-                        cancelado(self.cancelar, CANCELADO_PAGINAS)?;
+                        if numero > 1 {
+                            cancelado(self.cancelar, CANCELADO_PAGINAS)?;
+                        }
                         if worker_fallo.load(Ordering::Acquire) {
                             break;
                         }
@@ -737,17 +942,8 @@ impl Lote<'_> {
                                 total,
                             });
                         }
-                        let datos = if numero == 1 {
-                            match datos_p1.take() {
-                                Some(d) => d,
-                                None => {
-                                    validar_descarga(&pagina.excel_url, &primera.plantilla)?;
-                                    cuerpo(
-                                        &self.pedir("download", json!({"url": pagina.excel_url, "timeout": ESPERA_SITFA_MS}))?,
-                                        true,
-                                    )?
-                                }
-                            }
+                        let (datos, medida) = if numero == 1 {
+                            (datos_p1.take().ok_or("Falta la primera página descargada.")??, medida_primera)
                         } else {
                             let pausa_restante = self.opciones.pausa.saturating_sub(latencia_red);
                             pausa(pausa_restante, self.cancelar, CANCELADO_PAGINAS)?;
@@ -755,30 +951,14 @@ impl Lote<'_> {
                                 break;
                             }
                             actuales = siguiente_consulta(&actuales, consulta, &pagina, numero)?;
-                            let t0 = Instant::now();
-                            let resp = self.pedir(
-                                "search_and_download",
-                                json!({
-                                    "pairs": actuales,
-                                    "timeout": ESPERA_SITFA_MS,
-                                    "index_dom": false,
-                                    "template": primera.plantilla,
-                                }),
-                            )?;
-                            latencia_red = t0.elapsed();
-                            let html = cuerpo(&resp["html"], false)?;
-                            html_actual = html.clone();
-                            pagina = match validar_respuesta(&html, &actuales, consulta, Some((numero, &primera)))? {
-                                Respuesta::ConRegistros(p) => p,
-                                Respuesta::SinRegistros => {
-                                    return Err("No se pudieron identificar todos los registros de la pagina.".into())
-                                }
-                            };
-                            validar_descarga(&pagina.excel_url, &primera.plantilla)?;
-                            extraer_excel_compuesto(&resp, &pagina, &primera.plantilla, self)?
+                            let bajada = self.bajar(&actuales, consulta, Some((numero, &primera)), CANCELADO_PAGINAS)?;
+                            latencia_red = bajada.latencia;
+                            html_actual = bajada.html;
+                            pagina = bajada.pagina.ok_or("No se pudieron identificar todos los registros de la pagina.")?;
+                            (bajada.datos.ok_or("Falta el Excel de la página.")??, bajada.medida)
                         };
                         let archivo = nombre(numero, total);
-                        if tx.send((numero, pagina.clone(), html_actual.clone(), datos, archivo)).is_err() {
+                        if tx.send((numero, pagina.clone(), html_actual.clone(), datos, archivo, medida)).is_err() {
                             break;
                         }
                     }
@@ -817,41 +997,18 @@ impl Lote<'_> {
                 let mut actuales = pares.clone();
                 let mut pagina = primera.clone();
                 let mut html_actual = html_primera.to_vec();
-                let mut datos_p1 = datos_primera;
+                let mut datos_p1 = Some(datos_primera);
                 for numero in 1..=total {
-                    cancelado(self.cancelar, CANCELADO_PAGINAS)?;
-                    if numero > 1 {
+                    let (datos, medida) = if numero == 1 {
+                        (datos_p1.take().ok_or("Falta la primera página descargada.")??, medida_primera)
+                    } else {
+                        cancelado(self.cancelar, CANCELADO_PAGINAS)?;
                         pausa(self.opciones.pausa, self.cancelar, CANCELADO_PAGINAS)?;
                         actuales = siguiente_consulta(&actuales, consulta, &pagina, numero)?;
-                        let html = cuerpo(
-                            &self.pedir("search", json!({"pairs": actuales, "timeout": ESPERA_SITFA_MS}))?,
-                            false,
-                        )?;
-                        html_actual = html.clone();
-                        pagina = match validar_respuesta(&html, &actuales, consulta, Some((numero, &primera)))? {
-                            Respuesta::ConRegistros(p) => p,
-                            Respuesta::SinRegistros => {
-                                return Err("No se pudieron identificar todos los registros de la pagina.".into())
-                            }
-                        };
-                    }
-                    let datos = if numero == 1 {
-                        match datos_p1.take() {
-                            Some(d) => d,
-                            None => {
-                                validar_descarga(&pagina.excel_url, &primera.plantilla)?;
-                                cuerpo(
-                                    &self.pedir("download", json!({"url": pagina.excel_url, "timeout": ESPERA_SITFA_MS}))?,
-                                    true,
-                                )?
-                            }
-                        }
-                    } else {
-                        validar_descarga(&pagina.excel_url, &primera.plantilla)?;
-                        cuerpo(
-                            &self.pedir("download", json!({"url": pagina.excel_url, "timeout": ESPERA_SITFA_MS}))?,
-                            true,
-                        )?
+                        let bajada = self.bajar(&actuales, consulta, Some((numero, &primera)), CANCELADO_PAGINAS)?;
+                        html_actual = bajada.html;
+                        pagina = bajada.pagina.ok_or("No se pudieron identificar todos los registros de la pagina.")?;
+                        (bajada.datos.ok_or("Falta el Excel de la página.")??, bajada.medida)
                     };
                     let archivo = nombre(numero, total);
                     if let Some(cols) = procesar_pagina_descargada(
@@ -868,6 +1025,7 @@ impl Lote<'_> {
                         listado,
                         caso,
                         manifiesto,
+                        medida,
                     )? {
                         columnas_xls_p1 = Some(cols);
                     }
@@ -918,7 +1076,15 @@ impl Lote<'_> {
         };
         let rotulo = caso_y_rotulo(perfil, self.catalogo).1;
         let resultado = (|| -> Result<Value, String> {
-            let vista = self.pedir("evidence_open", json!({"pairs": pares, "label": rotulo, "context": contexto}))?;
+            // La vista repite la consulta en el servidor: reescribe el Excel de la plantilla, así que va en turno.
+            let vista = {
+                let _turno = self
+                    .conexion
+                    .turnos()
+                    .map(|t| t.tomar(&t.clave(consulta), self.cancelar, CANCELADO))
+                    .transpose()?;
+                self.pedir("evidence_open", json!({"pairs": pares, "label": rotulo, "context": contexto}))?
+            };
             let html = cuerpo(&vista, false)?;
             let digest = huella(&html);
             if vista["digest"].as_str() != Some(digest.as_str()) {
@@ -937,7 +1103,15 @@ impl Lote<'_> {
                 _ => e,
             })?;
             cancelado(self.cancelar, CANCELADO)?;
-            let captura = self.pedir("evidence_capture", json!({"digest": digest}))?;
+            let captura = {
+                // La captura trae su pestaña al frente: una a la vez entre todas.
+                let _turno = self
+                    .conexion
+                    .turnos()
+                    .map(|t| t.tomar(TURNO_CAPTURA, self.cancelar, CANCELADO))
+                    .transpose()?;
+                self.pedir("evidence_capture", json!({"digest": digest}))?
+            };
             let pdf = png_a_pdf(&captura, &digest, &rotulo)?;
             let suma = huella(&pdf);
             let ruta = self.carpeta.join(nombre);
@@ -1078,6 +1252,89 @@ pub(super) fn validar_fechas_formulario(
     Ok(())
 }
 
+pub(super) const SUFIJO_SIN_REGISTROS: &str = " - SIN REGISTROS.pdf";
+
+/// `lotes.unique` de Lite: « (n)» solo cuando la base se repite en el plan.
+pub(super) fn nombre_unico(base: &str, repetida: bool, usadas: &mut HashMap<String, usize>) -> String {
+    if !repetida {
+        return base.to_string();
+    }
+    let n = usadas.entry(base.to_string()).or_default();
+    *n += 1;
+    format!("{base} ({n})")
+}
+
+pub(super) fn nombre_pagina_lite(raiz: &str, numero: usize, total: usize) -> String {
+    if total > 1 {
+        format!("{raiz} - p{numero} de {total}.xls")
+    } else {
+        format!("{raiz}.xls")
+    }
+}
+
+/// Resumen `lite-1` de un lote.
+pub(super) fn resumen_lite(
+    estado: &str,
+    plan: &PlanLote,
+    planificadas: &[Value],
+    completadas: &[Value],
+    conservar_filtros: bool,
+) -> Value {
+    let filtro_fecha = plan.fechas.map(|(a, b)| json!({"start": fecha_sitfa(a), "end": fecha_sitfa(b)}));
+    json!({
+        "version": "lite-1", "fecha_hora": ahora(), "estado": estado,
+        "consultas_esperadas": plan.consultas.len(), "consultas_completadas": completadas.len(),
+        "filtro_fecha": filtro_fecha,
+        "otros_filtros": if conservar_filtros { "formulario SITFA" } else { "todos los registros" },
+        "consultas": completadas, "plan": planificadas,
+    })
+}
+
+/// Código del motivo con que una consulta queda INCOMPLETA.
+pub(super) fn motivo_de(error: &str) -> &'static str {
+    match codigo_de_error(error) {
+        Some(codigo) => codigo,
+        None if error == XLS_NO_COINCIDE => "XLS_NO_COINCIDE",
+        None if error == CANCELADO || error == CANCELADO_PAGINAS => "CANCELADA",
+        None => "COMPROBACION_LOCAL",
+    }
+}
+
+/// Deja `motivo` y `mensaje` en la verificación de la consulta interrumpida. Una cancelación antes de recibir
+/// páginas no crea verificación: la consulta queda simplemente pendiente.
+fn anotar_incompleta(
+    carpeta: &Path,
+    indice: usize,
+    caso: &(String, String),
+    seleccion: &Value,
+    error: &str,
+    reintentos_xls: u32,
+) -> Result<(), String> {
+    let nombre = format!("verificacion {indice:03}.json");
+    let anterior: Option<Value> = fs::read(carpeta.join(&nombre)).ok().and_then(|d| serde_json::from_slice(&d).ok());
+    let motivo = motivo_de(error);
+    if anterior.is_none() {
+        if motivo == "CANCELADA" {
+            return Ok(());
+        }
+        escribir_manifiesto(carpeta, &nombre, caso, &[], 0, "INCOMPLETA")?;
+    }
+    let mut info: Value = fs::read(carpeta.join(&nombre))
+        .ok()
+        .and_then(|d| serde_json::from_slice(&d).ok())
+        .ok_or("No se pudo releer el manifiesto de la consulta.")?;
+    info["estado"] = json!("INCOMPLETA");
+    info["motivo"] = json!(motivo);
+    info["mensaje"] = json!(error);
+    if info.get("seleccion").is_none() {
+        info["seleccion"] = seleccion.clone();
+    }
+    if reintentos_xls > 0 {
+        info["reintentos_xls"] = json!(reintentos_xls);
+    }
+    escribir_json(carpeta, &nombre, &info)
+}
+
 /// Selecciones del plan que se registran en el resumen y en las verificaciones.
 pub(super) fn selecciones_plan(plan: &PlanLote, catalogo: &Catalogo, edicion: Edicion) -> Vec<Value> {
     let integral = edicion == Edicion::Integral;
@@ -1124,7 +1381,12 @@ pub fn ejecutar(
     if plan.fechas.is_some_and(|(a, b)| a > b) {
         return Err("El rango de fechas está invertido (fecha inicial posterior a la final).".into());
     }
-    if integral && !opciones.evidencia && !opciones.conservar_filtros && plan.consultas.len() > 1 {
+    // A7.3: con el PDF de vacías se usa una sola pestaña hasta comprobar en Chrome la captura entre pestañas.
+    if (integral || conexion.admite_reparto_lite())
+        && !opciones.evidencia
+        && !opciones.conservar_filtros
+        && plan.consultas.len() > 1
+    {
         let solicitud = Solicitud { catalogo, edicion, plan, destino, opciones, cancelar };
         if let Some(resultado) = conexion.ejecutar_distribuido(&solicitud, emitir) {
             return resultado;
@@ -1137,7 +1399,15 @@ pub fn ejecutar(
         emitir(Evento::Carpeta(carpeta.clone()));
         emitir(Evento::Plan(plan.consultas.len()));
     }
-    let lote = Lote { conexion, edicion, catalogo, opciones, cancelar, carpeta: carpeta.clone() };
+    let lote = Lote {
+        conexion,
+        edicion,
+        catalogo,
+        opciones,
+        cancelar,
+        carpeta: carpeta.clone(),
+        reintentos_xls: Cell::new(0),
+    };
     let limite = limite_nombre(&carpeta);
     let bases: Vec<String> = plan
         .consultas
@@ -1150,14 +1420,8 @@ pub fn ejecutar(
     }
     let usadas: std::cell::RefCell<HashMap<String, usize>> = Default::default();
     let unico = |base: &str, extension: &str| -> String {
-        let mut nombre = base.to_string();
-        if repetidas.get(base).copied().unwrap_or(0) > 1 {
-            let mut usadas = usadas.borrow_mut();
-            let n = usadas.entry(base.to_string()).or_default();
-            *n += 1;
-            nombre.push_str(&format!(" ({n})"));
-        }
-        nombre + extension
+        let repetida = repetidas.get(base).copied().unwrap_or(0) > 1;
+        nombre_unico(base, repetida, &mut usadas.borrow_mut()) + extension
     };
     // Integral: ordinal « N» por base en todo el lote, contado por cada XLS y PDF.
     let ordinal = |base: &str, varias: bool| -> String {
@@ -1172,7 +1436,6 @@ pub fn ejecutar(
     };
     let planificadas = selecciones_plan(plan, catalogo, edicion);
     let mut completadas: Vec<Value> = Vec::new();
-    let filtro_fecha = plan.fechas.map(|(a, b)| json!({"start": fecha_sitfa(a), "end": fecha_sitfa(b)}));
     let resumen = |estado: &str, completadas: &[Value]| -> Result<(), String> {
         if integral {
             return escribir_json(
@@ -1190,13 +1453,7 @@ pub fn ejecutar(
         escribir_json(
             &carpeta,
             "resumen.json",
-            &json!({
-                "version": "lite-1", "fecha_hora": ahora(), "estado": estado,
-                "consultas_esperadas": plan.consultas.len(), "consultas_completadas": completadas.len(),
-                "filtro_fecha": filtro_fecha,
-                "otros_filtros": if opciones.conservar_filtros { "formulario SITFA" } else { "todos los registros" },
-                "consultas": completadas, "plan": planificadas,
-            }),
+            &resumen_lite(estado, plan, &planificadas, completadas, opciones.conservar_filtros),
         )
     };
     resumen("EN_CURSO", &completadas)?;
@@ -1206,6 +1463,8 @@ pub fn ejecutar(
     }
     let mut bloqueado = false;
     let mut diagnostico_consultas: Vec<Value> = Vec::new();
+    // Consulta empezada y aún no registrada: si el lote falla, su verificación queda con el motivo.
+    let mut en_curso: Option<usize> = None;
     let ejecucion = (|| -> Result<(), String> {
         lote.pedir("lock", json!({}))?;
         bloqueado = true;
@@ -1221,6 +1480,8 @@ pub fn ejecutar(
             let rotulo = if integral { caso.1.clone() } else { base.clone() };
             emitir(Evento::Consulta { indice, total: plan.consultas.len(), etiqueta: rotulo.clone() });
             let fechas = if integral { plan.fechas } else { plan.fechas.filter(|_| !calendario(perfil.pantalla)) };
+            en_curso = Some(i);
+            lote.reintentos_xls.set(0);
             let preparado = lote.pedir(
                 "prepare",
                 json!({
@@ -1246,30 +1507,20 @@ pub fn ejecutar(
             if !calendario(perfil.pantalla) && perfil.pantalla != Pantalla::Carga {
                 validar_fechas_formulario(&pares, fechas)?;
             }
-            let (html, respuesta_compuesta, latencia_p1) = if lote.conexion.soporta_search_and_download() {
-                let mut payload = json!({"pairs": pares, "timeout": ESPERA_SITFA_MS, "index_dom": false});
-                if let Some(tpl) = consulta.plantilla {
-                    payload["template"] = json!(tpl);
-                }
-                let t0 = Instant::now();
-                let resp = lote.pedir("search_and_download", payload)?;
-                let latencia = t0.elapsed();
-                let html = cuerpo(&resp["html"], false)?;
-                (html, Some(resp), latencia)
-            } else {
-                let html = cuerpo(&lote.pedir("search", json!({"pairs": pares, "timeout": ESPERA_SITFA_MS}))?, false)?;
-                (html, None, Duration::ZERO)
-            };
+            let Bajada { html, pagina, datos, latencia: latencia_p1, medida } =
+                lote.bajar(&pares, consulta, None, CANCELADO)?;
             let manifiesto = format!("verificacion {indice:03}.json");
             let mut evidencia = None;
-            let resultado = match validar_respuesta(&html, &pares, consulta, None)? {
-                Respuesta::SinRegistros => {
+            let mut medida_vacia = None;
+            let resultado = match pagina {
+                None => {
+                    medida_vacia = Some(medida);
                     cancelado(cancelar, CANCELADO)?;
                     if opciones.evidencia {
                         let nombre = if integral {
                             ordinal(base, false) + ".pdf"
                         } else {
-                            unico(base, " - SIN REGISTROS.pdf")
+                            unico(base, SUFIJO_SIN_REGISTROS)
                         };
                         evidencia = Some(lote.evidencia(perfil, consulta, &pares, fechas, &nombre, emitir)?);
                     }
@@ -1280,21 +1531,16 @@ pub fn ejecutar(
                     }
                     Vec::new()
                 }
-                Respuesta::ConRegistros(primera) => {
+                Some(primera) => {
                     emitir(Evento::Total(primera.total));
-                    let datos_primera = match respuesta_compuesta {
-                        Some(ref resp) if resp["excel"].is_object() => {
-                            Some(extraer_excel_compuesto(resp, &primera, &primera.plantilla, &lote)?)
-                        }
-                        _ => None,
-                    };
+                    let datos_primera = datos.ok_or("Falta el Excel de la página.")?;
                     let raiz = std::cell::OnceCell::new();
                     let nombre = |numero: usize, total: usize| {
                         if integral {
                             return ordinal(base, total > 1) + ".xls";
                         }
                         let raiz = raiz.get_or_init(|| unico(base, ""));
-                        format!("{raiz}{}.xls", if total > 1 { format!(" - p{numero} de {total}") } else { String::new() })
+                        nombre_pagina_lite(raiz, numero, total)
                     };
                     let listado = match &perfil.alcance {
                         Alcance::Seguimiento { pestana, .. } => Some(super::vinculos::Seleccion {
@@ -1316,6 +1562,7 @@ pub fn ejecutar(
                         &html,
                         datos_primera,
                         latencia_p1,
+                        medida,
                         listado.as_ref(),
                     )?;
                     if let (Alcance::Seguimiento { pestana, modalidad, .. }, Some(columnas_xls)) = (&perfil.alcance, cols_xls_p1) {
@@ -1365,6 +1612,13 @@ pub fn ejecutar(
                 .ok_or("No se pudo releer el manifiesto de la consulta.")?;
             info["seleccion"] = planificadas[i].clone();
             info["filtro_fecha"] = json!(fechas.map(|(a, b)| json!({"start": fecha_sitfa(a), "end": fecha_sitfa(b)})));
+            if let Some(m) = medida_vacia {
+                info["latencia_busqueda_ms"] = json!(m.latencia_busqueda_ms);
+                info["espera_turno_ms"] = json!(m.espera_turno_ms);
+            }
+            if lote.reintentos_xls.get() > 0 {
+                info["reintentos_xls"] = json!(lote.reintentos_xls.get());
+            }
             if let Some(e) = &evidencia {
                 info["evidencia"] = e.clone();
             } else if resultado.is_empty() {
@@ -1382,6 +1636,7 @@ pub fn ejecutar(
                 hecha["evidencia_omitida"] = json!(true);
             }
             escribir_json(&carpeta, &manifiesto, &info)?;
+            en_curso = None;
             completadas.push(hecha);
             resumen("EN_CURSO", &completadas)?;
             emitir(Evento::ConsultaLista {
@@ -1414,7 +1669,13 @@ pub fn ejecutar(
         }));
         Ok(())
     });
-    if ejecucion.is_err() {
+    if let Err(e) = &ejecucion {
+        if let Some(i) = en_curso {
+            let caso = caso_y_rotulo(&plan.consultas[i], catalogo);
+            if let Err(f) = anotar_incompleta(&carpeta, i + 1, &caso, &planificadas[i], e, lote.reintentos_xls.get()) {
+                emitir(Evento::Aviso(format!("No se pudo guardar el motivo de la consulta incompleta: {f}")));
+            }
+        }
         let _ = resumen("INCOMPLETA", &completadas);
     }
     if integral {
@@ -1488,6 +1749,8 @@ mod pruebas_lote_python {
                         let x = if k == "fecha_hora" || k == "fecha_descarga" { json!("<HORA>") } else { sin_horas(x) };
                         (k.clone(), x)
                     })
+                    // Diferencia declarada: Flow Rust mide la latencia y la espera de turno de cada página.
+                    .filter(|(k, _)| k != "latencia_busqueda_ms" && k != "espera_turno_ms")
                     .collect(),
             ),
             Value::Array(a) => Value::Array(a.iter().map(sin_horas).collect()),

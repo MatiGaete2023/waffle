@@ -33,6 +33,7 @@ impl Clase {
 /// Motivos que la revisión da a las filas que piden atención del usuario (la interfaz los destaca).
 pub const MOTIVO_SIN_BITACORA: &str = "Sin bitácora asociada a una identidad verificada en el paquete.";
 pub const MOTIVO_ADVERTENCIAS: &str = "La lectura tiene advertencias o carece de evidencia válida de cobertura.";
+pub const MOTIVO_BITACORAS_OMITIDAS: &str = "Sin dato de bitácora: el paquete se descargó sin bitácoras.";
 
 #[derive(Debug, Serialize)]
 pub struct Resultado {
@@ -54,6 +55,7 @@ struct Evidencia {
 pub struct Revision {
     por_ingreso: HashMap<Identidad, Evidencia>,
     eventos_centro: HashSet<String>,
+    omitidas: bool,
 }
 
 fn dia(s: &str) -> Option<NaiveDate> {
@@ -219,6 +221,7 @@ impl Revision {
         Self {
             por_ingreso,
             eventos_centro,
+            omitidas: captura.bitacoras_omitidas(),
         }
     }
 
@@ -237,6 +240,9 @@ impl Revision {
                 motivo: motivo.into(),
             })
         };
+        if self.omitidas {
+            return no(MOTIVO_BITACORAS_OMITIDAS);
+        }
         let disponible = (registro.get("identity_status") == "VERIFICADA")
             .then(|| self.por_ingreso.get(&identidad(registro)))
             .flatten();

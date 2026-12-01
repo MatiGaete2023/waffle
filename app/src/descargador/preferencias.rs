@@ -142,6 +142,12 @@ pub struct Preferencias {
     pub favoritos: BTreeMap<String, Favorito>,
     /// Lecturas de contexto del lote de bitácoras (`preferencias.py`, mismas claves y valores por omisión).
     pub reutilizar_bitacoras: bool,
+    /// Antigüedad máxima de una bitácora reutilizada (6, 12, 24 o 48 h).
+    pub reutilizar_horas: u32,
+    /// «Leer bitácoras» en «Consultar y crear paquete».
+    pub leer_bitacoras: bool,
+    /// «Solo documentos Lite» en el Descargador Integral.
+    pub formato_lite: bool,
     pub leer_calendarios: bool,
     pub leer_historia: bool,
     pub leer_historico: bool,
@@ -162,6 +168,9 @@ impl Default for Preferencias {
             rapido: Rapido::default(),
             favoritos: BTreeMap::new(),
             reutilizar_bitacoras: false,
+            reutilizar_horas: super::bitacoras::REUTILIZAR_HORAS,
+            leer_bitacoras: true,
+            formato_lite: false,
             leer_calendarios: false,
             leer_historia: false,
             leer_historico: false,
@@ -188,7 +197,9 @@ impl Preferencias {
             .unwrap_or_default();
         p.pausa_consultas = limitar_pausa(p.pausa_consultas);
         p.rapido = p.rapido.limitado();
-        p.reutilizar_bitacoras = false; // No se reutilizan lecturas de lotes distintos.
+        if !super::bitacoras::VENTANAS_REUTILIZACION.contains(&p.reutilizar_horas) {
+            p.reutilizar_horas = super::bitacoras::REUTILIZAR_HORAS;
+        }
         if !(1..=4).contains(&p.meses_atras) {
             p.meses_atras = 4;
         }

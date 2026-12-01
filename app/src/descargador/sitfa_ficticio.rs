@@ -10,7 +10,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 const PESTANAS: [(&str, &str, &str, &str, &str); 4] = super::sitfa::PESTANAS_SITFA;
 
@@ -68,12 +69,83 @@ fn escapar(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#x27;")
 }
 
+/// Tramo observado por el servidor simulado, para afirmar qué se turna y qué corre en paralelo.
+#[derive(Clone, Debug)]
+pub struct Tramo {
+    pub pestana: usize,
+    pub clase: &'static str,
+    pub plantilla: String,
+    pub inicio: Instant,
+    pub fin: Instant,
+}
+
+/// Cuánto espera el servidor simulado, entre el POST y el GET, a que otra pestaña publique la misma plantilla.
+const ESPERA_CHOQUE: Duration = Duration::from_millis(150);
+
+/// El SITFA real publica el Excel en `/sitfa/reportes/<usuario>_<plantilla>.xls`: un archivo por usuario y plantilla
+/// que cada búsqueda reescribe. Varias pestañas simuladas comparten este almacén.
+#[derive(Default)]
+pub struct Servidor {
+    /// Plantilla → (contenido, número de publicaciones).
+    archivos: Mutex<BTreeMap<String, (Vec<u8>, u64)>>,
+    publicado: Condvar,
+    pub tramos: Mutex<Vec<Tramo>>,
+    /// Descargas que entregarán un Excel ajeno (inyección controlada).
+    pub ajenos: Mutex<usize>,
+}
+
+impl Servidor {
+    fn publicar(&self, plantilla: &str, datos: Vec<u8>) -> u64 {
+        let mut archivos = self.archivos.lock().unwrap();
+        let entrada = archivos.entry(plantilla.to_string()).or_default();
+        entrada.0 = datos;
+        entrada.1 += 1;
+        let numero = entrada.1;
+        self.publicado.notify_all();
+        numero
+    }
+
+    /// Barrera sin bloqueo: da ocasión a que otra pestaña reescriba el archivo antes de leerlo.
+    fn dar_ocasion_de_choque(&self, plantilla: &str, numero: u64) {
+        let archivos = self.archivos.lock().unwrap();
+        let _ = self
+            .publicado
+            .wait_timeout_while(archivos, ESPERA_CHOQUE, |a| a[plantilla].1 == numero)
+            .unwrap();
+    }
+
+    fn leer(&self, plantilla: &str) -> Vec<u8> {
+        let mut ajenos = self.ajenos.lock().unwrap();
+        if *ajenos > 0 {
+            *ajenos -= 1;
+            return b"<html><table><tr><td>RIT</td><td>Nombre</td></tr><tr><td>Z-1-2099</td><td>Otra Persona Ficticia</td></tr></table></html>".to_vec();
+        }
+        self.archivos.lock().unwrap().get(plantilla).map(|a| a.0.clone()).unwrap_or_default()
+    }
+
+    pub fn anotar(&self, pestana: usize, clase: &'static str, plantilla: &str, inicio: Instant) {
+        self.tramos.lock().unwrap().push(Tramo {
+            pestana,
+            clase,
+            plantilla: plantilla.to_string(),
+            inicio,
+            fin: Instant::now(),
+        });
+    }
+}
+
 /// Responde como la extensión Lite. `paginas` = {clave de consulta: páginas (0 = sin registros)}.
 pub struct SitfaFicticio {
     pantalla: &'static str,
     paginas: HashMap<String, usize>,
     pub llamadas: RefCell<Vec<String>>,
     actual: RefCell<BTreeMap<String, String>>,
+    /// Anuncia y atiende `search_and_download`.
+    pub compuesto: bool,
+    pestana: usize,
+    servidor: Option<Arc<Servidor>>,
+    /// POST aún sin su GET (camino `search` + `download`): plantilla e inicio del tramo.
+    abierto: RefCell<Option<(String, Instant)>>,
 }
 
 impl SitfaFicticio {
@@ -83,7 +155,41 @@ impl SitfaFicticio {
             paginas: paginas.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
             llamadas: RefCell::new(Vec::new()),
             actual: RefCell::new(BTreeMap::new()),
+            compuesto: false,
+            pestana: 0,
+            servidor: None,
+            abierto: RefCell::new(None),
         }
+    }
+
+    /// Pestaña que comparte el archivo Excel del servidor con las demás de la misma sesión.
+    pub fn compartido(
+        pantalla: &'static str,
+        paginas: &[(&str, usize)],
+        servidor: Arc<Servidor>,
+        pestana: usize,
+    ) -> Self {
+        Self { servidor: Some(servidor), pestana, ..Self::nuevo(pantalla, paginas) }
+    }
+
+    /// Plantilla del Excel. Con servidor compartido, Seguimiento tiene una por pestaña y modalidad, como SITFA.
+    fn plantilla(&self, p: &BTreeMap<String, String>) -> String {
+        match self.pantalla {
+            "litigantes" => "BusquedaLit".into(),
+            "calendario_informes" => "InfoPorVencer".into(),
+            "calendario_medidas" => "MedPorVencer".into(),
+            "carga" => "antr".into(),
+            _ if self.servidor.is_some() => format!(
+                "list-{}-{}",
+                p.get("COD_Lengueta").map(String::as_str).unwrap_or(""),
+                p.get("TIP_Consulta").map(String::as_str).unwrap_or("")
+            ),
+            _ => "listdemo".into(),
+        }
+    }
+
+    fn url_excel(&self, p: &BTreeMap<String, String>) -> String {
+        format!("https://familia.pjud.cl/sitfa/reportes/u1_{}.xls", self.plantilla(p))
     }
 
     fn clave(&self, p: &BTreeMap<String, String>) -> String {
@@ -111,8 +217,13 @@ impl SitfaFicticio {
     fn filas(&self, p: &BTreeMap<String, String>, pagina: usize) -> Vec<(String, String)> {
         let clave = self.clave(p);
         let (letra, n) = if self.calendario() { ("C", 2) } else { ("X", 3) };
+        // Con servidor compartido los RIT dependen además del tribunal.
+        let tribunal = match &self.servidor {
+            Some(_) => p.get("COD_Tribunal_sel").cloned().unwrap_or_default(),
+            None => String::new(),
+        };
         (0..n)
-            .map(|i| (format!("{letra}-{pagina}{i}-2026"), format!("Persona ficticia {clave} {pagina}-{i}")))
+            .map(|i| (format!("{letra}-{tribunal}{pagina}{i}-2026"), format!("Persona ficticia {clave} {pagina}-{i}")))
             .collect()
     }
 
@@ -215,12 +326,6 @@ impl SitfaFicticio {
             .collect();
         let fecha = |k: &str| escapar(p.get(k).map(String::as_str).unwrap_or(""));
         campos += &format!(r#"<input name="FEC_Inicio" value="{}"><input name="FEC_Fin" value="{}">"#, fecha("FEC_Inicio"), fecha("FEC_Fin"));
-        let plantilla = match self.pantalla {
-            "litigantes" => "BusquedaLit",
-            "calendario_informes" => "InfoPorVencer",
-            "calendario_medidas" => "MedPorVencer",
-            _ => "listdemo",
-        };
         let tablas = match self.pantalla {
             "seguimiento" => {
                 let tab = PESTANAS.iter().find(|t| Some(&t.1.to_string()) == p.get("COD_Lengueta")).unwrap();
@@ -257,8 +362,7 @@ impl SitfaFicticio {
                 format!(r#"<table id="TablaCalendarioSemana">{cuerpo}</table><table id="TablaCalendarioDia">{cuerpo}</table>"#)
             }
         };
-        let mut scripts =
-            format!(r#"function ShowExcel(){{window.open("https://familia.pjud.cl/sitfa/reportes/u1_{plantilla}.xls");}}"#);
+        let mut scripts = format!(r#"function ShowExcel(){{window.open("{}");}}"#, self.url_excel(p));
         if self.calendario() {
             for (r, n) in &filas {
                 scripts += &format!(r#"Ritxdias[dia] = "{r}"; Nombresxdias[dia] = "{n}";"#);
@@ -296,6 +400,10 @@ fn png() -> String {
 }
 
 impl Conexion for SitfaFicticio {
+    fn soporta_search_and_download(&self) -> bool {
+        self.compuesto
+    }
+
     fn llamar(&self, comando: &str, payload: Value, _plazo: Duration) -> Result<Value, String> {
         self.llamadas.borrow_mut().push(comando.into());
         let pares = |v: &Value| -> BTreeMap<String, String> {
@@ -311,14 +419,64 @@ impl Conexion for SitfaFicticio {
             "search" => {
                 let p = pares(&payload["pairs"]);
                 let cuerpo = self.html(&p);
+                if let Some(s) = &self.servidor {
+                    // El POST reescribe el Excel compartido; una consulta sin registros no genera archivo.
+                    if self.total(&p) > 0 {
+                        let (plantilla, inicio) = (self.plantilla(&p), Instant::now());
+                        let numero = s.publicar(&plantilla, self.excel(&p));
+                        s.dar_ocasion_de_choque(&plantilla, numero);
+                        *self.abierto.borrow_mut() = Some((plantilla, inicio));
+                    }
+                }
                 *self.actual.borrow_mut() = p;
                 json!({"status": 200, "type": "text/html; charset=utf-8", "body": STANDARD.encode(cuerpo)})
             }
+            "search_and_download" if self.compuesto => {
+                let p = pares(&payload["pairs"]);
+                let html = json!({"status": 200, "type": "text/html; charset=utf-8", "body": STANDARD.encode(self.html(&p))});
+                let excel = if self.total(&p) == 0 {
+                    Value::Null
+                } else {
+                    let datos = match &self.servidor {
+                        Some(s) => {
+                            let (plantilla, inicio) = (self.plantilla(&p), Instant::now());
+                            let numero = s.publicar(&plantilla, self.excel(&p));
+                            s.dar_ocasion_de_choque(&plantilla, numero);
+                            let datos = s.leer(&plantilla);
+                            s.anotar(self.pestana, "excel", &plantilla, inicio);
+                            datos
+                        }
+                        None => self.excel(&p),
+                    };
+                    json!({"status": 200, "type": "application/vnd.ms-excel", "url": self.url_excel(&p), "body": STANDARD.encode(datos)})
+                };
+                *self.actual.borrow_mut() = p;
+                json!({"html": html, "excel": excel})
+            }
             "download" => {
-                json!({"status": 200, "type": "application/vnd.ms-excel", "body": STANDARD.encode(self.excel(&self.actual.borrow()))})
+                let datos = match &self.servidor {
+                    Some(s) => {
+                        let url = payload["url"].as_str().unwrap_or("");
+                        let plantilla = url.rsplit_once('_').map_or("", |(_, t)| t.trim_end_matches(".xls"));
+                        let datos = s.leer(plantilla);
+                        if let Some((p, inicio)) = self.abierto.borrow_mut().take() {
+                            s.anotar(self.pestana, "excel", &p, inicio);
+                        }
+                        datos
+                    }
+                    None => self.excel(&self.actual.borrow()),
+                };
+                json!({"status": 200, "type": "application/vnd.ms-excel", "body": STANDARD.encode(datos)})
             }
             "evidence_open" => {
                 let p = pares(&payload["pairs"]);
+                if let Some(s) = &self.servidor {
+                    // La vista del PDF repite la consulta: el servidor también reescribe el Excel de la plantilla.
+                    let (plantilla, inicio) = (self.plantilla(&p), Instant::now());
+                    s.publicar(&plantilla, self.excel(&p));
+                    std::thread::sleep(Duration::from_millis(20));
+                    s.anotar(self.pestana, "vista", &plantilla, inicio);
+                }
                 let lengueta = p.get("COD_Lengueta").cloned().unwrap_or_default();
                 let html = self.html(&p).replace(
                     r#"name="COD_Lengueta" value="""#,
@@ -338,7 +496,14 @@ impl Conexion for SitfaFicticio {
                 let digest = format!("{:x}", Sha256::digest(cuerpo.as_bytes()));
                 json!({"status": 200, "type": "text/html; charset=utf-8", "body": STANDARD.encode(&cuerpo), "digest": digest})
             }
-            "evidence_capture" => json!({"png": png(), "digest": payload["digest"]}),
+            "evidence_capture" => {
+                let inicio = Instant::now();
+                if let Some(s) = &self.servidor {
+                    std::thread::sleep(Duration::from_millis(40));
+                    s.anotar(self.pestana, "captura", "", inicio);
+                }
+                json!({"png": png(), "digest": payload["digest"]})
+            }
             otro => return Err(format!("comando no permitido en Lite: {otro}")),
         })
     }
@@ -764,6 +929,53 @@ mod tests {
             .unwrap_err();
         assert_eq!(error, "Carga está disponible en Integral.");
         assert!(sitfa.llamadas.borrow().is_empty());
+    }
+
+    /// B6.2: Lite con la extensión Lite 1.1.0 (`search` + `download`) y con la Integral (`search_and_download`)
+    /// entrega los mismos nombres, las mismas huellas de XLS y los mismos conteos.
+    #[test]
+    fn lite_entrega_la_misma_salida_con_extension_lite_e_integral() {
+        let lote = SeleccionLote {
+            tribunales: vec!["901".into(), "902".into()],
+            modalidades: vec!["2".into()],
+            pestanas: vec!["Cumplimiento".into(), "Informes".into()],
+            informes: vec!["1".into(), "2".into()],
+            medidas: vec!["0".into(), "5".into()],
+            fechas: fechas("01/10/2026", "30/10/2026"),
+            ..Default::default()
+        };
+        let casos = [("901|Cumplimiento|2|5", 3), ("902|Informes|2|1", 0), ("902|Cumplimiento|2|0", 0)];
+        let salida = |compuesto: bool| {
+            let destino = Carpeta::nueva();
+            let mut sitfa = SitfaFicticio::nuevo("seguimiento", &casos);
+            sitfa.compuesto = compuesto;
+            let (_, carpeta, _) = correr(&sitfa, "seguimiento", &lote, &Opciones::default(), &destino.0);
+            let uso = if compuesto { "search_and_download" } else { "search" };
+            assert!(sitfa.llamadas.borrow().iter().any(|c| c == uso), "camino {uso}");
+            let archivos: Vec<String> = [".xls", ".pdf"].iter().flat_map(|x| nombres(&carpeta, x)).collect();
+            let xls: BTreeMap<String, String> =
+                huellas(&carpeta).into_iter().filter(|(n, _)| n.ends_with(".xls")).collect();
+            let resumen = json(&carpeta, "resumen.json");
+            let consultas: Vec<Value> = resumen["consultas"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|q| json!([q["consulta"], q["estado"], q["paginas"], q["registros"], q["archivos"]]))
+                .collect();
+            let conteos = json!([
+                resumen["version"], resumen["estado"], resumen["consultas_esperadas"],
+                resumen["consultas_completadas"], resumen["filtro_fecha"], resumen["otros_filtros"], consultas
+            ]);
+            (archivos, xls, conteos)
+        };
+        let propia = salida(false);
+        let integral = salida(true);
+        assert_eq!(propia, integral);
+        assert_eq!(propia.2[0], "lite-1");
+        assert_eq!(propia.2[3], 8);
+        assert_eq!(propia.0.iter().filter(|n| n.ends_with(" - SIN REGISTROS.pdf")).count(), 2);
+        assert!(propia.0.iter().any(|n| n.ends_with(" - p3 de 3.xls")));
+        assert_eq!(propia.1.len(), 8);
     }
 
     #[test]

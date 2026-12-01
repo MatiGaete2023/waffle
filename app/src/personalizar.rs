@@ -6,6 +6,7 @@
 use crate::config::{plantillas_base, Config, PlantillaCorreo};
 use crate::util::normalizar;
 use regex::Regex;
+use std::sync::LazyLock;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -440,8 +441,14 @@ pub struct Importacion {
 pub fn importar_matrices(zip_ruta: &Path, directorio: &Path) -> Result<Importacion, String> {
     let mut zip = zip::ZipArchive::new(std::fs::File::open(zip_ruta).map_err(|e| format!("No se pudo abrir el paquete: {e}"))?)
         .map_err(|_| "El archivo no es un paquete ZIP.".to_string())?;
-    let tribunales = ["LAJA", "MULCHEN", "TOME"].map(|c| (c, Regex::new(&format!(r"\b{c}\b")).unwrap()));
-    let tipos = [("PC_IE", r"\bPC IE\b"), ("PC_INFO", r"\bPC INFO\b"), ("NOMENCL", r"\bNOMENCL(?:ATURA)?\b")].map(|(k, p)| (k, Regex::new(p).unwrap()));
+    static TRIBUNALES: LazyLock<[(&str, Regex); 3]> = LazyLock::new(|| {
+        ["LAJA", "MULCHEN", "TOME"].map(|c| (c, Regex::new(&format!(r"\b{c}\b")).expect("patrón constante")))
+    });
+    static TIPOS: LazyLock<[(&str, Regex); 3]> = LazyLock::new(|| {
+        [("PC_IE", r"\bPC IE\b"), ("PC_INFO", r"\bPC INFO\b"), ("NOMENCL", r"\bNOMENCL(?:ATURA)?\b")]
+            .map(|(k, p)| (k, Regex::new(p).expect("patrón constante")))
+    });
+    let (tribunales, tipos) = (&*TRIBUNALES, &*TIPOS);
     let mut pendientes: Vec<((&str, &str), Vec<u8>)> = Vec::new();
     let mut resultado = Importacion::default();
     const MAX_MATRIZ: u64 = 20_000_000;

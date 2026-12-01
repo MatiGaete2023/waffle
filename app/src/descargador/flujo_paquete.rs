@@ -27,6 +27,10 @@ pub const PREFIJO: &str = "Paquete CSMP ";
 const HISTORIAL_MAXIMO: usize = 200;
 const CANCELADO: &str = "Proceso detenido. Los originales verificados se conservan en respaldo.";
 const NO_IDENTIFICO: &str = "La consulta no identificó sus originales; no se creó el paquete.";
+/// Estado de las bitácoras que la persona decidió no leer.
+pub const OMITIDA: &str = "OMITIDA_POR_USUARIO";
+/// Aviso que muestran el Descargador y el Asistente para un paquete así.
+pub const SIN_BITACORAS: &str = "Paquete sin bitácoras (omitidas al descargar)";
 const SEGUIMIENTO: &str =
     "Consultar y crear paquete requiere Seguimiento; las otras consultas siguen en Avanzado.";
 const OPCIONES_INVALIDAS: &str = "Las opciones guardadas del paquete no son válidas.";
@@ -61,8 +65,11 @@ pub struct Opciones {
     pub pdf_vacias: bool,
     pub pausa: Duration,
     pub rapido: super::preferencias::Rapido,
-    /// Compatibilidad con controles anteriores; no se reutilizan lecturas de otros lotes.
+    /// «Leer bitácoras»: sin ellas el paquete queda marcado `OMITIDA_POR_USUARIO`.
+    pub bitacoras: bool,
+    /// «Reutilizar bitácoras ya leídas» de otros lotes del destino, hasta `reutilizar_horas` de antigüedad.
     pub reutilizar: bool,
+    pub reutilizar_horas: u32,
 }
 
 impl Default for Opciones {
@@ -79,7 +86,9 @@ impl Default for Opciones {
             pdf_vacias: true,
             pausa: Duration::from_secs(1),
             rapido: super::preferencias::Rapido::default(),
+            bitacoras: true,
             reutilizar: false,
+            reutilizar_horas: bitacoras::REUTILIZAR_HORAS,
         }
     }
 }
@@ -112,7 +121,22 @@ impl Opciones {
                 Some(r) => serde_json::from_value::<super::preferencias::Rapido>(r.clone()).map_err(|_| OPCIONES_INVALIDAS)?.limitado(),
                 None => super::preferencias::Rapido::default(),
             },
-            reutilizar: false,
+            // Los controles anteriores no traen estas claves: leen bitácoras y no reutilizan.
+            bitacoras: match v.get("bitacoras") {
+                Some(_) => b("bitacoras")?,
+                None => true,
+            },
+            reutilizar: match v.get("reutilizar") {
+                Some(_) => b("reutilizar")?,
+                None => false,
+            },
+            reutilizar_horas: match v.get("reutilizar_horas") {
+                Some(h) => h
+                    .as_u64()
+                    .and_then(|h| bitacoras::VENTANAS_REUTILIZACION.into_iter().find(|v| u64::from(*v) == h))
+                    .ok_or(OPCIONES_INVALIDAS)?,
+                None => bitacoras::REUTILIZAR_HORAS,
+            },
         })
     }
 
@@ -124,6 +148,12 @@ impl Opciones {
             "pdf_vacias": self.pdf_vacias, "pausa_ms": self.pausa.as_millis().min(u128::from(u64::MAX)) as u64,
         });
         if self.rapido.activado { valor["rapido"] = json!(self.rapido.limitado()); }
+        // Como `rapido`, solo se escribe lo que difiere del valor por omisión.
+        if !self.bitacoras { valor["bitacoras"] = json!(false); }
+        if self.reutilizar {
+            valor["reutilizar"] = json!(true);
+            valor["reutilizar_horas"] = json!(self.reutilizar_horas);
+        }
         valor
     }
 }
@@ -521,7 +551,8 @@ fn correr_parte(
     let opciones = bitacoras::Opciones {
         pausa: op.pausa,
         retomar,
-        reutilizar_base: None,
+        reutilizar_base: base_reutilizacion(op, respaldo),
+        reutilizar_horas: op.reutilizar_horas,
         rapido: op.rapido,
         calendarios: op.calendarios,
         historico: op.historico,
@@ -530,6 +561,19 @@ fn correr_parte(
         ahora: None,
     };
     bitacoras::ejecutar_con_avance(conexion, catalogo, alcance, &destino, &opciones, cancelar, avance)
+}
+
+/// Carpeta de destino del usuario (`destino/Paquete CSMP …/respaldo`), si se pidió reutilizar bitácoras.
+fn base_reutilizacion(op: &Opciones, respaldo: &Path) -> Option<PathBuf> {
+    op.reutilizar.then(|| respaldo.parent().and_then(Path::parent).map(Path::to_path_buf)).flatten()
+}
+
+/// «N reutilizadas, M leídas ahora (ventana X h)».
+fn texto_reutilizacion(r: &Value) -> Option<String> {
+    r.is_object().then(|| {
+        let n = |k: &str| r[k].as_u64().unwrap_or(0);
+        format!("{} reutilizadas, {} leídas ahora (ventana {} h)", n("reutilizadas"), n("leidas_ahora"), n("ventana_horas"))
+    })
 }
 
 fn mensaje_avance(indice: usize, nombre: &str, valor: Value) -> Parte {
@@ -572,6 +616,11 @@ fn combinar_diarios(partes: &[Value]) -> Value {
                 destino[k] = json!(n);
             }
         }
+    }
+    if let Some(primera) = partes.iter().map(|d| &d["reutilizacion"]).find(|r| r.is_object()) {
+        let suma = |k: &str| partes.iter().filter_map(|d| d["reutilizacion"][k].as_u64()).sum::<u64>();
+        total["reutilizacion"] = json!({"activada": true, "ventana_horas": primera["ventana_horas"],
+            "reutilizadas": suma("reutilizadas"), "leidas_ahora": suma("leidas_ahora")});
     }
     total["historicos"] = Value::Object(historicos);
     total["faltantes_por_tribunal"] = Value::Object(faltantes);
@@ -916,6 +965,12 @@ fn correr(
         }
     };
     estado["opciones"]["pausa_ms"] = op.a_json()["pausa_ms"].clone();
+    // Calendario por ingreso, historia, histórico y reutilización dependen de leer bitácoras.
+    let op = if op.bitacoras {
+        op
+    } else {
+        Opciones { calendarios: false, historia: false, historico: false, reutilizar: false, ..op }
+    };
     estado["ultima_compilacion"] = json!({"version": env!("CARGO_PKG_VERSION"), "commit": option_env!("GITHUB_SHA")});
     std::fs::create_dir_all(&respaldo)
         .map_err(|e| format!("No se pudo crear la carpeta del paquete: {e}"))?;
@@ -936,7 +991,7 @@ fn correr(
         BTreeMap::new()
     };
 
-    let reuso = if op.rapido.activado && !retomando { Some(ReusoConsultas::nuevo(conexion)?) } else { None };
+    let reuso = if op.rapido.activado && !retomando && op.bitacoras { Some(ReusoConsultas::nuevo(conexion)?) } else { None };
     let conexion: &dyn Conexion = reuso.as_ref().map_or(conexion, |r| r as &dyn Conexion);
     let corrida = (|| -> Result<(Resultado, Value), String> {
         // -- consultas (`BatchRunner.run`)
@@ -979,6 +1034,14 @@ fn correr(
 
         if let Some(r) = &reuso { r.fase.set(1); }
         // -- bitácoras, calendarios, historia e histórico (`DiaryRunner.run`)
+        let (diarios, carpetas_bit) = if !op.bitacoras {
+            estado["fases"]["bitacoras"] = json!({"estado": OMITIDA});
+            estado["alcance_ingresos"]["bitacoras_aplicado"] = Value::Null;
+            anotar(&mut estado, "bitácoras omitidas por el usuario");
+            escribir_control(&control, &estado)?;
+            emitir(Evento::Estado("Bitácoras omitidas por el usuario.".into()));
+            (json!({"estado": OMITIDA, "leidas": 0, "fallidas": 0, "consultas_fallidas": 0}), Vec::new())
+        } else {
         fase(&mut estado, &control, "bitacoras", cancelar, emitir)?;
         estado["alcance_ingresos"]["bitacoras_aplicado"] = Value::Null;
         escribir_control(&control, &estado)?;
@@ -1005,7 +1068,7 @@ fn correr(
                 reparto = Some((partes, canales));
             }
         }
-        let (diarios, carpetas_bit) = if let Some((partes, canales)) = reparto {
+        if let Some((partes, canales)) = reparto {
             bitacoras_repartidas(
                 conexion, catalogo, partes, canales, &op, &respaldo, raiz, &mut estado, &control, cancelar, emitir,
             )?
@@ -1014,7 +1077,8 @@ fn correr(
             let opciones_bit = bitacoras::Opciones {
                 pausa: op.pausa,
                 retomar: previas.clone(),
-                reutilizar_base: None,
+                reutilizar_base: base_reutilizacion(&op, &respaldo),
+                reutilizar_horas: op.reutilizar_horas,
                 rapido: op.rapido,
                 calendarios: op.calendarios,
                 historico: op.historico,
@@ -1043,6 +1107,7 @@ fn correr(
                 .ok_or_else(|| "El lote de bitácoras no identificó su carpeta; no se creó el paquete.".to_string())?;
             registrar_origen(&mut estado, &control, &respaldo, raiz, "bitacoras", &carpeta_bitacoras, emitir)?;
             (diarios, vec![carpeta_bitacoras])
+        }
         };
         checkpoint(cancelar)?;
         if diarios["estado"] == "COMPLETA" && diarios["consultas_fallidas"].as_u64() == Some(0) {
@@ -1067,7 +1132,15 @@ fn correr(
         if !texto_historicos.is_empty() {
             resumen_bit.push_str(&format!("; históricos {texto_historicos}"));
         }
-        anotar(&mut estado, &resumen_bit);
+        if op.bitacoras {
+            anotar(&mut estado, &resumen_bit);
+        }
+        let reutilizacion = texto_reutilizacion(&diarios["reutilizacion"]);
+        if let Some(texto) = &reutilizacion {
+            estado["reutilizacion"] = diarios["reutilizacion"].clone();
+            anotar(&mut estado, texto);
+            emitir(Evento::Estado(format!("Bitácoras: {texto}.")));
+        }
         let faltantes = diarios["faltantes_por_tribunal"].clone();
         for aviso in aviso_faltantes(&faltantes, true) {
             emitir(Evento::Aviso(aviso));
@@ -1086,12 +1159,12 @@ fn correr(
         fase(&mut estado, &control, "paquete", cancelar, emitir)?;
         let respaldo_canonico = respaldo.canonicalize().unwrap_or_else(|_| respaldo.clone());
         let manifiestos: Vec<PathBuf> = carpetas_bit.iter().map(|c| c.join(MANIFIESTO)).collect();
-        if manifiestos.is_empty()
+        if manifiestos.is_empty() == op.bitacoras
             || !manifiestos.iter().all(|m| m.canonicalize().is_ok_and(|m| m.starts_with(&respaldo_canonico)))
         {
             return Err(CONTROL_FUERA.into());
         }
-        let manifiesto = manifiestos[0].clone();
+        let manifiesto = manifiestos.first().cloned().unwrap_or_default();
         let historias: Vec<PathBuf> = carpetas_bit.iter().map(|c| c.join("historia").join("historias.json")).collect();
         let resumenes_historia: Vec<Option<Value>> = if op.historia {
             historias
@@ -1126,6 +1199,7 @@ fn correr(
             meses: op.meses,
             avisos: avisos.clone(),
             consolidado: op.consolidado,
+            bitacoras_omitidas: !op.bitacoras,
         };
         let objetivo = raiz.join(ZIP);
         let temporal = respaldo.join(format!(".captura-{}", ahora().format("%Y%m%d%H%M%S%6f")));
@@ -1158,7 +1232,7 @@ fn correr(
         if historico_fallido {
             emitir(Evento::Aviso(HISTORICO_AVISO.into()));
         }
-        let mut parcial = diarios["estado"] != "COMPLETA" || n("fallidas") > 0 || n("consultas_fallidas") > 0;
+        let mut parcial = (op.bitacoras && diarios["estado"] != "COMPLETA") || n("fallidas") > 0 || n("consultas_fallidas") > 0;
         parcial |= n("calendarios_fallidos") > 0;
         parcial |= !informes_completos || historico_fallido;
         if op.historia {
@@ -1179,6 +1253,14 @@ fn correr(
         valor["sheets_folder"] = json!(consultas.to_string_lossy().into_owned());
         valor["diary_manifest"] = json!(manifiesto.to_string_lossy().into_owned());
         valor["partial"] = json!(parcial);
+        if !op.bitacoras {
+            valor["reuse"] = json!(format!("{SIN_BITACORAS}.{}", resultado_nota(&valor)));
+            valor["bitacoras"] = json!({"estado": OMITIDA});
+        }
+        if let Some(texto) = reutilizacion {
+            valor["reutilizacion"] = diarios["reutilizacion"].clone();
+            valor["resumen_reutilizacion"] = json!(format!("Bitácoras: {texto}."));
+        }
         if op.historia {
             valor["historia"] = resumen_historia.clone().unwrap_or_else(|| json!({"estado": "INCOMPLETA"}));
         }
@@ -1209,6 +1291,11 @@ fn correr(
             Err(e)
         }
     }
+}
+
+/// Lo que `respuesta_interfaz` agregó tras el resumen de bitácoras (la nota del XLSX consolidado).
+fn resultado_nota(valor: &Value) -> String {
+    valor["reuse"].as_str().and_then(|r| r.strip_prefix(paquete::SIN_BITACORAS_ANADIDAS)).unwrap_or("").to_string()
 }
 
 /// `_informes`: calendario de informes por vencer de los próximos 60 días, solo con la hoja de Cumplimiento.
@@ -2458,6 +2545,157 @@ pub(crate) mod pruebas {
 
     /// Retomar un paquete cuyo `proceso.json` trae `respaldo/<fecha>` o `respaldo\\<fecha>` debe resolver la carpeta y
     /// reutilizar las consultas validadas en cualquier sistema (Linux incluido), como `_consultas_validadas` de Python.
+    /// Doble que anota cada orden y fecha las lecturas hace una hora, para que otro paquete pueda reutilizarlas.
+    struct Anotador(Doble, RefCell<Vec<String>>);
+
+    impl Anotador {
+        fn nuevo() -> Self {
+            Anotador(Doble::nuevo(), RefCell::default())
+        }
+        fn veces(&self, comando: &str) -> usize {
+            self.1.borrow().iter().filter(|c| *c == comando).count()
+        }
+    }
+
+    impl Conexion for Anotador {
+        fn llamar(&self, comando: &str, payload: Value, plazo: Duration) -> Result<Value, String> {
+            self.1.borrow_mut().push(comando.into());
+            let mut r = self.0.llamar(comando, payload, plazo)?;
+            if r.get("startedAt").is_some() {
+                let hace = chrono::Utc::now() - chrono::Duration::hours(1);
+                r["startedAt"] = json!(hace.format("%Y-%m-%dT%H:%M:%SZ").to_string());
+            }
+            Ok(r)
+        }
+    }
+
+    fn paquete_de_prueba(destino: &Path, conexion: &dyn Conexion, op: &Opciones) -> (Resultado, Vec<Evento>) {
+        let catalogo: Catalogo = serde_json::from_value(catalogo_json("seguimiento")).unwrap();
+        let lote = SeleccionLote {
+            tribunales: vec!["901".into()], pestanas: vec!["Cumplimiento".into()], modalidades: vec!["2".into()],
+            informes: vec!["1".into()], medidas: vec![TODAS_LAS_MEDIDAS.into()], ..Default::default()
+        };
+        let plan = catalogo.planificar(Edicion::Integral, &lote).unwrap();
+        let alcance = LoteBitacoras {
+            tribunales: vec!["901".into()], modalidades: vec!["2".into()], pestanas: vec!["Cumplimiento".into()], fechas: None,
+        };
+        let mut eventos = Vec::new();
+        let r = ejecutar(conexion, &catalogo, Edicion::Integral, &plan, &alcance, destino, op, &AtomicBool::new(false),
+            &mut |e| eventos.push(e))
+        .unwrap();
+        (r, eventos)
+    }
+
+    fn valor_paquete(eventos: &[Evento]) -> &Value {
+        eventos.iter().find_map(|e| match e { Evento::Paquete(v) => Some(v), _ => None }).unwrap()
+    }
+
+    /// C2: sin «Leer bitácoras» no se abre ninguna lectura y el control, el manifiesto y el Asistente lo dicen.
+    #[test]
+    fn paquete_sin_bitacoras_no_las_lee_y_queda_marcado() {
+        let destino = carpeta("sin-bitacoras");
+        std::fs::create_dir_all(&destino).unwrap();
+        let sitfa = Anotador::nuevo();
+        let op = Opciones {
+            bitacoras: false, calendarios: true, historia: true, historico: true, reutilizar: true,
+            pausa: Duration::from_millis(1), ..Default::default()
+        };
+        let (r, eventos) = paquete_de_prueba(&destino, &sitfa, &op);
+        for comando in ["diary_open", "calendar_open", "history_open", "historico_open"] {
+            assert_eq!(sitfa.veces(comando), 0, "{comando}");
+        }
+        assert!(!r.parcial);
+        assert!(r.manifiesto.as_os_str().is_empty());
+        let raiz = r.paquete.parent().unwrap();
+        let control = paquete::leer_json(&raiz.join("respaldo").join(PROCESO)).unwrap();
+        assert_eq!(control["estado"], "COMPLETO");
+        assert_eq!(control["fases"]["bitacoras"]["estado"], "OMITIDA_POR_USUARIO");
+        assert_eq!(control["opciones"]["bitacoras"], false);
+        assert!(control["alcance_ingresos"]["bitacoras_aplicado"].is_null());
+        assert!(control["historial"].as_array().unwrap().iter().any(|h| h.as_str().unwrap().contains("bitácoras omitidas por el usuario")));
+        assert!(!std::fs::read_dir(raiz.join("respaldo")).unwrap().flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("Bitacoras ")));
+        let valor = valor_paquete(&eventos);
+        assert!(valor["reuse"].as_str().unwrap().starts_with(SIN_BITACORAS), "{valor}");
+        let bytes = std::fs::read(&r.paquete).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+        for tabla in ["bitacoras", "calendarios", "historia_tramites"] {
+            assert!(zip.by_name(&format!("data/{tabla}.csv")).is_err(), "{tabla}");
+        }
+        let manifiesto: Value = serde_json::from_reader(zip.by_name("manifest.json").unwrap()).unwrap();
+        assert_eq!(manifiesto["bitacoras"], json!({"estado": "OMITIDA_POR_USUARIO"}));
+        assert_eq!(manifiesto["table_states"]["bitacoras"], "NO_SOLICITADA");
+        // El Asistente: la revisión de bitácoras informa «sin dato» en vez de su conclusión habitual.
+        let captura = crate::captura::leer_captura(&bytes).unwrap();
+        assert!(captura.bitacoras_omitidas());
+        let revision = crate::captura::revision::Revision::nueva(&captura);
+        let dia = chrono::NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+        let registro = captura.filas("registros").next().unwrap();
+        let clasificado = revision.clasificar(registro, dia, dia).unwrap();
+        assert_eq!(clasificado.motivo, crate::captura::revision::MOTIVO_BITACORAS_OMITIDAS);
+        assert_eq!(clasificado.clase, crate::captura::revision::Clase::NoVerificable);
+        let _ = std::fs::remove_dir_all(destino);
+    }
+
+    #[test]
+    fn controles_antiguos_leen_bitacoras_y_no_reutilizan() {
+        let base = Opciones::default().a_json();
+        for clave in ["bitacoras", "reutilizar", "reutilizar_horas"] {
+            assert!(base.get(clave).is_none(), "{clave}");
+        }
+        let leidas = Opciones::desde_json(&base).unwrap();
+        assert_eq!((leidas.bitacoras, leidas.reutilizar, leidas.reutilizar_horas), (true, false, 12));
+        for horas in [6, 12, 24, 48] {
+            let op = Opciones { reutilizar: true, reutilizar_horas: horas, bitacoras: false, ..Default::default() };
+            let vuelta = Opciones::desde_json(&op.a_json()).unwrap();
+            assert_eq!((vuelta.bitacoras, vuelta.reutilizar, vuelta.reutilizar_horas), (false, true, horas));
+        }
+        let mut mala = base.clone();
+        mala["reutilizar_horas"] = json!(7);
+        assert!(Opciones::desde_json(&mala).is_err());
+        mala = base;
+        mala["bitacoras"] = json!("no");
+        assert!(Opciones::desde_json(&mala).is_err());
+    }
+
+    /// C3: el segundo paquete del mismo destino reutiliza las lecturas del primero y no las pide a SITFA.
+    #[test]
+    fn paquete_con_reutilizacion_informa_conteos_y_no_relee() {
+        let destino = carpeta("con-reuso");
+        std::fs::create_dir_all(&destino).unwrap();
+        let op = Opciones { pausa: Duration::from_millis(1), ..Default::default() };
+        let primero = Anotador::nuevo();
+        let (a, _) = paquete_de_prueba(&destino, &primero, &op);
+        let leidas = primero.veces("diary_open");
+        assert!(leidas > 0);
+        std::thread::sleep(Duration::from_millis(1100));
+        let segundo = Anotador::nuevo();
+        let con_reuso = Opciones { reutilizar: true, reutilizar_horas: 6, ..op.clone() };
+        let (b, eventos) = paquete_de_prueba(&destino, &segundo, &con_reuso);
+        assert_ne!(a.paquete, b.paquete);
+        assert_eq!(segundo.veces("diary_open"), 0);
+        let esperado = json!({"activada": true, "ventana_horas": 6, "reutilizadas": leidas, "leidas_ahora": 0});
+        let valor = valor_paquete(&eventos);
+        assert_eq!(valor["reutilizacion"], esperado);
+        let texto = format!("{leidas} reutilizadas, 0 leídas ahora (ventana 6 h)");
+        assert!(valor["resumen_reutilizacion"].as_str().unwrap().contains(&texto), "{valor}");
+        let control = paquete::leer_json(&b.paquete.parent().unwrap().join("respaldo").join(PROCESO)).unwrap();
+        assert_eq!(control["reutilizacion"], esperado);
+        assert!(control["historial"].as_array().unwrap().iter().any(|h| h.as_str().unwrap().ends_with(&texto)));
+        let diario = paquete::leer_json(&b.manifiesto).unwrap();
+        assert_eq!(diario["reutilizacion"], esperado);
+        let origen = a.paquete.parent().unwrap().file_name().unwrap().to_string_lossy().into_owned();
+        assert!(diario["registros"].as_array().unwrap().iter().all(|r| r["reutilizada"] == true
+            && r["reutilizada_de"]["carpeta"].as_str().unwrap().starts_with(&format!("{origen}/respaldo/Bitacoras "))));
+        // Sin la casilla, un tercer paquete vuelve a leer todo.
+        std::thread::sleep(Duration::from_millis(1100));
+        let tercero = Anotador::nuevo();
+        let (_, eventos) = paquete_de_prueba(&destino, &tercero, &op);
+        assert_eq!(tercero.veces("diary_open"), leidas);
+        assert!(valor_paquete(&eventos).get("reutilizacion").is_none());
+        let _ = std::fs::remove_dir_all(destino);
+    }
+
     #[test]
     fn retomar_resuelve_separadores_y_reutiliza_consultas() {
         let datos = datos();

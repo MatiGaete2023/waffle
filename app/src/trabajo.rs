@@ -299,6 +299,9 @@ impl Trabajo {
             if paquete.fuente.estado("registros") != "COMPLETA" {
                 self.avisos.push(format!("Cobertura de registros del paquete: {}.", paquete.fuente.estado("registros")));
             }
+            if paquete.fuente.bitacoras_omitidas() {
+                self.avisos.push("Paquete sin bitácoras (omitidas al descargar).".into());
+            }
             if paquete.omitidos > 0 {
                 self.avisos.push(format!("{} filas de Egresados u Otros están fuera de las etapas de Trabajo.", paquete.omitidos));
             }
@@ -364,6 +367,7 @@ impl Trabajo {
             let id = f.values.get(columna_id?)?.display();
             ingresos.get(id.as_str()).copied()
         });
+        pre.sin_bitacoras = self.paquete.as_ref().is_some_and(|p| p.fuente.bitacoras_omitidas());
         if let Some(col) = columna_id {
             for (n, f) in filas.iter().enumerate() {
                 let Some(id) = f.values.get(col).map(Cell::display) else { continue };
@@ -596,6 +600,7 @@ impl Trabajo {
             let id = f.values.get(columna_id?)?.display();
             ingresos.get(id.as_str()).copied()
         });
+        pre_despues.sin_bitacoras = self.paquete.as_ref().is_some_and(|p| p.fuente.bitacoras_omitidas());
         if let Some(col) = columna_id {
             for (n, f) in filas_despues.iter().enumerate() {
                 let Some(id) = f.values.get(col).map(Cell::display) else { continue };
@@ -885,6 +890,38 @@ mod tests {
         assert_eq!(w.registros.iter().map(|r| r.seleccionada).collect::<Vec<_>>(), [false, true, false]);
         assert_eq!(w.registros[0].editada.as_deref(), Some("Edición ficticia"));
     }
+    /// C2.5: al abrir un paquete sin bitácoras se avisa, y las reglas reciben la marca.
+    #[test]
+    fn un_paquete_sin_bitacoras_se_abre_con_el_aviso() {
+        use std::io::{Read, Write};
+        let fixture = include_bytes!("../../contracts/csmp_capture_v1/fixtures/completa.zip");
+        let mut origen = zip::ZipArchive::new(std::io::Cursor::new(fixture.as_slice())).unwrap();
+        let mut salida = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for i in 0..origen.len() {
+            let mut entrada = origen.by_index(i).unwrap();
+            let nombre = entrada.name().to_string();
+            let mut datos = Vec::new();
+            entrada.read_to_end(&mut datos).unwrap();
+            if nombre == "manifest.json" {
+                let mut manifiesto: serde_json::Value = serde_json::from_slice(&datos).unwrap();
+                manifiesto["bitacoras"] = serde_json::json!({"estado": "OMITIDA_POR_USUARIO"});
+                datos = serde_json::to_vec(&manifiesto).unwrap();
+            }
+            salida.start_file(nombre, zip::write::SimpleFileOptions::default()).unwrap();
+            salida.write_all(&datos).unwrap();
+        }
+        let marcado = salida.finish().unwrap().into_inner();
+        let cfg = Config::default();
+        let corte = chrono::NaiveDate::from_ymd_opt(2026, 10, 19).unwrap();
+        const AVISO: &str = "Paquete sin bitácoras (omitidas al descargar).";
+        let abrir = |bytes: Vec<u8>| Trabajo::abrir(PathBuf::from("sintetico.zip"), bytes, None, corte, &cfg).unwrap();
+        assert!(abrir(fixture.to_vec()).avisos.iter().all(|a| a != AVISO));
+        let w = abrir(marcado);
+        assert!(w.paquete.as_ref().unwrap().fuente.bitacoras_omitidas());
+        assert!(w.avisos.iter().any(|a| a == AVISO), "{:?}", w.avisos);
+        assert!(!w.registros.is_empty());
+    }
+
     /// F08: la gestión de correo de una fila y su línea base de sincronización sobreviven a la sesión.
     #[test]
     fn la_gestion_de_correo_sobrevive_a_la_sesion() {

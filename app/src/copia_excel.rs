@@ -591,7 +591,7 @@ fn guardar_copia(
     use std::os::windows::process::CommandExt;
     let dir = destino.parent().ok_or("Falta la carpeta de la copia.")?;
     if destino.exists() {
-        return Err("El archivo de destino ya existe; vuelve a guardar.".into());
+        return Err(crate::util::DESTINO_EXISTE.into());
     }
     let marca = format!("{}_{}", std::process::id(), chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default());
     let origen = dir.join(format!("~flow-origen-{marca}.{}", base.extension));
@@ -633,7 +633,8 @@ fn guardar_copia(
                 if detalle.is_empty() { "Excel no produjo un archivo verificable." } else { detalle }
             ));
         }
-        std::fs::rename(&temporal, destino).map_err(|e| format!("No se pudo dejar la copia en la carpeta: {e}"))?;
+        // Un destino aparecido mientras Excel trabajaba no se sobrescribe.
+        crate::util::mover_sin_reemplazar(&temporal, destino)?;
         Ok(destino.to_owned())
     })();
     limpiar();

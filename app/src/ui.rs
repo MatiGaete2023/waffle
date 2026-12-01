@@ -558,6 +558,9 @@ impl App {
         self.actualizacion = None;
         self.actualizacion_oculta = false;
         let dir = crate::actualizacion::carpeta();
+        if let Some(aviso) = crate::actualizacion::tomar_aviso(&dir) {
+            self.aviso(aviso, false);
+        }
         let adicional = (!self.cfg.carpeta_actualizaciones_adicional.trim().is_empty())
             .then(|| PathBuf::from(self.cfg.carpeta_actualizaciones_adicional.trim()));
         ctx.request_repaint();
@@ -649,7 +652,25 @@ impl App {
             return self.aviso(format!("No se aplicó la actualización: no se pudo guardar la sesión ({e})."), true);
         }
         let Ok(actual) = std::env::current_exe() else { return self.aviso("No se pudo ubicar el programa en uso.", true) };
-        match crate::actualizacion::aplicar(&p, &actual).and_then(|_| crate::actualizacion::reiniciar(&actual)) {
+        let aplicada = match crate::actualizacion::aplicar(&p, &actual) {
+            Ok(a) => a,
+            Err(e) => return self.aviso(e, true),
+        };
+        if let Some(aviso) = aplicada.aviso {
+            // El programa nuevo lo muestra al abrir; aquí queda visible si no se pudo reiniciar.
+            let _ = crate::actualizacion::guardar_aviso(&crate::actualizacion::carpeta(), &aviso);
+            self.aviso(aviso, false);
+        }
+        self.reiniciar_programa(ctx, &actual);
+    }
+
+    /// Guarda la configuración y la sesión y detiene el puente local antes de abrir el programa que quedó en disco.
+    fn reiniciar_programa(&mut self, ctx: &egui::Context, actual: &std::path::Path) {
+        if !self.guardar_pendiente() {
+            return self.aviso("Flow no se reinició: quedan cambios sin guardar. Ciérralo y ábrelo cuando los resuelvas.", true);
+        }
+        self.descargador.detener_conexiones();
+        match crate::actualizacion::reiniciar(actual) {
             Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Err(e) => self.aviso(e, true),
         }
@@ -3981,11 +4002,11 @@ impl App {
                             && ui.button("Volver a la versión anterior").on_hover_text("Intercambia este programa con la copia anterior y se reinicia.").clicked()
                         {
                             let ctx = ui.ctx().clone();
-                            let r = actual_exe.as_deref().map(|e| crate::actualizacion::volver(e).and_then(|_| crate::actualizacion::reiniciar(e)));
-                            match r {
-                                Some(Ok(())) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                                Some(Err(e)) => self.aviso(e, true),
-                                None => {}
+                            if let Some(e) = actual_exe.as_deref() {
+                                match crate::actualizacion::volver(e) {
+                                    Ok(()) => self.reiniciar_programa(&ctx, e),
+                                    Err(error) => self.aviso(error, true),
+                                }
                             }
                         }
                     });

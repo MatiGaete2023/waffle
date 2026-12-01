@@ -1,5 +1,6 @@
 //! Lectura local de ventanas de bitácora, historia y calendario. Nunca ejecuta scripts ni sigue enlaces.
 //! La identidad remota se coteja antes de leer. Una estructura desconocida es error, nunca una lista vacía.
+#![cfg_attr(not(test), warn(clippy::unwrap_used))]
 
 use chrono::{NaiveDate, NaiveDateTime};
 use regex::Regex;
@@ -24,8 +25,8 @@ const BITACORA: [&str; 9] = [
 const HISTORIA: [&str; 9] = ["Folio", "Doc.", "Sel", "Anexo", "Etapa", "Trámite", "Desc. Trámite", "Referencia", "Fecha Tram"];
 const CABECERA: [&str; 10] =
     ["RIT", "RUC", "Caratulado", "F. Ingreso", "Proc.", "Forma Inicio", "Est. Adm.", "Etapa", "Estado Proc.", "Tribunal"];
-static CHARSET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)<meta\b[^>]*\bcharset\s*=\s*["']?\s*([a-zA-Z0-9_-]+)"#).unwrap());
-static CIERRE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)</html\s*>").unwrap());
+static CHARSET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)<meta\b[^>]*\bcharset\s*=\s*["']?\s*([a-zA-Z0-9_-]+)"#).expect("patrón constante"));
+static CIERRE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)</html\s*>").expect("patrón constante"));
 
 static SEL_TABLE: LazyLock<Selector> = LazyLock::new(|| Selector::parse("table").expect("selector constante"));
 static SEL_TR: LazyLock<Selector> = LazyLock::new(|| Selector::parse("tr").expect("selector constante"));
@@ -33,7 +34,7 @@ static SEL_INPUT: LazyLock<Selector> = LazyLock::new(|| Selector::parse("input")
 static SEL_IMG_ID: LazyLock<Selector> = LazyLock::new(|| Selector::parse("img[id]").expect("selector constante"));
 static SEL_IMG: LazyLock<Selector> = LazyLock::new(|| Selector::parse("img").expect("selector constante"));
 static SEL_PLAZO_EL: LazyLock<Selector> = LazyLock::new(|| Selector::parse("td,th,span,label,b,strong").expect("selector constante"));
-static PLAZO_MES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+)\s*mes").unwrap());
+static PLAZO_MES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+)\s*mes").expect("patrón constante"));
 
 fn sel(s: &str) -> Selector {
     Selector::parse(s).expect("selector constante")
@@ -42,8 +43,8 @@ fn sel(s: &str) -> Selector {
 /// puntos ni paréntesis y espacios simples; puede dejar un espacio final.
 pub(crate) fn normalizar(s: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
-    static GUIONES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[-().]+").unwrap());
-    static ESPACIOS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
+    static GUIONES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[-().]+").expect("patrón constante"));
+    static ESPACIOS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").expect("patrón constante"));
     let t: String = s.nfkd().filter(char::is_ascii).collect::<String>().to_lowercase();
     let t = GUIONES.replace_all(t.trim(), " ");
     ESPACIOS.replace_all(&t, " ").to_string()
@@ -230,11 +231,11 @@ fn leer_bitacora_impl(
             return Err("Fila de bitácora incompleta.".into());
         }
         let valores = cells.iter().map(|e| texto(*e)).collect::<Vec<_>>();
-        let encontrados = cells[8].select(&SEL_IMG_ID).map(|e| e.value().attr("id").unwrap().to_string()).collect::<BTreeSet<_>>();
+        let encontrados = cells[8].select(&SEL_IMG_ID).map(|e| e.value().attr("id").expect("el selector exige id").to_string()).collect::<BTreeSet<_>>();
         if encontrados.len() != 1 {
             return Err("No se puede vincular la fila con su observación.".into());
         }
-        let id = encontrados.into_iter().next().unwrap();
+        let id = encontrados.into_iter().next().expect("se comprobó que hay un identificador");
         if !positivo(&id) || !ids.insert(id.clone()) {
             return Err("La bitácora contiene una identidad de observación inválida o repetida.".into());
         }
@@ -250,8 +251,8 @@ fn leer_bitacora_impl(
             advertencias.push(format!("Entrada {id}: respuesta y fecha del tribunal no concuerdan."));
         }
         let mut entrada = base.clone();
-        let objeto = entrada.as_object_mut().unwrap();
-        for (k,v) in json!({"entry_id":id,"fecha":fecha_hora(&valores[2],false)?,"autor":valores[3],"tipo":valores[0],"etapa":valores[1],"texto":valores_ocultos[0],"origen":"centro","respuesta":respuesta,"fecha_respuesta":fecha_respuesta,"respuesta_comprobada":true,"fuente":fuente,"fila_fuente":numero+1}).as_object().unwrap(){objeto.insert(k.clone(),v.clone());}
+        let objeto = entrada.as_object_mut().expect("objeto construido aquí");
+        for (k,v) in json!({"entry_id":id,"fecha":fecha_hora(&valores[2],false)?,"autor":valores[3],"tipo":valores[0],"etapa":valores[1],"texto":valores_ocultos[0],"origen":"centro","respuesta":respuesta,"fecha_respuesta":fecha_respuesta,"respuesta_comprobada":true,"fuente":fuente,"fila_fuente":numero+1}).as_object().expect("objeto literal"){objeto.insert(k.clone(),v.clone());}
         entries.push(entrada);
         metadata.push(
             json!({"entry_id":id,"state":valores_ocultos[2],"send_to_tribunal":valores_ocultos[4],"tribunal_user":valores_ocultos[3]}),
@@ -271,8 +272,8 @@ fn leer_bitacora_impl(
         }
     }
     let mut resultado = base;
-    let objeto = resultado.as_object_mut().unwrap();
-    for (k,v) in json!({"entries":entries,"coverage":"PARCIAL","captured_at":capturada,"stage_code":contexto["COD_Etapa"],"source":fuente,"row_metadata":metadata,"warnings":advertencias,"html_sha256":super::xls::huella(datos),"captures":1,"error":"Tabla recuperada de una respuesta de bitácora. No acredita historial remoto completo."}).as_object().unwrap(){objeto.insert(k.clone(),v.clone());}
+    let objeto = resultado.as_object_mut().expect("objeto construido aquí");
+    for (k,v) in json!({"entries":entries,"coverage":"PARCIAL","captured_at":capturada,"stage_code":contexto["COD_Etapa"],"source":fuente,"row_metadata":metadata,"warnings":advertencias,"html_sha256":super::xls::huella(datos),"captures":1,"error":"Tabla recuperada de una respuesta de bitácora. No acredita historial remoto completo."}).as_object().expect("objeto literal"){objeto.insert(k.clone(),v.clone());}
     let queda_vacia = resultado["entries"].as_array().is_some_and(Vec::is_empty);
     // P2 (`bitacora_html.read_snapshot`): alcance de ESTA ventana; `coverage` tradicional sigue PARCIAL para el motor.
     resultado["alcance"] = json!(cobertura_bitacora(&doc, queda_vacia));
@@ -351,7 +352,7 @@ fn pestana_escritos(doc: &Html) -> bool {
 /// Rótulo COMPLETO del titular, ya normalizado y sin separador final (E3C-03): «RUN del representante» no es del titular.
 static ROTULO_TITULAR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:(?:rut|run)(?: (?:del|de la) (?:nino|nina|nna|menor))?|nombre(?: completo)?(?: (?:del|de la))? (?:nino|nina|nna|menor))$")
-        .unwrap()
+        .expect("patrón constante")
 });
 
 /// (es rótulo del titular, valor en el mismo texto). «RUT: 1-9» → (true, "1-9"); «Nombre del NNA» → (true, "").
@@ -438,7 +439,7 @@ fn campos_titular(doc: &Html, egreso: &[String], programas: &[String]) -> Vec<(S
 /// `escritos_html.py::canonical_rut`: cuerpo sin puntos ni ceros iniciales y dígito verificador; vacío si no es un RUT.
 pub(crate) fn rut_canonico(texto: &str) -> String {
     static RUT: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^(?:0*[0-9]{1,9}|[0-9]{1,3}(?:\.[0-9]{3}){1,2})-?[0-9K]$").unwrap());
+        LazyLock::new(|| Regex::new(r"^(?:0*[0-9]{1,9}|[0-9]{1,3}(?:\.[0-9]{3}){1,2})-?[0-9K]$").expect("patrón constante"));
     let t = texto.trim().to_uppercase();
     if !RUT.is_match(&t) {
         return String::new();
@@ -484,7 +485,7 @@ pub fn leer_escritos_ventana(datos: &[u8], fuente: &str, capturada: &str) -> Res
         let presente = normalizar(&texto(doc.root_element())).contains("tipo escrito") || pestana_escritos(&doc);
         return Err(if presente || !tablas.is_empty() { "ESCRITOS_NO_VERIFICADA" } else { "ESCRITOS_AUSENTE" }.into());
     }
-    let (cabecera, filas) = tablas.pop().unwrap();
+    let (cabecera, filas) = tablas.pop().expect("se comprobó que hay una tabla");
     let (mut resultado, mut advertencias) = (vec![], vec![]);
     for (i, fila) in filas.iter().enumerate() {
         let c = celdas(*fila);
@@ -498,7 +499,7 @@ pub fn leer_escritos_ventana(datos: &[u8], fuente: &str, capturada: &str) -> Res
         }
         let mut item = serde_json::Map::new();
         for h in ESCRITOS {
-            let pos = cabecera.iter().position(|c| *c == normalizar(h)).unwrap();
+            let pos = cabecera.iter().position(|c| *c == normalizar(h)).ok_or("ESCRITOS_NO_VERIFICADA")?;
             item.insert(h.to_string(), json!(valores[pos]));
         }
         item.insert("fila".into(), json!(i + 1));
@@ -531,8 +532,12 @@ fn leer_escritos(doc: &Html) -> Result<Option<Value>, &'static str> {
         let presente = normalizar(&texto(doc.root_element())).contains("tipo escrito") || pestana_escritos(doc);
         return if presente || !tablas.is_empty() { Err("ESCRITOS_NO_VERIFICADA") } else { Ok(None) };
     }
-    let (cabecera, originales, filas) = tablas.pop().unwrap();
-    let posicion = |h: &str| cabecera.iter().position(|c| *c == normalizar(h)).unwrap();
+    let (cabecera, originales, filas) = tablas.pop().expect("se comprobó que hay una tabla");
+    let mut posiciones = [0usize; 4];
+    for (destino, h) in posiciones.iter_mut().zip(ESCRITOS) {
+        *destino = cabecera.iter().position(|c| *c == normalizar(h)).ok_or("ESCRITOS_NO_VERIFICADA")?;
+    }
+    let [col_doc, col_tipo, col_solicitante, col_estado] = posiciones;
     let (mut resultado, mut advertencias) = (vec![], vec![]);
     for (i, fila) in filas.iter().skip(1).enumerate() {
         let c = celdas(*fila);
@@ -545,7 +550,7 @@ fn leer_escritos(doc: &Html) -> Result<Option<Value>, &'static str> {
             continue;
         }
         let literal: BTreeMap<&str, &str> = originales.iter().map(String::as_str).zip(valores.iter().map(String::as_str)).collect();
-        resultado.push(json!({"fila":i + 1,"doc":valores[posicion("Doc.")],"tipo":valores[posicion("Tipo Escrito")],"solicitante":valores[posicion("Solicitante")],"estado":valores[posicion("Estado")],"literal":literal}));
+        resultado.push(json!({"fila":i + 1,"doc":valores[col_doc],"tipo":valores[col_tipo],"solicitante":valores[col_solicitante],"estado":valores[col_estado],"literal":literal}));
     }
     Ok(Some(json!({"filas":resultado,"vacio_explicito":filas.len() == 1,"advertencias":advertencias})))
 }
@@ -601,10 +606,13 @@ pub fn leer_historico(
     if tablas.len() != 1 {
         return Err("HISTORICO_NO_VERIFICADA".into());
     }
-    let (cabecera, originales, filas) = tablas.pop().unwrap();
-    let col_programa = programas.iter().find_map(|p| cabecera.iter().position(|c| c == p)).unwrap();
-    let col = |h: &str| cabecera.iter().position(|c| *c == normalizar(h)).unwrap();
-    let (col_fecha, col_causal) = (col("Fecha egreso"), col("Causal egreso"));
+    let (cabecera, originales, filas) = tablas.pop().expect("se comprobó que hay una tabla");
+    let col_programa = programas
+        .iter()
+        .find_map(|p| cabecera.iter().position(|c| c == p))
+        .ok_or("HISTORICO_NO_VERIFICADA")?;
+    let col = |h: &str| cabecera.iter().position(|c| *c == normalizar(h)).ok_or("HISTORICO_NO_VERIFICADA");
+    let (col_fecha, col_causal) = (col("Fecha egreso")?, col("Causal egreso")?);
     let (mut resultado, mut advertencias) = (vec![], vec![]);
     for (i, fila) in filas.iter().enumerate() {
         let c = celdas(*fila);
@@ -663,7 +671,7 @@ pub fn leer_historia(datos: &[u8], fuente: &str, capturada: &str) -> Result<Valu
     if candidatas.len() != 1 {
         return Err(if parecidas && candidatas.is_empty() { "HISTORIA_ENCABEZADO_DISTINTO" } else { "HISTORIA_TABLA_NO_RECONOCIDA" }.into());
     }
-    let filas = candidatas.pop().unwrap();
+    let filas = candidatas.pop().expect("se comprobó que hay una candidata");
     let (mut resultado, mut advertencias) = (vec![], vec![]);
     for (i, fila) in filas.iter().skip(1).enumerate() {
         let c = celdas(*fila);
@@ -688,7 +696,7 @@ pub fn leer_historia(datos: &[u8], fuente: &str, capturada: &str) -> Result<Valu
     }
     let paginacion = doc.select(&sel(".pagination,.paginacion,.paginador,.pager")).next().is_some()
         || doc.select(&sel("input[name]")).any(|e| {
-            let n = e.value().attr("name").unwrap();
+            let n = e.value().attr("name").expect("el selector exige name");
             n.contains("pagina") || n.contains("nroPag") || n.contains("numPag")
         })
         || doc.select(&sel("a")).any(|e| texto(e).to_lowercase() == "siguiente");
@@ -727,7 +735,7 @@ fn fecha_calendario(s: &str, opcional: bool, columna: &str) -> Result<String, St
         return Ok(String::new());
     }
     static FORMA: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\A(\d{2}/\d{2}/\d{4})(?: \d{1,2}:\d{2}(?::\d{2})?)?\z").unwrap());
+        LazyLock::new(|| Regex::new(r"\A(\d{2}/\d{2}/\d{4})(?: \d{1,2}:\d{2}(?::\d{2})?)?\z").expect("patrón constante"));
     // `_forma`: dígitos como 9 y letras como A, sin el contenido, hasta 24 caracteres.
     let forma = || -> String {
         s.chars()
@@ -880,7 +888,34 @@ mod pruebas_cobertura_bitacora {
 }
 
 #[cfg(test)]
+mod pruebas_cabeceras_ausentes {
+    use super::{leer_escritos_html, leer_escritos_ventana, leer_historico};
+
+    fn pagina(cabeceras: &[&str]) -> Vec<u8> {
+        let fila = |celda: &str| cabeceras.iter().map(|c| format!("<{celda}>{c}</{celda}>")).collect::<String>();
+        format!("<html><body><h3>Ingreso Historico Proteccion</h3><table><tr>{}</tr><tr>{}</tr></table></body></html>", fila("th"), fila("td")).into_bytes()
+    }
+
+    /// D3: una tabla sin una de sus cabeceras devuelve el código del contrato, sin pánico.
+    #[test]
+    fn una_tabla_sin_una_cabecera_devuelve_su_codigo() {
+        for falta in ["Doc.", "Solicitante", "Estado"] {
+            let cabeceras: Vec<&str> = ["Doc.", "Tipo Escrito", "Solicitante", "Estado"].into_iter().filter(|c| *c != falta).collect();
+            let html = pagina(&cabeceras);
+            assert_eq!(leer_escritos_html(&html).unwrap_err(), "ESCRITOS_NO_VERIFICADA", "{falta}");
+            assert_eq!(leer_escritos_ventana(&html, "f.html", "2099-01-01T00:00:00Z").unwrap_err(), "ESCRITOS_NO_VERIFICADA", "{falta}");
+        }
+        for falta in ["Nombre Proyecto", "Fecha egreso", "Causal egreso"] {
+            let cabeceras: Vec<&str> = ["Nombre Proyecto", "Fecha egreso", "Causal egreso"].into_iter().filter(|c| *c != falta).collect();
+            let error = leer_historico(&pagina(&cabeceras), "f.html", "2099-01-01T00:00:00Z", &[], "").unwrap_err();
+            assert_eq!(error, "HISTORICO_NO_VERIFICADA", "{falta}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod pruebas_fecha_vacia {
+
     use super::fecha_calendario;
 
     #[test]

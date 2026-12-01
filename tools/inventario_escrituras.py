@@ -18,9 +18,9 @@ PATRON = re.compile(
     r'remove_dir_all|fs::remove_dir\(|\bwb\.save\('
 )
 
-# archivo: (cantidad, clase, destino). Auditado el 26-nov-2026.
+# archivo: (cantidad, clase, destino). Auditado el 26-nov-2026; util, copia_excel y multiventana, el 01-dic-2026.
 CLASIFICACION = {
-    'util.rs': (5, 'perfil/usuario', 'util::guardar_atomico: escritura atómica compartida (usada por config::atomic_write y manual::generar_word) con temporal único, sync_all, reintento de rename y limpieza ante fallo'),
+    'util.rs': (8, 'perfil/usuario', 'util::guardar_atomico: escritura atómica compartida (usada por config::atomic_write y manual::generar_word) con temporal único, sync_all, reintento de rename y limpieza ante fallo; mover_sin_reemplazar: enlace duro o copia con create_new (nunca sobrescribe) y borrado del origen propio'),
     'trabajo.rs': (1, 'perfil', 'limpieza de sesiones antiguas propias en data_dir()/sesiones (RETENCION_DIAS, SESIONES_ANTERIORES)'),
     'descargador/preferencias.rs': (3, 'perfil', 'descargador_preferencias.json en LOCALAPPDATA/FlowRust, incluye historial local; temporal + rename'),
     'descargador/extension.rs': (3, 'perfil', 'archivos de la extensión Lite/Integral en LOCALAPPDATA/FlowRust/extension-<edición> (carpeta fija, actualizada en el lugar); solo escribe lo que cambió y quita los archivos que ya no son de la extensión'),
@@ -37,7 +37,8 @@ CLASIFICACION = {
     'ui.rs': (5, 'usuario/perfil', 'carpeta de productos de Ajustes; contactos.csv por diálogo Guardar; plantillas, datos y carpeta de actualizaciones (solo crear carpeta) en data_dir() y LOCALAPPDATA/FlowRust'),
     'anon.rs': (1, 'usuario', 'carpeta de salida del anonimizador (solo crear carpeta); las copias las escribe flow-anonimo en una carpeta Anonimizados_* nueva, tras verificarlas'),
     'autodiagnostico.rs': (6, 'temporal', 'carpeta temporal propia flow-autodiagnostico-<pid> (se borra al terminar) e informe --self-test con create_new: nunca reemplaza un archivo'),
-    'copia_excel.rs': (7, 'usuario/temporal', 'copia del Excel en la carpeta de productos; ~flow-* y temp_dir() se limpian; rechaza destino existente'),
+    'copia_excel.rs': (6, 'usuario/temporal', 'copia del Excel en la carpeta de productos; ~flow-* y temp_dir() se limpian; rechaza destino existente y deja la copia con util::mover_sin_reemplazar'),
+    'descargador/multiventana.rs': (1, 'usuario', 'lote «Solo documentos Lite» validado en varias pestañas: borra las subcarpetas Pestana-N que él mismo creó, tras copiar y comprobar todo a la raíz del lote'),
     'personalizar.rs': (4, 'perfil', 'matrices Word importadas a data_dir()/plantillas (el original se respalda como .bak.docx; escritura por archivo temporal)'),
     'producto_excel.rs': (1, 'usuario', 'carpeta de productos de Ajustes; el libro se guarda en una ruta nueva (nueva_ruta nunca reemplaza un archivo)'),
     'estadisticas.rs': (2, 'usuario/perfil', 'resumen de constancias en la carpeta de productos con nombre nuevo; metricas.json solo con la opción activada, vía config::atomic_write'),

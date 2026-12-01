@@ -810,13 +810,18 @@ pub struct Opciones {
     /// `consolidated`: el libro «Para CSMP» dentro del paquete; si el lote no es apto, el paquete sale sin él y la
     /// nota lo explica (`export_capture_with_note`).
     pub consolidado: bool,
+    /// La persona desmarcó «Leer bitácoras»: el manifiesto lo declara y el Asistente no infiere nada de su ausencia.
+    pub bitacoras_omitidas: bool,
 }
+
+/// Resumen de bitácoras de un paquete al que no se añadió ninguna.
+pub const SIN_BITACORAS_ANADIDAS: &str = "Sin bitácoras añadidas.";
 
 impl Default for Opciones {
     fn default() -> Self {
         Self {
             bitacoras: Vec::new(), emparejar: false, historia: None, historico: None, historias_extra: Vec::new(),
-            historicos_extra: Vec::new(), meses: 4, avisos: Vec::new(), consolidado: false,
+            historicos_extra: Vec::new(), meses: 4, avisos: Vec::new(), consolidado: false, bitacoras_omitidas: false,
         }
     }
 }
@@ -835,7 +840,7 @@ pub struct Exportado {
 
 impl Exportado {
     pub fn respuesta_interfaz(self) -> Value {
-        let resumen = self.reutilizacion.unwrap_or_else(|| "Sin bitácoras añadidas.".into());
+        let resumen = self.reutilizacion.unwrap_or_else(|| SIN_BITACORAS_ANADIDAS.into());
         let mut r = json!({"path": self.ruta.to_string_lossy(), "reuse": resumen + &self.nota});
         if let Some(aviso) = self.aviso_cobertura {
             r["aviso_cobertura"] = json!(aviso);
@@ -1965,6 +1970,12 @@ pub fn exportar_con(carpetas: &[PathBuf], destino: &Path, op: &Opciones) -> Resu
         huella += &json_python(&json!(hashes), false);
         huella += if op.emparejar { "MATCH" } else { "ALL" };
     }
+    if op.bitacoras_omitidas {
+        if !op.bitacoras.is_empty() {
+            return Err("Un paquete sin bitácoras no puede incluir controles de bitácoras.".into());
+        }
+        huella += "OMITIDA_POR_USUARIO";
+    }
     let mut historia = op.historia.as_deref().map(cargar_historias_con_huella).transpose()?;
     if let Some((estado, causas, hash)) = historia.as_mut() {
         for extra in &op.historias_extra {
@@ -2268,11 +2279,14 @@ pub fn exportar_con(carpetas: &[PathBuf], destino: &Path, op: &Opciones) -> Resu
     let historico_incompleto = d.filas("consultas").iter()
         .any(|q| q["screen"] == "historico_proteccion" && !matches!(q["coverage"].as_str(), Some("COMPLETA" | "VACIA_COMPROBADA")));
     let (diagnostico, aviso_cobertura) = diagnostico_cobertura(&d, &estados);
-    let metadatos = json!({
+    let mut metadatos = json!({
         "capture_id": cid, "captured_at": capturada,
         "downloader": {"version": super::extension::version(super::Edicion::Integral), "commit": "desarrollo"},
         "contains_sensitive_data": true, "originals_authorized": false, "queries": d.filas("consultas"), "table_states": estados,
     });
+    if op.bitacoras_omitidas {
+        metadatos["bitacoras"] = json!({"estado": super::flujo_paquete::OMITIDA});
+    }
     let ruta = escribir_captura_diagnosticada(destino, metadatos, &d.tablas, consolidado.as_deref(), Some(&diagnostico))?;
     Ok(Exportado { ruta, nota, reutilizacion, historico_incompleto, aviso_cobertura })
 }

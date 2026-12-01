@@ -105,9 +105,14 @@ pub fn reunir_fase(lotes: &[paquete::Lote], esperadas: &[Value], destino: &Path)
 }
 
 pub(super) fn copiar_original(origen: &Path, destino: &Path, indice: usize, item: &mut Value) -> Result<(), String> {
-    let bytes = paquete::comprobar(origen, item)?;
     let nombre = item["archivo"].as_str().ok_or("El manifiesto contiene una ruta fuera del lote.")?;
     let nuevo = format!("{indice:03}-{nombre}");
+    copiar_como(origen, destino, nuevo, item)
+}
+
+/// Copia comprobada de un archivo del lote con el nombre indicado.
+pub(super) fn copiar_como(origen: &Path, destino: &Path, nuevo: String, item: &mut Value) -> Result<(), String> {
+    let bytes = paquete::comprobar(origen, item)?;
     lote::guardar_exclusivo(&destino.join(&nuevo), &bytes)?;
     item["archivo"] = json!(nuevo);
     Ok(())

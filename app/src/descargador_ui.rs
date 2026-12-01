@@ -146,6 +146,10 @@ struct Fila {
 
 /// Ejecución de un lote Lite en segundo plano (`SitfaLite.worker` y `process_event` de Flow Python).
 struct Ejecucion {
+    /// «Solo documentos Lite» (Integral).
+    formato_lite: bool,
+    /// El último lote se descargó con formato Lite: no se le arma paquete.
+    salida_lite: bool,
     destino: String,
     evidencia: bool,
     conservar_filtros: bool,
@@ -177,6 +181,8 @@ impl Default for Ejecucion {
         };
         Self {
             destino,
+            formato_lite: guardadas.formato_lite,
+            salida_lite: false,
             evidencia: guardadas.pdf_sin_registros,
             conservar_filtros: false,
             pausa: guardadas.pausa_consultas as f32,
@@ -532,6 +538,7 @@ impl Flujo {
                 if let Some(aviso) = r["aviso_cobertura"].as_str() {
                     ui.label(RichText::new(aviso).color(p.amber));
                 }
+                cierre_bitacoras(ui, p, r);
             }
         }
         if let Some(r) = &self.resultado {
@@ -545,6 +552,7 @@ impl Flujo {
             if let Some(aviso) = r["aviso_cobertura"].as_str() {
                 ui.label(RichText::new(aviso).color(p.amber));
             }
+            cierre_bitacoras(ui, p, r);
             ui.horizontal_wrapped(|ui| {
                 if let Some(ruta) = r["path"].as_str().map(PathBuf::from) {
                     if theme::primary(ui, p, "Abrir en Trabajo").clicked() {
@@ -564,6 +572,16 @@ impl Flujo {
     }
 }
 
+/// Texto de cierre sobre las bitácoras de un paquete: omitidas, o cuántas se reutilizaron.
+fn cierre_bitacoras(ui: &mut Ui, p: &Pal, r: &Value) {
+    if let Some(omitidas) = r["reuse"].as_str().filter(|_| r["bitacoras"]["estado"].is_string()) {
+        ui.label(RichText::new(omitidas).color(p.amber));
+    }
+    if let Some(reuso) = r["resumen_reutilizacion"].as_str() {
+        ui.label(RichText::new(reuso).color(p.muted));
+    }
+}
+
 enum Trabajo {
     Bitacoras(Result<Value, String>),
     Paquete(Result<Value, String>),
@@ -575,6 +593,9 @@ enum Trabajo {
 /// `create_package` de Flow Python. Lee con la sesión del usuario a través de la extensión; nada se escribe en SITFA.
 struct Contexto {
     rapido: preferencias::Rapido,
+    leer_bitacoras: bool,
+    reutilizar: bool,
+    reutilizar_horas: u32,
     calendarios: bool,
     historia: bool,
     historia_en_paquete: bool,
@@ -598,6 +619,9 @@ impl Contexto {
     fn desde(p: &Preferencias) -> Self {
         Self {
             rapido: p.rapido.limitado(),
+            leer_bitacoras: p.leer_bitacoras,
+            reutilizar: p.reutilizar_bitacoras,
+            reutilizar_horas: p.reutilizar_horas,
             calendarios: p.leer_calendarios,
             historia: p.leer_historia,
             historia_en_paquete: p.historia_en_paquete,
@@ -623,7 +647,9 @@ impl Contexto {
     fn guardar_preferencias(&self) -> Option<String> {
         let ruta = Preferencias::ruta();
         let mut p = Preferencias::cargar(&ruta);
-        p.reutilizar_bitacoras = false;
+        p.leer_bitacoras = self.leer_bitacoras;
+        p.reutilizar_bitacoras = self.reutilizar;
+        p.reutilizar_horas = self.reutilizar_horas;
         p.rapido = self.rapido.limitado();
         p.leer_calendarios = self.calendarios;
         p.leer_historia = self.historia;
@@ -680,8 +706,8 @@ impl Contexto {
 
     /// `start_diary`: bitácoras del alcance del lote (más calendario, historia e histórico si se eligieron) en una
     /// subcarpeta nueva del destino.
-    /// Con `retomar`, el alcance es el guardado en esa carpeta (`resume_diary`): no se reutilizan lecturas de otros
-    /// lotes y la historia ya leída se toma de su `historias.json`.
+    /// Con `retomar`, el alcance es el guardado en esa carpeta (`resume_diary`): lo propio tiene prioridad y la historia
+    /// ya leída se toma de su `historias.json`. Las lecturas de otros lotes solo se usan si se pidió reutilizarlas.
     #[allow(clippy::too_many_arguments)]
     fn leer(
         &mut self,
@@ -702,7 +728,8 @@ impl Contexto {
         let historia_anterior = retomar.as_ref().map(|r| r.join("historia").join("historias.json")).filter(|h| self.historia && h.is_file());
         let opciones = bitacoras::Opciones {
             pausa: Duration::from_secs_f64(pausa),
-            reutilizar_base: None,
+            reutilizar_base: self.reutilizar.then(|| destino.clone()),
+            reutilizar_horas: self.reutilizar_horas,
             rapido: self.rapido.limitado(),
             retomar,
             calendarios: self.calendarios,
@@ -783,22 +810,47 @@ impl Contexto {
         let activa = self.activa();
         ui.add_enabled_ui(!activa && !ocupado, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label("Cada lote realiza lecturas frescas; solo se retoma su propia evidencia.");
-                ui.checkbox(&mut self.calendarios, "Calendario de informes")
-                    .on_hover_text("Calendario de cada ingreso de Cumplimiento e Informes; cuenta en el máximo de lecturas del lote");
-                ui.checkbox(&mut self.historia, "Historia de la causa (prueba)");
-                if self.historia {
-                    ui.checkbox(&mut self.historia_en_paquete, "Historia en el paquete");
-                }
-                ui.checkbox(&mut self.historico, "Ingreso Histórico (Mejor Niñez)");
+                const REQUIEREN: &str = "Requieren leer bitácoras";
+                ui.checkbox(&mut self.leer_bitacoras, "Leer bitácoras")
+                    .on_hover_text("Desmarcada, «Consultar y crear paquete» solo descarga los listados y el paquete queda sin bitácoras");
+                let leer = self.leer_bitacoras;
+                ui.add_enabled_ui(leer, |ui| {
+                    ui.checkbox(&mut self.reutilizar, "Reutilizar bitácoras ya leídas")
+                        .on_hover_text("Usa lecturas correctas de otros lotes de la carpeta de destino, si conservan su huella y no superan la antigüedad elegida")
+                        .on_disabled_hover_text(REQUIEREN);
+                    ui.label(RichText::new("hasta").color(p.muted));
+                    ui.add_enabled_ui(self.reutilizar, |ui| {
+                        ComboBox::from_id_salt("antigüedad de reutilización")
+                            .selected_text(format!("{} h", self.reutilizar_horas))
+                            .width(56.0)
+                            .show_ui(ui, |ui| {
+                                for h in bitacoras::VENTANAS_REUTILIZACION {
+                                    ui.selectable_value(&mut self.reutilizar_horas, h, format!("{h} h"));
+                                }
+                            });
+                    });
+                    ui.checkbox(&mut self.calendarios, "Calendario de informes")
+                        .on_hover_text("Calendario de cada ingreso de Cumplimiento e Informes; cuenta en el máximo de lecturas del lote")
+                        .on_disabled_hover_text(REQUIEREN);
+                    ui.checkbox(&mut self.historia, "Historia de la causa (prueba)").on_disabled_hover_text(REQUIEREN);
+                    if self.historia {
+                        ui.checkbox(&mut self.historia_en_paquete, "Historia en el paquete").on_disabled_hover_text(REQUIEREN);
+                    }
+                    ui.checkbox(&mut self.historico, "Ingreso Histórico (Mejor Niñez)").on_disabled_hover_text(REQUIEREN);
+                    ui.label(RichText::new("Meses de bitácora").color(p.muted));
+                    ComboBox::from_id_salt("meses de bitácora")
+                        .selected_text(self.meses.to_string())
+                        .width(40.0)
+                        .show_ui(ui, |ui| {
+                            for m in 1..=4 {
+                                ui.selectable_value(&mut self.meses, m, m.to_string());
+                            }
+                        })
+                        .response
+                        .on_disabled_hover_text(REQUIEREN);
+                });
                 ui.checkbox(&mut self.consolidado, "XLSX consolidado")
                     .on_hover_text("El paquete lleva solo el XLSX «Para CSMP» (nunca HTML ni PDF); si el lote no es apto, se informa");
-                ui.label(RichText::new("Meses de bitácora").color(p.muted));
-                ComboBox::from_id_salt("meses de bitácora").selected_text(self.meses.to_string()).width(40.0).show_ui(ui, |ui| {
-                    for m in 1..=4 {
-                        ui.selectable_value(&mut self.meses, m, m.to_string());
-                    }
-                });
             });
         });
         let conectado = puente.as_ref().is_some_and(|b| b.conectado());
@@ -889,6 +941,18 @@ impl Contexto {
             }
             let color = if n("fallidas") == 0 && n("consultas_fallidas") == 0 { p.green } else { p.amber };
             ui.label(RichText::new(texto).color(color));
+            if b["reutilizacion"].is_object() {
+                let r = |k: &str| b["reutilizacion"][k].as_u64().unwrap_or(0);
+                ui.label(
+                    RichText::new(format!(
+                        "{} reutilizadas, {} leídas ahora (ventana {} h)",
+                        r("reutilizadas"),
+                        r("leidas_ahora"),
+                        r("ventana_horas")
+                    ))
+                    .color(p.muted),
+                );
+            }
             if let Some(d) = b["detalle"].as_str().filter(|d| !d.is_empty()) {
                 ui.label(RichText::new(d).color(p.amber));
             }
@@ -1021,6 +1085,22 @@ impl Ejecucion {
         let pausa = preferencias::limitar_pausa(f64::from(self.pausa));
         self.pausa = pausa as f32;
         let pausa_base = Duration::from_secs_f64(pausa);
+        // «Solo documentos Lite»: la salida es la de Lite sobre la conexión Integral, que se sigue verificando como
+        // Integral para no apagar el Modo Rápido ni las lecturas del puente principal.
+        let edicion_conexion = edicion;
+        let salida_lite = self.salida_solo_lite(edicion, catalogo.pantalla);
+        let (edicion, plan) = if salida_lite {
+            match plan.para_lite() {
+                Ok(plan) => (Edicion::Lite, plan),
+                Err(e) => {
+                    self.error = Some(e);
+                    return;
+                }
+            }
+        } else {
+            (edicion, plan)
+        };
+        self.salida_lite = salida_lite;
         let opciones = Opciones {
             conservar_filtros: conservar,
             evidencia: self.evidencia,
@@ -1029,6 +1109,7 @@ impl Ejecucion {
         let mut guardar = Preferencias::cargar(&Preferencias::ruta());
         guardar.destino = self.destino.trim().to_owned();
         guardar.pdf_sin_registros = self.evidencia;
+        guardar.formato_lite = self.formato_lite;
         guardar.pausa_consultas = pausa;
         let error_preferencias = guardar.guardar(&Preferencias::ruta()).err();
         let cancelar = Arc::new(AtomicBool::new(false));
@@ -1050,7 +1131,7 @@ impl Ejecucion {
                 let _ = envio.send(Mensaje::Evento(e));
                 ctx.request_repaint();
             };
-            let resultado = puente.verificar(edicion).and_then(|()| {
+            let resultado = puente.verificar(edicion_conexion).and_then(|()| {
                 lote::ejecutar(
                     conexion.as_ref(),
                     &catalogo,
@@ -1065,6 +1146,34 @@ impl Ejecucion {
             let _ = envio.send(Mensaje::Termino(resultado.map(|c| c.len())));
             ctx.request_repaint();
         });
+    }
+
+    /// La casilla solo vale en Integral y con pantallas que Lite tiene.
+    fn salida_solo_lite(&self, edicion: Edicion, pantalla: Pantalla) -> bool {
+        edicion == Edicion::Integral && self.formato_lite && Pantalla::LITE.contains(&pantalla)
+    }
+
+    fn casilla_solo_lite(&mut self, ui: &mut Ui, p: &Pal, pantalla: Pantalla) {
+        const NO_DISPONIBLE: &str = "La pantalla elegida no existe en Lite: Carga se descarga con el formato Integral";
+        let disponible = Pantalla::LITE.contains(&pantalla);
+        let casilla = ui
+            .add_enabled(
+                disponible,
+                egui::Checkbox::new(
+                    &mut self.formato_lite,
+                    "Solo documentos Lite (XLS por consulta y PDF de vacías, con los nombres de Lite)",
+                ),
+            )
+            .on_hover_text("«Descargar lote» entrega la misma carpeta que SITFA Lite. No cambia «Consultar y crear paquete»")
+            .on_disabled_hover_text(NO_DISPONIBLE);
+        if casilla.changed() {
+            let ruta = Preferencias::ruta();
+            let mut preferencias = Preferencias::cargar(&ruta);
+            preferencias.formato_lite = self.formato_lite;
+            if let Err(e) = preferencias.guardar(&ruta) {
+                ui.label(RichText::new(format!("No se guardó la preferencia: {e}")).color(p.amber));
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1082,6 +1191,7 @@ impl Ejecucion {
         lote: &SeleccionLote,
         opciones_paquete: flujo_paquete::Opciones,
     ) {
+        let solo_lite = self.salida_solo_lite(edicion, catalogo.pantalla);
         let conectado = puente.as_ref().is_some_and(|b| b.conectado());
         let disponible_flujo = conectado && edicion == Edicion::Integral && remoto && !self.activa() && !self.contexto.activa();
         self.flujo.mostrar(ui, p, disponible_flujo, catalogo, lote, plan_visible, &self.destino, f64::from(self.pausa), opciones_paquete, conexion.clone());
@@ -1117,6 +1227,12 @@ impl Ejecucion {
                 )
                 .on_hover_text("Nunca menos de 0,5 s entre consultas a SITFA");
             });
+            if edicion == Edicion::Integral {
+                self.casilla_solo_lite(ui, p, catalogo.pantalla);
+                if solo_lite && self.evidencia {
+                    ui.label(RichText::new("Con el PDF de consultas sin registros se descarga en una sola pestaña.").color(p.muted));
+                }
+            }
         });
         let conectado = puente.as_ref().is_some_and(|b| b.conectado());
         let impedimento = if self.flujo.activa() || self.contexto.activa() {
@@ -1127,7 +1243,7 @@ impl Ejecucion {
             Some("Carga las opciones desde Chrome para ejecutar el lote.")
         } else if !conectado {
             Some(if edicion == Edicion::Lite {
-                "Conecta la extensión Lite desde la pestaña SITFA."
+                "Conecta la extensión Lite o la Integral desde la pestaña SITFA."
             } else {
                 "Conecta la extensión Integral desde la pestaña SITFA."
             })
@@ -1202,7 +1318,7 @@ impl Ejecucion {
         }
         if edicion == Edicion::Integral && catalogo.pantalla == Pantalla::Seguimiento && remoto {
             // El paquete se arma desde un lote terminado: sin `fin`, una carpeta a medias no se ofrece.
-            let listados = self.carpeta.clone().filter(|_| !activa && self.fin.is_some());
+            let listados = self.carpeta.clone().filter(|_| !activa && self.fin.is_some() && !self.salida_lite);
             let pausa = preferencias::limitar_pausa(f64::from(self.pausa));
             self.contexto.mostrar(ui, p, catalogo, lote, puente, listados, &self.destino, pausa, activa || self.flujo.activa(), plan_visible.is_some());
         }
@@ -1353,7 +1469,12 @@ impl Descargador {
         let carpeta = &instalacion.carpeta;
         let edicion = if self.edicion == Edicion::Lite { "Lite" } else { "Integral" };
         let version = extension::version(self.edicion);
-        match instalacion.cambio {
+        let nota = if self.edicion == Edicion::Lite {
+            " Si ya usas la extensión Integral, también sirve."
+        } else {
+            ""
+        };
+        let mensaje = match instalacion.cambio {
             // Nada cambió: no hay que tocar Chrome.
             extension::Cambio::SinCambios => Ok(format!(
                 "La extensión {edicion} ya estaba al día (versión {version}) en {}. No hace falta hacer nada en Chrome.",
@@ -1385,7 +1506,14 @@ impl Descargador {
                     carpeta.display()
                 ))
             }
-        }
+        };
+        mensaje.map(|m: String| m + nota)
+    }
+
+    /// Antes de reiniciar Flow: detiene los puentes locales del Descargador.
+    pub fn detener_conexiones(&mut self) {
+        self.piloto.detener();
+        self.conexion.cerrar();
     }
 
     pub fn cargar(&mut self, ruta: &Path) {
@@ -1501,6 +1629,8 @@ impl Descargador {
                         self.mostrar_perfiles(ui, p);
                         if self.edicion == Edicion::Integral {
                             self.piloto.mostrar_conexiones(ui, p);
+                            let pantalla = self.catalogo.as_ref().map_or(Pantalla::Seguimiento, |c| c.pantalla);
+                            self.ejecucion.casilla_solo_lite(ui, p, pantalla);
                         }
                     });
                 });
@@ -1684,7 +1814,7 @@ impl Descargador {
                                     });
                                     if conectado && !ext_rapida {
                                         ui.label(
-                                            RichText::new("Aviso: Chrome sigue usando la extensión 2.9.0 y el Modo Rápido quedará desactivado. Pulsa «Instalar extensión…» y recárgala (2.11.1) en chrome://extensions.")
+                                            RichText::new(format!("Aviso: Chrome sigue usando una extensión anterior y el Modo Rápido quedará desactivado. Pulsa «Instalar extensión…» y recárgala ({}) en chrome://extensions.", flow_rust::descargador::extension::version(Edicion::Integral)))
                                                 .color(p.amber)
                                                 .strong(),
                                         );
@@ -1715,7 +1845,9 @@ impl Descargador {
                                 fecha_informes: chrono::Local::now().date_naive(),
                                 pdf_vacias: self.ejecucion.evidencia,
                                 pausa: Duration::from_secs_f64(preferencias::limitar_pausa(f64::from(self.ejecucion.pausa))),
-                                reutilizar: false,
+                                bitacoras: self.ejecucion.contexto.leer_bitacoras,
+                                reutilizar: self.ejecucion.contexto.reutilizar,
+                                reutilizar_horas: self.ejecucion.contexto.reutilizar_horas,
                                 rapido: self.ejecucion.contexto.rapido,
                             };
                             ui.add_enabled_ui(!self.piloto.activo() && self.conjunta.recepcion.is_none(), |ui| {
@@ -2313,6 +2445,21 @@ mod pruebas_interfaz {
         assert!(h.query_by_label("Historia en el paquete").is_some());
         assert!(h.query_by_label("Conecta la extensión Integral desde la pestaña SITFA.").is_some());
         assert!(h.query_by_label("Descarga el lote para crear su paquete.").is_some());
+        // «Leer bitácoras» marcada por omisión; desmarcada, bloquea lo que depende de ella.
+        const DEPENDIENTES: [&str; 5] = ["Reutilizar bitácoras ya leídas", "Calendario de informes",
+            "Historia de la causa (prueba)", "Historia en el paquete", "Ingreso Histórico (Mejor Niñez)"];
+        assert!(h.state().contexto.leer_bitacoras && !h.state().contexto.reutilizar);
+        assert_eq!(h.state().contexto.reutilizar_horas, 12);
+        h.get_by_label("Leer bitácoras").click();
+        h.run();
+        for etiqueta in DEPENDIENTES {
+            assert!(h.get_by_label(etiqueta).is_disabled(), "{etiqueta}");
+        }
+        h.get_by_label("Leer bitácoras").click();
+        h.run();
+        for etiqueta in DEPENDIENTES {
+            assert!(!h.get_by_label(etiqueta).is_disabled(), "{etiqueta}");
+        }
         let leer = h.get_by_label("Leer bitácoras del lote");
         assert!(leer.is_disabled(), "sin extensión no se leen bitácoras");
         assert!(h.get_by_label("Reintentar lecturas fallidas…").is_disabled(), "sin extensión no se retoma");
@@ -2570,6 +2717,123 @@ mod pruebas_interfaz {
         assert!(h.query_by_label("Retomar paquete…").is_some(), "falta retomar");
         assert!(h.state().resultado.is_none());
         let _ = std::fs::remove_dir_all(&destino);
+    }
+
+    /// Petición HTTP mínima al puente local, como la haría la ventana de conexión de la extensión.
+    fn pedir_al_puente(puente: &Puente, metodo: &str, ruta: &str, cuerpo: &str) -> Value {
+        use std::io::{Read, Write};
+        let codigo = puente.codigo_conexion();
+        let (puerto, clave) = codigo.split_once('-').unwrap();
+        let mut red = std::net::TcpStream::connect(format!("127.0.0.1:{puerto}")).unwrap();
+        red.set_read_timeout(Some(Duration::from_secs(40))).unwrap();
+        let entidad = if metodo == "POST" {
+            format!("Content-Type: application/json\r\nContent-Length: {}\r\n", cuerpo.len())
+        } else {
+            String::new()
+        };
+        write!(
+            red,
+            "{metodo} {ruta} HTTP/1.1\r\nHost: 127.0.0.1:{puerto}\r\nX-Sitfa-Code: {clave}\r\nX-Sitfa-Extension: {}\r\nConnection: close\r\n{entidad}\r\n{cuerpo}",
+            "a".repeat(32)
+        )
+        .unwrap();
+        let mut respuesta = String::new();
+        red.read_to_string(&mut respuesta).unwrap();
+        serde_json::from_str(respuesta.split_once("\r\n\r\n").unwrap().1).unwrap()
+    }
+
+    /// B6.3: Lite conectado con la extensión Integral deja habilitada la descarga.
+    #[test]
+    fn ui_lite_con_extension_integral_habilita_la_descarga() {
+        use egui_kittest::{kittest::Queryable, Harness};
+        let (_candado, perfil) = crate::prueba_entorno::perfil_aislado();
+        let puente = Arc::new(Puente::abrir().unwrap());
+        assert_eq!(pedir_al_puente(&puente, "POST", "/connect", "{}")["ok"], true);
+        let verificacion = {
+            let puente = puente.clone();
+            std::thread::spawn(move || puente.verificar(Edicion::Lite))
+        };
+        let tarea = loop {
+            let tarea = pedir_al_puente(&puente, "GET", "/next", "");
+            if tarea["idle"] != true {
+                break tarea;
+            }
+        };
+        assert_eq!(tarea["command"], "capabilities");
+        let incluida = flow_rust::descargador::extension::version(Edicion::Integral);
+        let respuesta = serde_json::json!({"id": tarea["id"], "ok": true, "result": {
+            "tipo": "CSMP_RUS_CAPACIDADES", "version": "2.9.0", "escritura_rus": false, "flow_rust_rapido": 2,
+            "version_manifiesto": incluida,
+            "protocolos": {"bitacoras_lectura": 1, "descarga_conjunta": 1, "pdf_seleccion": 1, "pdf_copia_fija": 1,
+                "calendario_lectura": 1, "historia_lectura": 1, "historico_lectura": 2, "search_and_download": 1},
+        }});
+        assert_eq!(pedir_al_puente(&puente, "POST", "/complete", &respuesta.to_string())["ok"], true);
+        verificacion.join().unwrap().unwrap();
+        assert_eq!(puente.extension_detectada(), Some(flow_rust::descargador::ExtensionDetectada::Integral));
+        assert!(puente.soporta_search_and_download() && !puente.soporta_rapido());
+
+        let catalogo: Catalogo = serde_json::from_value(serde_json::json!({
+            "pantalla": "seguimiento", "tribunales": {"901": "Juzgado de Familia Ficticio Norte"},
+            "pestanas": ["Espera"], "modalidades": {"1": "Residencia"},
+            "informes": {"1": "Por vencer"}, "medidas": {"4": "Medidas por vencer"},
+        }))
+        .unwrap();
+        let mut vista = Descargador::default();
+        vista.edicion = Edicion::Lite;
+        vista.lote = SeleccionLote {
+            tribunales: vec!["901".into()],
+            pestanas: vec!["Espera".into()],
+            modalidades: vec!["1".into()],
+            ..Default::default()
+        };
+        vista.todas_las_fechas = true;
+        vista.plan = Some(catalogo.planificar(Edicion::Lite, &vista.lote));
+        vista.catalogo = Some(catalogo);
+        vista.catalogo_remoto = true;
+        vista.conexion.puente = Some(puente.clone());
+        vista.ejecucion.destino = perfil.join("lite-integral").display().to_string();
+        let pal = theme::pal(false);
+        let mut h = Harness::builder()
+            .with_size(egui::Vec2::new(1200.0, 900.0))
+            .build_ui_state(move |ui, vista: &mut Descargador| vista.mostrar(ui, &pal), vista);
+        h.step();
+        h.get_by_label("2. Ejecución y Paquete").click();
+        h.step();
+        h.step();
+        assert!(!h.get_by_label("Descargar lote").is_disabled());
+        puente.cerrar();
+        h.step();
+        assert!(h.get_by_label("Descargar lote").is_disabled(), "sin conexión se deshabilita");
+        assert!(h.query_by_label("Conecta la extensión Lite o la Integral desde la pestaña SITFA.").is_some());
+    }
+
+    /// C1: la casilla «Solo documentos Lite» está en Integral, persiste y se deshabilita en Carga.
+    #[test]
+    fn ui_solo_documentos_lite_persiste_y_no_vale_en_carga() {
+        use egui_kittest::{kittest::Queryable, Harness};
+        const CASILLA: &str = "Solo documentos Lite (XLS por consulta y PDF de vacías, con los nombres de Lite)";
+        let (_candado, _) = crate::prueba_entorno::perfil_aislado();
+        let _ = std::fs::remove_file(Preferencias::ruta());
+        let pal = theme::pal(false);
+        let mut h = Harness::builder()
+            .with_size(egui::Vec2::new(1200.0, 900.0))
+            .build_ui_state(move |ui, vista: &mut Descargador| vista.mostrar(ui, &pal), Descargador::default());
+        h.run();
+        assert!(!h.state().ejecucion.formato_lite);
+        h.get_by_label(CASILLA).click();
+        h.run();
+        assert!(h.state().ejecucion.formato_lite);
+        assert!(Preferencias::cargar(&Preferencias::ruta()).formato_lite);
+        let ejecucion = &h.state().ejecucion;
+        assert!(ejecucion.salida_solo_lite(Edicion::Integral, Pantalla::Seguimiento));
+        assert!(!ejecucion.salida_solo_lite(Edicion::Integral, Pantalla::Carga));
+        assert!(!ejecucion.salida_solo_lite(Edicion::Lite, Pantalla::Seguimiento));
+        h.state_mut().catalogo = Some(
+            serde_json::from_value(serde_json::json!({"pantalla": "carga", "tribunales": {"901": "Tribunal Ficticio"}})).unwrap(),
+        );
+        h.run();
+        assert!(h.get_by_label(CASILLA).is_disabled());
+        let _ = std::fs::remove_file(Preferencias::ruta());
     }
 
     #[test]

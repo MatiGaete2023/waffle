@@ -530,3 +530,10 @@ E-R3 · Meta 4: contraste ampliado (`92ab9c1`, CI Windows verde, run 45656558813
 - Cambio: `flow_meta4::buscar_lotes` no desciende dentro de un lote; `meta4::calcular` identifica cada consulta por carpeta (dos carpetas con las mismas consultas se rechazan). `Meta4.consultados`: con «todos», el resumen lista los tribunales consultados aunque tengan cero registros.
 - Pruebas: `un_lote_de_varias_pestanas_se_cuenta_una_vez_aunque_traiga_sus_partes` (falla sin el cambio), `el_resumen_lista_los_tribunales_consultados_aunque_no_tengan_registros`; app 132 + 159 + 1, `flow-meta4` en verde, verificadores en verde.
 - Pendiente: regenerar el Meta 4 de noviembre con el ejecutable nuevo y comparar.
+
+## 2026-12-01 · Descargador: multipestaña sin cruces, Lite con ambas extensiones y bitácoras opcionales
+
+- Causa (reproducida): las pestañas comparten `<usuario>_<plantilla>.xls`; 4/17 consultas en el simulador con servidor compartido.
+- Cambio: turno por plantilla en búsqueda→Excel y un reintento; códigos de error con `motivo`; versión de extensión por rango (2.12.0); Lite admite la Integral; «Solo documentos Lite», «Leer bitácoras» y «Reutilizar bitácoras» (6–48 h, revierte «lecturas frescas»); D2–D5.
+- Pruebas locales: `probar_app.sh todo` 151 + 166 + 4; `flow-meta4` y `flow-anonimo` en verde; verificadores aplicables en verde.
+- Pendiente: confirmar la CI; A7.3 `BLOQUEADO` hasta probar la captura en Chrome; `quick-xml` 0.42 fuera; SITFA real. Informe: `informes/CIERRE_DESCARGADOR_20261201.md`.

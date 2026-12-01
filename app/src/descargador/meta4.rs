@@ -7,6 +7,7 @@
 //! Diferencias declaradas con el crate histórico: lee el formato del Descargador de Flow Python (no el nativo de
 //! `flow_captura::lotes`), no acepta `bitacoras_meta4.json` y no distingue la ventana guardada de la bitácora
 //! (`PERIODO_INCOMPLETO`), igual que Python.
+#![cfg_attr(not(test), warn(clippy::unwrap_used))]
 
 use super::paquete::{self, Clave, Fuente, Lote};
 use super::xls::Celda as CeldaXls;
@@ -482,7 +483,8 @@ pub fn calcular_en_periodo(
                 etiqueta: nombre.clone(),
                 consulta: q.clone(),
                 lista: if tab == "Espera" { "Espera" } else { "Cumplimiento" },
-                categoria: modalidad(seleccion["modality"].as_str().unwrap_or("")).unwrap(),
+                categoria: modalidad(seleccion["modality"].as_str().unwrap_or(""))
+                    .ok_or_else(|| format!("La consulta {nombre} tiene una modalidad desconocida para Meta 4."))?,
                 tribunal: tribunal(&texto(&seleccion, "tribunal_nombre")),
                 seleccion,
                 evidencia,

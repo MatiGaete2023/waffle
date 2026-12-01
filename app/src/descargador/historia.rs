@@ -269,7 +269,7 @@ pub struct LectorHistoria {
     pub meses: u32,
     pub pausa: Duration,
     control_pausa: PausaAdaptativa,
-    version_extension: &'static str,
+    version_extension: String,
     rapido: bool,
     prefetched: BTreeMap<String, Result<Value, String>>,
     pub anterior: Option<PathBuf>,
@@ -296,7 +296,7 @@ impl LectorHistoria {
             meses,
             pausa,
             control_pausa: PausaAdaptativa::nueva(pausa, Rapido::default()),
-            version_extension: "2.9.0",
+            version_extension: "2.9.0".into(),
             rapido: false,
             prefetched: BTreeMap::new(),
             anterior,
@@ -313,11 +313,11 @@ impl LectorHistoria {
     }
 
     pub(super) fn configurar_rapido(&mut self, config: Rapido, version: &str) {
-        self.version_extension = match version {
-            "2.10.0" => "2.10.0",
-            "2.11.0" => "2.11.0",
-            "2.11.1" => "2.11.1",
-            _ => "2.9.0",
+        // Se registra la versión real recibida de una extensión propia; sin ella, el contrato base.
+        self.version_extension = if super::version_semver(version).is_some_and(|v| v >= super::VERSION_RAPIDO) {
+            version.into()
+        } else {
+            "2.9.0".into()
         };
         self.control_pausa = PausaAdaptativa::nueva(self.pausa, config);
         self.rapido = config.activado;

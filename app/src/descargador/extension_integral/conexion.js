@@ -42,6 +42,11 @@ const messages={
   FOLLOWUP_REQUIRED:"El enlace local funciona, pero no se encuentra el formulario de Seguimiento. Entra a Seguimiento en la pestaña original de SITFA y, en el Descargador, elige «Más › Recargar opciones de SITFA».",
   MULTIPLE_FORMS:"Se encontró más de un formulario de Seguimiento. Abre la conexión desde una pestaña con un solo formulario.",
   SITFA_TASK:"SITFA no respondió como se esperaba. Revisa la sesión y la pantalla de consulta elegida.",
+  SITFA_HTTP:"SITFA respondió con error o sin contenido a la consulta. Revisa que la sesión siga abierta.",
+  XLS_HTTP:"SITFA devolvió el Excel vacío o con error. Con varias pestañas, otra pudo estar generando el mismo listado.",
+  SITFA_BUSY:"Esta pestaña SITFA ya tiene otra descarga en curso, o perdió la preparación de esta. Recárgala y vuelve a conectar.",
+  SITFA_STRUCTURE:"SITFA entregó una pantalla o un enlace de Excel con un formato inesperado.",
+  SITFA_TIMEOUT:"SITFA no respondió dentro del plazo.",
   SCREEN_OPEN:"No se pudo abrir la pantalla elegida en SITFA. Revisa la sesión, entra a una pantalla de consulta y, en el Descargador, elige «Más › Recargar opciones de SITFA».",
   EVIDENCE_CAPTURE:"No se pudo capturar la consulta vacía. Mantén SITFA abierto en una ventana visible, pulsa de nuevo el icono de la extensión desde SITFA y vuelve a conectar. El lote conserva los archivos guardados.",
   EVIDENCE_OPEN:"No se pudo cargar la vista SITFA para el PDF de la consulta vacía. Revisa que la sesión siga abierta y actualiza la extensión y el descargador juntos. Los archivos anteriores se conservan.",
@@ -156,9 +161,12 @@ async function inject(command,payload={}) {
     evidenceReasons.includes(candidates[0].result.motivo)?{motivo:candidates[0].result.motivo}:{});
   const candidate=candidates[0];
   frameId=candidate.frameId;
-  if (command==="capabilities" && payload.documento_piloto===true) {
-    // La pestaña identifica la conexión: dos códigos en la misma pestaña se rechazan aunque se recargue.
-    return {...candidate.result, documento_piloto:"pestana-"+tabId};
+  if (command==="capabilities") {
+    // Una sola fuente de versión: el manifiesto de esta extensión.
+    const version_manifiesto=chrome.runtime.getManifest().version;
+    return {...candidate.result, version_manifiesto, flow_rust_version:version_manifiesto,
+      // La pestaña identifica la conexión: dos códigos en la misma pestaña se rechazan aunque se recargue.
+      ...(payload.documento_piloto===true?{documento_piloto:"pestana-"+tabId}:{})};
   }
   return candidate.result;
 }

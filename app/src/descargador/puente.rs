@@ -1,6 +1,7 @@
 //! Transporte local de Flow para las extensiones Integral y Lite de Flow Python.
 //! Escucha solo en 127.0.0.1. El código de conexión y las tareas viven en memoria; no se registra nada.
 
+use super::ExtensionDetectada;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -360,6 +361,8 @@ struct Estado {
     rapido_ext: AtomicBool,
     /// La extensión Integral conectada anuncia `search_and_download` (2.11.0+).
     search_and_download: AtomicBool,
+    /// Extensión de la última verificación correcta.
+    extension: Mutex<Option<ExtensionDetectada>>,
 }
 
 pub struct Puente {
@@ -563,24 +566,78 @@ fn atender(estado: &Estado, peticion: &mut Peticion<'_>, mantener: bool) -> bool
     }
 }
 
+/// Cada código de la extensión con su texto propio: de aquí salen el mensaje que ve el usuario y el `motivo`
+/// de la verificación de una consulta incompleta.
+const MENSAJES: [(&str, &str); 46] = [
+    // Fallas del propio puente local.
+    ("LOCAL_SIN_CONEXION", "Conecta la extensión desde la pestaña SITFA y mantén abierta su ventana de conexión."),
+    ("LOCAL_CERRADA", "Se cerró la conexión local."),
+    ("LOCAL_SIN_RESPUESTA", "Chrome no respondió a tiempo o se cerró la conexión local. Los archivos ya verificados se conservan."),
+    ("SITFA_HTTP", "SITFA respondió con error o sin contenido a la consulta. Revisa que la sesión siga abierta y vuelve a intentar."),
+    ("XLS_HTTP", "SITFA devolvió el Excel vacío o con error. Si usas varias pestañas, otra pudo estar generando el mismo listado; vuelve a descargar las consultas pendientes."),
+    ("SITFA_BUSY", "La pestaña SITFA ya tiene otra descarga en curso, o perdió la preparación de esta. Recarga esa pestaña y vuelve a conectar."),
+    ("SITFA_STRUCTURE", "SITFA entregó una pantalla o un enlace de Excel con un formato inesperado. Revisa la pantalla elegida y la sesión."),
+    ("SITFA_TIMEOUT", "SITFA no respondió dentro del plazo. Reintenta cuando el sitio responda con normalidad."),
+    ("SITFA_TASK", "SITFA no respondió como se esperaba (causa no identificada). Revisa la sesión y la pantalla de consulta elegida."),
+    ("PAYLOAD_TOO_LARGE", "La respuesta excede el presupuesto de lectura del puente local; acota la consulta."),
+    ("LOCAL_TIMEOUT", "Se agotó el plazo de lectura del puente local."),
+    ("FOLLOWUP_REQUIRED", "Entra a Seguimiento en la pestaña SITFA y vuelve a cargar las opciones."),
+    ("SITE_ACCESS", "Chrome no permitió acceder a la pestaña SITFA. Comprueba que siga abierta en familia.pjud.cl; si se repite, cierra esa conexión y vuelve a conectarla desde la pestaña SITFA."),
+    ("TAB_MISSING", "La pestaña SITFA de esa conexión se cerró o se reemplazó. Vuelve a conectarla con el icono de la extensión desde la pestaña SITFA."),
+    ("TAB_DISCARDED", "Chrome suspendió la pestaña SITFA para ahorrar memoria y no volvió a cargarla. Ábrela, espera a que cargue y reintenta."),
+    ("TAB_NOT_SITFA", "La pestaña de esa conexión ya no muestra SITFA. Vuelve a Seguimiento en esa pestaña y reintenta."),
+    ("SITE_PERMISSION", "La extensión no tiene acceso a familia.pjud.cl. En chrome://extensions → Detalles → Acceso al sitio, elige «En todos los sitios» y pulsa Recargar."),
+    ("MULTIPLE_FORMS", "Se encontró más de un formulario de Seguimiento. Abre la conexión desde una pestaña con un solo formulario."),
+    ("SCREEN_OPEN", "No se pudo abrir la pantalla elegida. Revisa la sesión SITFA y vuelve a cargar las opciones."),
+    ("EVIDENCE_CAPTURE", "No se pudo capturar la consulta vacía. Mantén SITFA visible, pulsa el icono de la extensión desde SITFA y vuelve a conectar. Los archivos guardados se conservan."),
+    ("EVIDENCE_OPEN", "No se pudo cargar la vista SITFA para generar el PDF de la consulta vacía. Revisa la sesión y actualiza la extensión. Los archivos guardados se conservan."),
+    ("DIARY_CONTEXT", "No se conserva el listado actual para abrir bitácoras. Vuelve a consultar el lote sin navegar en RUS durante la lectura."),
+    ("DIARY_LINK", "El enlace de la bitácora está ausente o repetido en el listado actual. No se abrió una causa por suposición."),
+    ("DIARY_IDENTITY", "La identidad solicitada no coincide con el tribunal, modalidad e ingreso del listado actual."),
+    ("DIARY_NETWORK", "La consulta de bitácora falló al contactar con RUS o recibió una redirección. Comprueba la sesión y reintenta el lote."),
+    ("DIARY_TIMEOUT", "RUS no respondió a tiempo al abrir la bitácora. Reintenta las lecturas fallidas."),
+    ("DIARY_RESPONSE", "RUS no entregó una respuesta válida de bitácora. Revisa la sesión y reintenta las lecturas fallidas."),
+    ("CALENDAR_CONTEXT", "No se conserva el listado actual para abrir el calendario de informes. Vuelve a consultar sin navegar en SITFA."),
+    ("CALENDAR_LINK", "El enlace del calendario de informes no está en el listado actual. No se abrió un ingreso por suposición."),
+    ("CALENDAR_IDENTITY", "El calendario de informes no coincide con el tribunal e ingreso del listado actual."),
+    ("CALENDAR_NETWORK", "Falló el contacto con SITFA al abrir el calendario de informes. Comprueba la sesión."),
+    ("CALENDAR_TIMEOUT", "SITFA no respondió a tiempo al abrir el calendario de informes."),
+    ("CALENDAR_RESPONSE", "SITFA no entregó un calendario de informes válido. Revisa la sesión."),
+    ("HISTORICO_CONTEXT", "No se conserva el listado actual para abrir el Ingreso Histórico."),
+    ("HISTORICO_LINK", "El listado actual no acredita el RUT completo para el Ingreso Histórico."),
+    ("HISTORICO_IDENTITY", "La identidad solicitada no coincide con la consulta vigente."),
+    ("HISTORICO_RESPONSE", "SITFA no devolvió una ventana válida de Ingreso Histórico."),
+    ("HISTORICO_NETWORK", "Falló la conexión al consultar el Ingreso Histórico."),
+    ("HISTORICO_TIMEOUT", "SITFA agotó el tiempo de espera del Ingreso Histórico."),
+    ("HISTORY_CONTEXT", "No se conserva el listado actual para abrir la historia. Vuelve a consultar sin navegar en SITFA."),
+    ("HISTORY_LINK", "El enlace de historia no está en el listado actual. No se abrió una causa por suposición."),
+    ("HISTORY_IDENTITY", "La causa pedida no coincide con el tribunal del listado actual."),
+    ("HISTORY_NETWORK", "Falló el contacto con SITFA al abrir la historia. Comprueba la sesión."),
+    ("HISTORY_TIMEOUT", "SITFA no respondió a tiempo al abrir la historia."),
+    ("HISTORY_RESPONSE", "SITFA no entregó una historia válida. Revisa la sesión."),
+    ("HISTORY_REFLECTED", "La ventana de historia repite valores internos de SITFA; se descartó para no exponerlos. Informa este código."),
+];
+
+/// Texto fijo de un código de la extensión.
+pub fn mensaje_codigo(codigo: &str) -> Option<&'static str> {
+    MENSAJES.iter().find(|(c, _)| *c == codigo).map(|(_, m)| *m)
+}
+
+/// Código cerrado que corresponde a un texto de error de la extensión.
+pub fn codigo_de_error(mensaje: &str) -> Option<&'static str> {
+    MENSAJES
+        .iter()
+        .find(|(_, m)| mensaje.starts_with(m))
+        .map(|(c, _)| *c)
+}
+
 /// Texto fijo por código de la extensión; el motivo técnico de la evidencia solo se acepta de una lista cerrada.
 fn mensaje_error(comando: &str, datos: &Value) -> String {
     let codigo = datos["error"].as_str().unwrap_or("");
-    let mut texto = match codigo {
-        "PAYLOAD_TOO_LARGE" => "La respuesta excede el presupuesto de lectura del puente local; acota la consulta.",
-        "LOCAL_TIMEOUT" => "Se agotó el plazo de lectura del puente local.",
-        "FOLLOWUP_REQUIRED" => "Entra a Seguimiento en la pestaña SITFA y vuelve a cargar las opciones.",
-        "SITE_ACCESS" => "Chrome no permitió acceder a la pestaña SITFA. Comprueba que siga abierta en familia.pjud.cl; si se repite, cierra esa conexión y vuelve a conectarla desde la pestaña SITFA.",
-        "TAB_MISSING" => "La pestaña SITFA de esa conexión se cerró o se reemplazó. Vuelve a conectarla con el icono de la extensión desde la pestaña SITFA.",
-        "TAB_DISCARDED" => "Chrome suspendió la pestaña SITFA para ahorrar memoria y no volvió a cargarla. Ábrela, espera a que cargue y reintenta.",
-        "TAB_NOT_SITFA" => "La pestaña de esa conexión ya no muestra SITFA. Vuelve a Seguimiento en esa pestaña y reintenta.",
-        "SITE_PERMISSION" => "La extensión no tiene acceso a familia.pjud.cl. En chrome://extensions → Detalles → Acceso al sitio, elige «En todos los sitios» y pulsa Recargar.",
-        "MULTIPLE_FORMS" => "Se encontró más de un formulario de Seguimiento. Abre la conexión desde una pestaña con un solo formulario.",
-        "SCREEN_OPEN" => "No se pudo abrir la pantalla elegida. Revisa la sesión SITFA y vuelve a cargar las opciones.",
-        "EVIDENCE_CAPTURE" => "No se pudo capturar la consulta vacía. Mantén SITFA visible, pulsa el icono de la extensión desde SITFA y vuelve a conectar. Los archivos guardados se conservan.",
-        "EVIDENCE_OPEN" => "No se pudo cargar la vista SITFA para generar el PDF de la consulta vacía. Revisa la sesión y actualiza la extensión. Los archivos guardados se conservan.",
-        _ if comando == "catalog" => "La extensión no pudo cargar el catálogo. Revisa la sesión de SITFA y la pestaña de conexión.",
-        _ => "La extensión no pudo completar la consulta. Revisa su pestaña de conexión y la sesión SITFA.",
+    let mut texto = match mensaje_codigo(codigo) {
+        Some(texto) => texto,
+        None if comando == "catalog" => "La extensión no pudo cargar el catálogo. Revisa la sesión de SITFA y la pestaña de conexión.",
+        None => "La extensión no pudo completar la consulta. Revisa su pestaña de conexión y la sesión SITFA.",
     }
     .to_string();
     if let Some(motivo) = datos["motivo"]
@@ -612,6 +669,7 @@ impl Puente {
             integral: AtomicBool::new(false),
             rapido_ext: AtomicBool::new(false),
             search_and_download: AtomicBool::new(false),
+            extension: Mutex::new(None),
         });
         // Tres peticiones de trabajo como máximo, más polls y control; número fijo de hilos.
         let servidor = Arc::new(servidor);
@@ -669,6 +727,15 @@ impl Puente {
     /// La extensión Integral conectada es 2.11.0+ con soporte para `search_and_download`.
     pub fn soporta_search_and_download(&self) -> bool {
         self.estado.search_and_download.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn registrar_extension(&self, detectada: Option<ExtensionDetectada>) {
+        *tomar(&self.estado.extension) = detectada;
+    }
+
+    /// Extensión detectada en la última verificación correcta de esta conexión.
+    pub fn extension_detectada(&self) -> Option<ExtensionDetectada> {
+        *tomar(&self.estado.extension)
     }
 
     #[cfg(test)]
@@ -879,6 +946,19 @@ mod tests {
         let generico = mensaje_error("catalog", &json!({"ok": false, "error": "OTRO"}));
         assert!(!textos.contains(&generico));
         assert!(mensaje_error("search", &json!({"error": "TAB_DISCARDED"})).contains("suspendió"));
+        // Cada código tiene texto propio, y del texto se recupera el código para el manifiesto.
+        for (codigo, texto) in MENSAJES {
+            for comando in ["search", "search_and_download", "download", "lock"] {
+                assert_eq!(mensaje_error(comando, &json!({"error": codigo})), texto, "{codigo}");
+            }
+            assert_ne!(texto, generico, "{codigo}");
+            assert_eq!(codigo_de_error(texto), Some(codigo));
+        }
+        for codigo in ["SITFA_HTTP", "XLS_HTTP", "SITFA_BUSY", "SITFA_STRUCTURE", "SITFA_TIMEOUT", "SITFA_TASK"] {
+            assert!(!mensaje_error("search", &json!({"error": codigo})).contains("no pudo completar"), "{codigo}");
+        }
+        let capturada = mensaje_error("evidence_capture", &json!({"error": "EVIDENCE_CAPTURE", "motivo": "ventana"}));
+        assert_eq!(codigo_de_error(&capturada), Some("EVIDENCE_CAPTURE"));
     }
 
     #[test]

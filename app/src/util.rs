@@ -545,25 +545,63 @@ pub fn guardar_atomico(ruta: &std::path::Path, datos: &[u8]) -> Result<(), Strin
         let _ = std::fs::remove_file(&tmp);
         return Err(e.to_string());
     }
-    let mut ultimo_err = None;
-    for intento in 0..5 {
-        match std::fs::rename(&tmp, ruta) {
-            Ok(()) => return Ok(()),
-            Err(e) => {
-                let reintentable = matches!(
-                    e.kind(),
-                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::WouldBlock
-                ) || matches!(e.raw_os_error(), Some(5 | 32 | 33));
-                ultimo_err = Some(e);
-                if !reintentable || intento == 4 {
-                    break;
-                }
+    con_reintentos(|| std::fs::rename(&tmp, ruta)).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+/// Repite hasta 5 veces, cada 30 ms, una operación que Windows rechaza mientras otro proceso tiene el archivo
+/// (errores 5, 32 y 33: antivirus, indexador o sincronización).
+pub fn con_reintentos<T>(mut operacion: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let mut intento = 0;
+    loop {
+        match operacion() {
+            Err(e) if intento < 4
+                && (matches!(e.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::WouldBlock)
+                    || matches!(e.raw_os_error(), Some(5 | 32 | 33))) =>
+            {
+                intento += 1;
                 std::thread::sleep(std::time::Duration::from_millis(30));
             }
+            resultado => return resultado,
         }
     }
-    let _ = std::fs::remove_file(&tmp);
-    Err(ultimo_err.map(|e| e.to_string()).unwrap_or_else(|| "No se pudo guardar el archivo.".into()))
+}
+
+/// Mensaje de `mover_sin_reemplazar` cuando el destino ya existe.
+pub const DESTINO_EXISTE: &str = "El archivo de destino ya existe; vuelve a guardar.";
+
+/// Mueve `origen` a `destino` sin sobrescribir nunca: enlace duro (falla si el destino existe) y borrado del origen;
+/// si el volumen no admite enlaces, copia a un archivo creado en exclusiva.
+pub fn mover_sin_reemplazar(origen: &std::path::Path, destino: &std::path::Path) -> Result<(), String> {
+    use std::io::ErrorKind::AlreadyExists;
+    let fallo = |e: std::io::Error| {
+        if e.kind() == AlreadyExists {
+            DESTINO_EXISTE.to_string()
+        } else {
+            format!("No se pudo dejar el archivo en la carpeta: {e}")
+        }
+    };
+    match con_reintentos(|| std::fs::hard_link(origen, destino)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == AlreadyExists => return Err(fallo(e)),
+        Err(_) => copiar_en_exclusiva(origen, destino).map_err(fallo)?,
+    }
+    // El destino ya quedó completo; un origen que no se deja borrar no invalida la copia.
+    let _ = con_reintentos(|| std::fs::remove_file(origen));
+    Ok(())
+}
+
+fn copiar_en_exclusiva(origen: &std::path::Path, destino: &std::path::Path) -> std::io::Result<()> {
+    let mut entrada = con_reintentos(|| std::fs::File::open(origen))?;
+    let mut salida = std::fs::OpenOptions::new().write(true).create_new(true).open(destino)?;
+    let copia = std::io::copy(&mut entrada, &mut salida).and_then(|_| salida.sync_all());
+    if copia.is_err() {
+        drop(salida);
+        let _ = std::fs::remove_file(destino);
+    }
+    copia
 }
 
 /// Ruta completa a Windows PowerShell (`%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`).
@@ -663,4 +701,32 @@ pub fn hoy() -> chrono::NaiveDate {
         return d;
     }
     chrono::Local::now().date_naive()
+}
+
+#[cfg(test)]
+mod pruebas_mover {
+    use super::*;
+
+    #[test]
+    fn mover_nunca_reemplaza_un_destino_aparecido_despues_de_comprobarlo() {
+        let mut sal = [0u8; 8];
+        getrandom::fill(&mut sal).unwrap();
+        let carpeta = std::env::temp_dir().join(format!("flow-mover-{}", u64::from_ne_bytes(sal)));
+        std::fs::create_dir_all(&carpeta).unwrap();
+        let (origen, destino) = (carpeta.join("salida.tmp"), carpeta.join("copia.xlsx"));
+        std::fs::write(&origen, b"nuevo").unwrap();
+        assert!(!destino.exists());
+        // Otro proceso crea el destino entre la comprobación y el movimiento.
+        std::fs::write(&destino, b"ajeno").unwrap();
+        assert_eq!(mover_sin_reemplazar(&origen, &destino), Err(DESTINO_EXISTE.to_string()));
+        assert_eq!(std::fs::read(&destino).unwrap(), b"ajeno");
+        assert_eq!(std::fs::read(&origen).unwrap(), b"nuevo");
+        assert!(copiar_en_exclusiva(&origen, &destino).is_err());
+        assert_eq!(std::fs::read(&destino).unwrap(), b"ajeno");
+        std::fs::remove_file(&destino).unwrap();
+        mover_sin_reemplazar(&origen, &destino).unwrap();
+        assert_eq!(std::fs::read(&destino).unwrap(), b"nuevo");
+        assert!(!origen.exists());
+        std::fs::remove_dir_all(carpeta).unwrap();
+    }
 }

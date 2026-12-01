@@ -5,7 +5,9 @@ use crate::util::{parse_date_text, Cell};
 use chrono::{Months, NaiveDate};
 use egui::{Context, RichText};
 use egui_extras::{Column, TableBuilder};
-use flow_rust::captura::revision::{Clase, Resultado, Revision, MOTIVO_ADVERTENCIAS, MOTIVO_SIN_BITACORA};
+use flow_rust::captura::revision::{
+    Clase, Resultado, Revision, MOTIVO_ADVERTENCIAS, MOTIVO_BITACORAS_OMITIDAS, MOTIVO_SIN_BITACORA,
+};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -33,7 +35,7 @@ impl Atencion {
 
 pub fn atencion(r: &Resultado) -> Option<Atencion> {
     match r.motivo.as_str() {
-        MOTIVO_SIN_BITACORA => Some(Atencion::SinBitacora),
+        MOTIVO_SIN_BITACORA | MOTIVO_BITACORAS_OMITIDAS => Some(Atencion::SinBitacora),
         MOTIVO_ADVERTENCIAS => Some(Atencion::Advertencia),
         _ => None,
     }

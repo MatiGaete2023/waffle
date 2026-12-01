@@ -66,6 +66,8 @@ pub struct Prepaso {
     pub acumulado: HashMap<usize, (usize, NaiveDate)>,
     /// Claves (`clave_texto`) de los otros programas que el usuario marcó como consignados, por fila (P1).
     pub consignados: HashMap<usize, Vec<String>>,
+    /// El paquete se descargó sin bitácoras: las reglas no concluyen nada de que falten.
+    pub sin_bitacoras: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -138,6 +140,7 @@ struct Ctx<'a> {
     captura: Option<&'a ContextoFila>,
     consignados: &'a [String],
     otros_programas: Vec<String>,
+    sin_bitacoras: bool,
 }
 
 impl<'a> Ctx<'a> {
@@ -301,6 +304,14 @@ fn audiencia(ctx: &mut Ctx, f: &Fila) -> Option<Frag> {
 fn oido(ctx: &mut Ctx, f: &Fila) -> Vec<Frag> {
     if let Some(fo) = f.date("oido") {
         let d = (ctx.hoy - fo).num_days();
+        if 0 <= d && d <= ctx.p("oido") && ctx.sin_bitacoras {
+            ctx.marcar(
+                2,
+                "SIN_DATO_BITACORA",
+                &format!("Sin dato de bitácora: no se verificó si el oído del {} ya está consignado", fecha_es(fo)),
+            );
+            return vec![];
+        }
         if 0 <= d && d <= ctx.p("oido") && !historia::oido_en_bitacora(ctx, fo) {
             return ctx.render("COMUN.OIDO", &[("FECHA_OIDO", fecha_es(fo))]).into_iter().collect();
         }
@@ -736,6 +747,7 @@ pub(crate) fn evaluar_con_captura(
         captura,
         consignados: pre.consignados.get(&idx).map_or(&[], Vec::as_slice),
         otros_programas: Vec::new(),
+        sin_bitacoras: pre.sin_bitacoras,
     };
     if mode == Mode::Cumplimiento {
         if let Some(e) = f.date("egreso_proy") {
@@ -876,6 +888,31 @@ pub(crate) fn prepaso<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// C2.5: sin bitácoras en el paquete, las reglas que miran si algo «ya está en la bitácora» informan «sin dato»
+    /// en vez de concluir que no está.
+    #[test]
+    fn sin_bitacoras_el_oido_informa_sin_dato_en_vez_de_proponerlo() {
+        let hoy = NaiveDate::from_ymd_opt(2026, 10, 20).unwrap();
+        let cols: Cols = [("tribunal", 0), ("programa", 1), ("nombre", 2), ("espera", 3), ("oido", 4)].into();
+        let values = [
+            Cell::Text("Juzgado de Letras de Laja".into()),
+            Cell::Text("PRM Ficticio".into()),
+            Cell::Text("Persona Ficticia".into()),
+            Cell::Number(30.0),
+            Cell::Text("15/10/2026".into()),
+        ];
+        let fila = Fila { values: &values, cols: &cols };
+        let cfg = Config::default();
+        let normal = evaluar(&cfg, Mode::Espera, &fila, hoy, &Prepaso::default(), 0, None);
+        assert!(normal.eventos.iter().any(|e| e == "COMUN.OIDO"), "{:?}", normal.eventos);
+        assert!(normal.marcas.iter().all(|m| m.codigo != "SIN_DATO_BITACORA"));
+        let pre = Prepaso { sin_bitacoras: true, ..Default::default() };
+        let omitida = evaluar(&cfg, Mode::Espera, &fila, hoy, &pre, 0, None);
+        assert!(omitida.eventos.iter().all(|e| e != "COMUN.OIDO"), "{:?}", omitida.eventos);
+        assert_ne!(omitida.observacion, normal.observacion);
+        assert!(omitida.marcas.iter().any(|m| m.codigo == "SIN_DATO_BITACORA" && m.texto.starts_with("Sin dato de bitácora")));
+    }
 
     /// Casos de referencia del motor Python original (FLOW_CASOS = carpeta con espera/cumplimiento/informes.json).
     /// Solo los que usan datos del Excel (sin historia ni bitácora): deben coincidir exactamente.

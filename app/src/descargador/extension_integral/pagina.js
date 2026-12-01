@@ -1,6 +1,8 @@
 /* Esta funcion se ejecuta en el formulario. No usa document.cookie ni almacenes. */
 async function sitfaTask(command, payload) {
   let diaryPhase='CONTEXTO';
+  // Fase de las consultas de listado, para dar a cada falla su código.
+  let faseXls=command==="download";
   let encryptedValues=[];
   // Léxico conservador: nunca reconocer una llamada dentro de texto, plantilla, comentario o regex.
   const realCode = text => text.replace(
@@ -34,8 +36,8 @@ async function sitfaTask(command, payload) {
     form.querySelector('#ExcelInformesPorVencer1,[name="ExcelInformesPorVencer1"]')?"calendario_informes":
     form.querySelector('#ExcelMedidasPorVencer1,[name="ExcelMedidasPorVencer1"]')?"calendario_medidas":null;
   if (!screen) return null;
-  // 2.9.0 es el contrato base de capacidades; el manifiesto de distribución es 2.11.1.
-  if(command==='capabilities') return {tipo:'CSMP_RUS_CAPACIDADES',version:'2.9.0',flow_rust_rapido:2,flow_rust_version:'2.11.1',
+  // 2.9.0 es el contrato base de capacidades. La versión de distribución la agrega conexion.js desde el manifiesto.
+  if(command==='capabilities') return {tipo:'CSMP_RUS_CAPACIDADES',version:'2.9.0',flow_rust_rapido:2,
     protocolos:{bitacoras_lectura:1,descarga_conjunta:1,pdf_seleccion:1,pdf_copia_fija:1,calendario_lectura:1,historia_lectura:1,historico_lectura:2,search_and_download:1},escritura_rus:false};
   const actions={seguimiento:"Buscar medida",litigantes:"Consulta Informe",calendario_informes:"Buscar Inf.",calendario_medidas:"Buscar",carga:"Aud.Carga Func.-"};
   const menus={seguimiento:"89",litigantes:"94",calendario_informes:"91",calendario_medidas:"90",carga:"29"};
@@ -333,7 +335,7 @@ async function sitfaTask(command, payload) {
         pestaña:before,informe:reportBefore,desde:field("FEC_Inicio")?.value,hasta:field("FEC_Fin")?.value}};
   }
   if (command === "lock") {
-    if (window.__sitfaRun) throw new Error("ocupado");
+    if (window.__sitfaRun) throw new Error("SITFA_BUSY");
     const ambito=typeof payload.flow_scope==="string"&&/^[0-9a-f]{32}$/.test(payload.flow_scope)?payload.flow_scope:null;
     if(ambito&&payload.flow_cache==="record")window.__sitfaReuse={ambito,paginas:new Map(),bytes:0};
     else if(!ambito||payload.flow_cache!=="replay"||window.__sitfaReuse?.ambito!==ambito)delete window.__sitfaReuse;
@@ -367,7 +369,7 @@ async function sitfaTask(command, payload) {
     }
     return {ok:true,restored};
   }
-  if (!window.__sitfaRun) throw new Error("ocupado");
+  if (!window.__sitfaRun) throw new Error("SITFA_BUSY");
   if (command === "prepare") {
     const s=payload.selection;
     if ((s.screen||"seguimiento")!==screen || (!/^[1-9]\d*$/.test(s.tribunal) && !(screen.startsWith("calendario_")&&s.tribunal==="-1")))
@@ -664,7 +666,7 @@ async function sitfaTask(command, payload) {
     const response=await fetch(endpoint,{method:"POST",body:new URLSearchParams(pairs),credentials:"include",cache:"no-store",redirect:"error",
       signal:AbortSignal.timeout(timeoutMs)});
     const bytes=await boundedBytes(response,80*1024*1024);
-    if(response.status!==200||!bytes.length)throw new Error("sesion");
+    if(response.status!==200||!bytes.length)throw new Error("SITFA_HTTP");
     const htmlType=response.headers.get("content-type")||"";
     if(!htmlType.toLowerCase().includes("html"))throw new Error("estructura");
     if(screen==="seguimiento"&&payload.index_dom!==false)asignarPagina(bytes,pairs);
@@ -698,10 +700,11 @@ async function sitfaTask(command, payload) {
       if(!u.pathname.endsWith(sufijo)||u.pathname.length<=("/sitfa/reportes/"+sufijo).length)
         throw new Error("estructura");
     }
+    faseXls=true;
     const xlsResp=await fetch(u.href,{method:"GET",credentials:"include",cache:"no-store",redirect:"error",
       signal:AbortSignal.timeout(timeoutMs)});
     const xlsBytes=await boundedBytes(xlsResp,80*1024*1024);
-    if(xlsResp.status!==200||!xlsBytes.length)throw new Error("sesion");
+    if(xlsResp.status!==200||!xlsBytes.length)throw new Error("XLS_HTTP");
     return {
       html:htmlObj,
       excel:{status:xlsResp.status,type:xlsResp.headers.get("content-type")||"",url:u.href,body:toBase64(xlsBytes)}
@@ -722,7 +725,8 @@ async function sitfaTask(command, payload) {
   if(command==="historico_open"&&!/^text\/html(?:\s*;|$)/i.test(response.headers.get("content-type")||""))
     throw new Error("HISTORICO_RESPONSE");
   let bytes=await boundedBytes(response,maxBytes);
-  if(response.status!==200||!bytes.length)throw new Error("sesion");
+  if(response.status!==200||!bytes.length)
+    throw new Error(command==="search"?"SITFA_HTTP":command==="download"?"XLS_HTTP":"sesion");
   if(command==="historico_open") {
     // PopUpHistorial.jsp es un envoltorio con UN marco interno a IrPopUpPublicoAccion.do (estructura anónima del usuario,
     // 19-nov-2026): se sigue solo ese marco, del mismo sitio y esa ruta exacta; la tabla viene en su contenido.
@@ -804,6 +808,16 @@ async function sitfaTask(command, payload) {
     if(command==="evidence_open"||command==="evidence_show") {
       const motivo=["estructura","sesion","cambio","pantalla","tiempo"].includes(error?.message)?error.message:"pagina";
       return {__sitfaError:command==="evidence_open"?"EVIDENCE_OPEN":"EVIDENCE_CAPTURE",motivo};
+    }
+    // Consultas de listado: código cerrado según la causa; nunca el texto del error ni datos de la página.
+    if(["lock","prepare","search","search_and_download","download"].includes(command)) {
+      const motivo=error?.message;
+      if(["SITFA_HTTP","XLS_HTTP","SITFA_BUSY","SITFA_STRUCTURE","SITFA_TIMEOUT"].includes(motivo))return {__sitfaError:motivo};
+      if(error?.name==="TimeoutError")return {__sitfaError:"SITFA_TIMEOUT"};
+      // `boundedBytes` rechaza un cuerpo sin lector o que excede el límite.
+      if(motivo==="estructura"||motivo==="HISTORY_RESPONSE")return {__sitfaError:"SITFA_STRUCTURE"};
+      // Red cortada o redirección (sesión vencida).
+      if(error?.name==="TypeError"&&command!=="lock"&&command!=="prepare")return {__sitfaError:faseXls?"XLS_HTTP":"SITFA_HTTP"};
     }
     return {__sitfaError:"SITFA_TASK"};
   }

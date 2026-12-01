@@ -1435,11 +1435,11 @@ dependencies = [
  "encoding_rs",
  "flow-dominio",
  "flow-tabular",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "hmac",
  "quick-xml 0.41.0",
  "regex",
- "rust_xlsxwriter 0.102.0",
+ "rust_xlsxwriter",
  "scraper",
  "serde",
  "serde_json",
@@ -1487,7 +1487,7 @@ dependencies = [
  "flow-dominio",
  "flow-tabular",
  "quick-xml 0.41.0",
- "rust_xlsxwriter 0.102.0",
+ "rust_xlsxwriter",
  "serde_json",
  "zip 2.6.1",
 ]
@@ -1526,7 +1526,7 @@ dependencies = [
  "quick-xml 0.42.0",
  "regex",
  "rfd",
- "rust_xlsxwriter 0.103.0",
+ "rust_xlsxwriter",
  "scraper",
  "serde",
  "serde_json",
@@ -3334,15 +3334,6 @@ dependencies = [
  "bitflags 2.13.2",
  "serde",
  "serde_derive",
-]
-
-[[package]]
-name = "rust_xlsxwriter"
-version = "0.102.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ca3d0e879a578c1313c2800ab0c6c029d38eed18098675e50341a30d32372ed"
-dependencies = [
- "zip 9.7.3",
 ]
 
 [[package]]

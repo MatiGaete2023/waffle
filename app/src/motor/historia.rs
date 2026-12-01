@@ -244,10 +244,19 @@ fn trata_materia(texto: &str, patron: &str) -> bool {
 /// reitera; tampoco el curador si la causa registra un trámite de curador posterior a esa observación.
 pub(super) fn reitera(ctx: &mut Ctx, materia: Materia) -> Option<Frag> {
     let (original, clave, patron) = materia.original();
-    let captura = ctx.captura?;
     if ctx.cfg.desactivadas.contains(original) {
         return None;
     }
+    if ctx.sin_bitacoras {
+        // La sugerencia sale del dato de RUS; sin bitácora no se sabe si ya se hizo antes.
+        ctx.marcar(
+            2,
+            "SIN_DATO_BITACORA",
+            &format!("Sin dato de bitácora: no se verificó si ya se sugirió antes («{patron}»)"),
+        );
+        return None;
+    }
+    let captura = ctx.captura?;
     let previa = captura
         .notas_centro
         .iter()

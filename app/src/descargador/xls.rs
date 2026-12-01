@@ -611,6 +611,9 @@ fn verificar_mes(libro: &Libro, consulta: &Consulta) -> Result<(), String> {
     Ok(())
 }
 
+/// El Excel recibido es de otra consulta (o de toda ella): único rechazo que admite repetir la descarga.
+pub const XLS_NO_COINCIDE: &str = "Los registros XLS no coinciden con la pagina HTML (puede ser un XLS anterior o de toda la consulta).";
+
 /// Estado de cotejo de una consulta: huellas y filas de las páginas ya guardadas, solo en memoria.
 #[derive(Default)]
 pub struct Verificador {
@@ -624,7 +627,7 @@ impl Verificador {
             // `verified_download` con `carga.records_in_grid`: las filas completas del XLS deben ser las de la tabla web.
             let (formato, filas) = leer_carga(datos)?;
             if filas != pagina.carga {
-                return Err("Los registros XLS no coinciden con la pagina HTML (puede ser un XLS anterior o de toda la consulta).".into());
+                return Err(XLS_NO_COINCIDE.into());
             }
             let digest = huella(datos);
             if self.huellas.contains(&digest) {
@@ -634,7 +637,7 @@ impl Verificador {
         }
         let libro = leer(datos)?;
         if libro.registros != pagina.registros {
-            return Err("Los registros XLS no coinciden con la pagina HTML (puede ser un XLS anterior o de toda la consulta).".into());
+            return Err(XLS_NO_COINCIDE.into());
         }
         if consulta.calendario() {
             verificar_mes(&libro, consulta)?;

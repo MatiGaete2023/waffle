@@ -29,7 +29,7 @@ pub mod xls;
 pub use xls::leer_carga;
 #[cfg(test)]
 mod sitfa_ficticio;
-pub use puente::Puente;
+pub use puente::{codigo_de_error, mensaje_codigo, Puente};
 
 pub const PESTANAS: [&str; 4] = ["Espera", "Cumplimiento", "Informes", "Egresados"];
 pub const MODALIDADES: [&str; 4] = ["1", "2", "3", "4"];
@@ -143,53 +143,112 @@ impl Puente {
         let resultado = comprobar_extension(edicion, version);
         let validada = resultado.is_ok();
         let integral = validada && edicion == Edicion::Integral;
-        self.registrar_rapido(
-            integral
-                && matches!(
-                    (version["flow_rust_version"].as_str(), version["flow_rust_rapido"].as_u64()),
-                    (Some("2.10.0"), Some(1)) | (Some("2.11.0" | "2.11.1"), Some(2))
-                ),
-        );
+        self.registrar_rapido(integral && modo_rapido_admitido(version));
         self.registrar_search_and_download(
             validada && version["protocolos"]["search_and_download"] == 1,
         );
-        resultado
+        self.registrar_extension(resultado.as_ref().ok().copied());
+        resultado.map(|_| ())
     }
 }
 
-pub(crate) fn comprobar_extension(edicion: Edicion, version: &serde_json::Value) -> Result<(), String> {
-    let (tipo, recibida, actual, compuesto, mut protocolos) = match edicion {
-        Edicion::Integral => (
-            "CSMP_RUS_CAPACIDADES",
-            version["version"] == "2.9.0",
-            "2.11.1",
-            matches!(version["flow_rust_version"].as_str(), Some("2.11.0" | "2.11.1")),
-            serde_json::json!({
-                "bitacoras_lectura": 1, "descarga_conjunta": 1, "pdf_seleccion": 1,
-                "pdf_copia_fija": 1, "calendario_lectura": 1, "historia_lectura": 1, "historico_lectura": 2,
-            }),
-        ),
-        Edicion::Lite => (
-            "SITFA_LITE_CAPACIDADES",
-            matches!(version["version"].as_str(), Some("1.1.0" | "1.2.0")),
-            "1.2.0",
-            version["version"] == "1.2.0",
-            serde_json::json!({
-                "descarga_xls": 1, "pdf_sin_registros": 1,
-            }),
-        ),
+/// Primera versión de la extensión Integral propia con Modo Rápido (contrato 1).
+pub(crate) const VERSION_RAPIDO: (u32, u32, u32) = (2, 10, 0);
+/// Primera versión de la extensión Integral propia con `search_and_download` (Modo Rápido, contrato 2).
+pub(crate) const VERSION_COMPUESTA: (u32, u32, u32) = (2, 11, 0);
+
+/// `mayor.menor.parche` numérico; cualquier otra forma no es una versión.
+pub(crate) fn version_semver(texto: &str) -> Option<(u32, u32, u32)> {
+    let mut partes = texto.split('.').map(|p| {
+        (!p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())).then(|| p.parse().ok())?
+    });
+    let version = (partes.next()??, partes.next()??, partes.next()??);
+    partes.next().is_none().then_some(version)
+}
+
+/// Texto de la versión de distribución anunciada por la extensión: la del manifiesto o, en extensiones anteriores,
+/// `flow_rust_version`.
+pub(crate) fn texto_version_flow(capacidades: &serde_json::Value) -> Option<&str> {
+    ["version_manifiesto", "flow_rust_version"]
+        .into_iter()
+        .filter_map(|campo| capacidades[campo].as_str())
+        .find(|v| version_semver(v).is_some())
+}
+
+pub(crate) fn version_flow(capacidades: &serde_json::Value) -> Option<(u32, u32, u32)> {
+    texto_version_flow(capacidades).and_then(version_semver)
+}
+
+/// Modo Rápido: contrato 2 desde 2.11.0; contrato 1 solo en la 2.10.0.
+pub(crate) fn modo_rapido_admitido(capacidades: &serde_json::Value) -> bool {
+    match (version_flow(capacidades), capacidades["flow_rust_rapido"].as_u64()) {
+        (Some(v), Some(2)) => v >= VERSION_COMPUESTA,
+        (Some(v), Some(1)) => v == VERSION_RAPIDO,
+        _ => false,
+    }
+}
+
+/// Qué extensión respondió en una conexión verificada.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtensionDetectada {
+    Lite,
+    Integral,
+}
+
+/// La edición Lite admite su extensión propia (1.1.0/1.2.0) o la Integral desde la 2.11.0.
+pub(crate) fn comprobar_extension(
+    edicion: Edicion,
+    version: &serde_json::Value,
+) -> Result<ExtensionDetectada, String> {
+    let solo_lectura = version["escritura_rus"] == false;
+    let integral_exacta = || {
+        let mut protocolos = serde_json::json!({
+            "bitacoras_lectura": 1, "descarga_conjunta": 1, "pdf_seleccion": 1,
+            "pdf_copia_fija": 1, "calendario_lectura": 1, "historia_lectura": 1, "historico_lectura": 2,
+        });
+        if version_flow(version).is_some_and(|v| v >= VERSION_COMPUESTA) {
+            protocolos["search_and_download"] = serde_json::json!(1);
+        }
+        version["tipo"] == "CSMP_RUS_CAPACIDADES"
+            && version["version"] == "2.9.0"
+            && version["protocolos"] == protocolos
     };
-    if compuesto {
-        protocolos["search_and_download"] = serde_json::json!(1);
+    let lite_propia = || {
+        let mut protocolos = serde_json::json!({"descarga_xls": 1, "pdf_sin_registros": 1});
+        if version["version"] == "1.2.0" {
+            protocolos["search_and_download"] = serde_json::json!(1);
+        }
+        version["tipo"] == "SITFA_LITE_CAPACIDADES"
+            && matches!(version["version"].as_str(), Some("1.1.0" | "1.2.0"))
+            && version["protocolos"] == protocolos
+    };
+    // La Integral en Lite: basta el subconjunto de protocolos que Lite usa.
+    let integral_para_lite = || {
+        version["tipo"] == "CSMP_RUS_CAPACIDADES"
+            && version["version"] == "2.9.0"
+            && version_flow(version).is_some_and(|v| v >= VERSION_COMPUESTA)
+            && ["search_and_download", "pdf_seleccion", "pdf_copia_fija"]
+                .iter()
+                .all(|p| version["protocolos"][*p] == 1)
+    };
+    if solo_lectura {
+        match edicion {
+            Edicion::Integral if integral_exacta() => return Ok(ExtensionDetectada::Integral),
+            Edicion::Lite if lite_propia() => return Ok(ExtensionDetectada::Lite),
+            Edicion::Lite if integral_para_lite() => return Ok(ExtensionDetectada::Integral),
+            _ => {}
+        }
     }
-    if version["tipo"] == tipo
-        && recibida
-        && version["protocolos"] == protocolos
-        && version["escritura_rus"] == false
-    {
-        return Ok(());
-    }
-    Err(format!("Carga en Chrome la extensión Flow de la edición elegida ({actual}) y vuelve a conectar."))
+    let integral = extension::version(Edicion::Integral);
+    Err(match edicion {
+        Edicion::Integral => {
+            format!("Carga en Chrome la extensión Flow Integral {integral} y vuelve a conectar.")
+        }
+        Edicion::Lite => format!(
+            "Carga en Chrome la extensión Flow Lite {} o la Integral {integral} y vuelve a conectar.",
+            extension::version(Edicion::Lite)
+        ),
+    })
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -271,6 +330,31 @@ pub enum Alcance {
         desde: NaiveDate,
         hasta: NaiveDate,
     },
+}
+
+impl PlanLote {
+    /// «Solo documentos Lite»: el mismo plan en el orden de Lite (por tribunal, pestañas en el orden de SITFA), como
+    /// `Catalogo::planificar(Edicion::Lite, …)`. Una pantalla que Lite no tiene se rechaza.
+    pub fn para_lite(&self) -> Result<PlanLote, String> {
+        if let Some(p) = self.consultas.iter().find(|p| !p.pantalla.disponible(Edicion::Lite)) {
+            return Err(format!("{} está disponible en Integral.", p.pantalla.etiqueta()));
+        }
+        let mut tribunales: Vec<&str> = Vec::new();
+        for p in &self.consultas {
+            if !tribunales.contains(&p.tribunal.as_str()) {
+                tribunales.push(&p.tribunal);
+            }
+        }
+        let mut consultas = self.consultas.clone();
+        consultas.sort_by_key(|p| {
+            let pestana = match &p.alcance {
+                Alcance::Seguimiento { pestana, .. } => PESTANAS.iter().position(|x| x == pestana),
+                _ => None,
+            };
+            (tribunales.iter().position(|t| *t == p.tribunal), pestana)
+        });
+        Ok(PlanLote { consultas, fechas: self.fechas })
+    }
 }
 
 impl Catalogo {
@@ -745,5 +829,88 @@ mod tests {
         assert!(comprobar_extension(Edicion::Lite, &version).is_err());
         version["escritura_rus"] = serde_json::json!(true);
         assert!(comprobar_extension(Edicion::Integral, &version).is_err());
+    }
+
+    fn capacidades_integral(manifiesto: Option<&str>) -> serde_json::Value {
+        let mut v = serde_json::json!({
+            "tipo": "CSMP_RUS_CAPACIDADES", "version": "2.9.0", "escritura_rus": false,
+            "protocolos": {
+                "bitacoras_lectura": 1, "descarga_conjunta": 1, "pdf_seleccion": 1,
+                "pdf_copia_fija": 1, "calendario_lectura": 1, "historia_lectura": 1, "historico_lectura": 2,
+            },
+        });
+        if let Some(m) = manifiesto {
+            v["version_manifiesto"] = serde_json::json!(m);
+            v["flow_rust_version"] = serde_json::json!(m);
+            let propia = version_semver(m).unwrap();
+            v["flow_rust_rapido"] = serde_json::json!(if propia >= VERSION_COMPUESTA { 2 } else { 1 });
+            if propia >= VERSION_COMPUESTA {
+                v["protocolos"]["search_and_download"] = serde_json::json!(1);
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn la_version_de_la_extension_se_valida_por_rango() {
+        for v in ["2.11.0", "2.11.3", "2.12.0", "3.0.0"] {
+            let caps = capacidades_integral(Some(v));
+            assert_eq!(comprobar_extension(Edicion::Integral, &caps), Ok(ExtensionDetectada::Integral), "{v}");
+            assert!(modo_rapido_admitido(&caps), "{v}");
+            assert_eq!(caps["protocolos"]["search_and_download"], 1);
+        }
+        // El manifiesto manda sobre `flow_rust_version`.
+        let mut caps = capacidades_integral(Some("2.12.0"));
+        caps["flow_rust_version"] = serde_json::json!("2.9.0");
+        assert_eq!(version_flow(&caps), Some((2, 12, 0)));
+        assert!(comprobar_extension(Edicion::Integral, &caps).is_ok());
+        // 2.10.0: Modo Rápido contrato 1, sin `search_and_download`.
+        let caps = capacidades_integral(Some("2.10.0"));
+        assert!(comprobar_extension(Edicion::Integral, &caps).is_ok());
+        assert!(modo_rapido_admitido(&caps));
+        assert!(caps["protocolos"].get("search_and_download").is_none());
+        // 2.9.0 sin `flow_rust_version`: aceptada sin Modo Rápido, como en Python.
+        let caps = capacidades_integral(None);
+        assert!(comprobar_extension(Edicion::Integral, &caps).is_ok());
+        assert!(!modo_rapido_admitido(&caps));
+        // Contrato base anterior: rechazada, y el mensaje nombra la versión incluida en el ejecutable.
+        let mut vieja = capacidades_integral(None);
+        vieja["version"] = serde_json::json!("2.8.0");
+        let error = comprobar_extension(Edicion::Integral, &vieja).unwrap_err();
+        assert!(error.contains(&extension::version(Edicion::Integral)), "{error}");
+        assert_eq!(version_semver("2.11"), None);
+        assert_eq!(version_semver("2.11.3.1"), None);
+        assert_eq!(version_semver("2.11.x"), None);
+    }
+
+    #[test]
+    fn lite_admite_su_extension_y_la_integral_desde_2_11() {
+        for v in ["1.1.0", "1.2.0"] {
+            let mut caps = serde_json::json!({
+                "tipo": "SITFA_LITE_CAPACIDADES", "version": v, "escritura_rus": false,
+                "protocolos": {"descarga_xls": 1, "pdf_sin_registros": 1},
+            });
+            if v == "1.2.0" {
+                caps["protocolos"]["search_and_download"] = serde_json::json!(1);
+            }
+            assert_eq!(comprobar_extension(Edicion::Lite, &caps), Ok(ExtensionDetectada::Lite), "{v}");
+            assert!(comprobar_extension(Edicion::Integral, &caps).is_err());
+            caps["escritura_rus"] = serde_json::json!(true);
+            assert!(comprobar_extension(Edicion::Lite, &caps).is_err());
+        }
+        for v in ["2.11.3", "2.12.0"] {
+            let mut caps = capacidades_integral(Some(v));
+            // Un protocolo nuevo de la Integral no la excluye de Lite.
+            caps["protocolos"]["protocolo_futuro"] = serde_json::json!(1);
+            assert_eq!(comprobar_extension(Edicion::Lite, &caps), Ok(ExtensionDetectada::Integral), "{v}");
+            caps["escritura_rus"] = serde_json::json!(true);
+            assert!(comprobar_extension(Edicion::Lite, &caps).is_err());
+        }
+        let error = comprobar_extension(Edicion::Lite, &capacidades_integral(None)).unwrap_err();
+        assert!(
+            error.contains(&extension::version(Edicion::Lite)) && error.contains(&extension::version(Edicion::Integral)),
+            "{error}"
+        );
+        assert!(comprobar_extension(Edicion::Lite, &capacidades_integral(Some("2.10.0"))).is_err());
     }
 }

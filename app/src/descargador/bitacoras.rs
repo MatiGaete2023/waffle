@@ -29,14 +29,16 @@ const ESPERA_MS: u64 = 60_000;
 const MODALIDADES: [(&str, &str); 4] = [("1", "Residencia"), ("2", "Ambulatorio"), ("3", "FAE"), ("4", "DCE")];
 
 /// Opciones de `DiaryRunner`: pausa, carpeta a retomar, destino donde buscar lecturas recientes y reloj (pruebas).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Opciones {
     pub pausa: Duration,
     pub rapido: Rapido,
     /// `resume`: carpeta de un lote anterior; lo ya leído con su huella intacta no se vuelve a pedir.
     pub retomar: Option<PathBuf>,
-    /// Compatibilidad con llamadores anteriores; no se usa para reutilizar lecturas de otros lotes.
+    /// Carpeta de destino del usuario donde buscar lecturas de otros lotes para reutilizarlas; `None` lee todo.
     pub reutilizar_base: Option<PathBuf>,
+    /// Antigüedad máxima, en horas, de una lectura reutilizada.
+    pub reutilizar_horas: u32,
     /// Reloj fijo para las pruebas; `None` usa la hora local.
     pub ahora: Option<chrono::DateTime<chrono::FixedOffset>>,
     /// `calendars`: calendario de informes de cada ingreso de Cumplimiento e Informes (cuenta en el tope de lecturas).
@@ -49,15 +51,34 @@ pub struct Opciones {
     pub historia_anterior: Option<PathBuf>,
 }
 
+impl Default for Opciones {
+    fn default() -> Self {
+        Self {
+            pausa: Duration::ZERO,
+            rapido: Rapido::default(),
+            retomar: None,
+            reutilizar_base: None,
+            reutilizar_horas: REUTILIZAR_HORAS,
+            ahora: None,
+            calendarios: false,
+            historico: false,
+            historia: None,
+            historia_anterior: None,
+        }
+    }
+}
+
 /// `MAX_HISTORICOS_FALLIDOS_SEGUIDOS`: tras tantas ventanas fallidas seguidas se suspende el histórico.
 pub const MAX_HISTORICOS_FALLIDOS_SEGUIDOS: usize = 5;
 
 /// `PESTANAS_CALENDARIO`.
 const PESTANAS_CALENDARIO: [&str; 2] = ["Cumplimiento", "Informes"];
 
-/// `REUTILIZAR_HORAS` y `REUTILIZAR_CARPETAS`.
-const REUTILIZAR_HORAS: i64 = 12;
-const REUTILIZAR_CARPETAS: usize = 10;
+/// Ventana por omisión y ventanas que se ofrecen para reutilizar lecturas de otros lotes.
+pub const REUTILIZAR_HORAS: u32 = 12;
+pub const VENTANAS_REUTILIZACION: [u32; 4] = [6, 12, 24, 48];
+/// Lotes de bitácoras revisados: un paquete repartido en pestañas deja hasta cuatro.
+const REUTILIZAR_CARPETAS: usize = 40;
 
 /// `lotes.Batch` de Seguimiento para bitácoras (informe por omisión «1», sin otros filtros conservados).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -180,6 +201,9 @@ struct Sesion<'a> {
     /// Registros del lote retomado (`registros` + `anteriores_no_reenumeradas`) y sus LEIDA por clave.
     previos: Vec<Value>,
     antiguos: BTreeMap<String, Value>,
+    /// Lecturas vigentes de otros lotes por clave, y la carpeta de destino que las contiene.
+    ajenas: BTreeMap<String, (PathBuf, Value)>,
+    base_ajenas: PathBuf,
     calendarios: bool,
     historico: bool,
     /// Históricos ya resueltos en este lote por huella de persona (`_historicos`), fallas seguidas y suspensión.
@@ -354,7 +378,12 @@ pub fn ejecutar_con_avance(
         std::fs::create_dir(&carpeta).map_err(|e| format!("No se pudo crear la carpeta del lote de bitácoras: {e}"))?;
         carpeta
     };
-    // Solo el propio lote retomado puede aportar ventanas ya verificadas.
+    let base_ajenas = opciones.reutilizar_base.as_ref().and_then(|b| b.canonicalize().ok());
+    let ajenas = base_ajenas
+        .as_ref()
+        .map(|b| lecturas_reutilizables(&carpetas_previas(b, Some(&carpeta)), inicio, opciones.reutilizar_horas))
+        .unwrap_or_default();
+    // La historia solo reutiliza las ventanas ya verificadas del propio lote retomado.
     let historia_anterior = opciones.retomar.as_ref().map(|r| r.join("historia").join("historias.json")).filter(|r| r.is_file());
     let mut s = Sesion {
         conexion,
@@ -373,6 +402,8 @@ pub fn ejecutar_con_avance(
         prefetched: VecDeque::new(),
         previos,
         antiguos,
+        ajenas,
+        base_ajenas: base_ajenas.unwrap_or_default(),
         calendarios: opciones.calendarios,
         historico: opciones.historico,
         historicos: None,
@@ -396,17 +427,19 @@ pub fn ejecutar_con_avance(
         let version = s.pedir("capabilities", json!({}))?;
         super::comprobar_extension(Edicion::Integral, &version)?;
         // Una extensión antigua usa el contrato conservador, incluso si quedó marcada la preferencia rápida.
-        let version_ext = version["flow_rust_version"].as_str().unwrap_or("");
-        let propia = matches!(version_ext, "2.10.0" | "2.11.0" | "2.11.1")
+        let version_ext = super::texto_version_flow(&version).unwrap_or("");
+        let propia = super::version_flow(&version).is_some_and(|v| v >= super::VERSION_RAPIDO)
             && version["flow_rust_rapido"].as_u64().is_some_and(|v| v >= 1);
         let config = if propia { opciones.rapido.limitado() } else { Rapido::default() };
         if opciones.rapido.activado && !propia {
-            (s.avance)("warning", json!(
-                "Modo Rápido desactivado: Chrome aún usa la extensión 2.9.0. Pulsa «Instalar extensión…» y recárgala (2.11.1) en chrome://extensions."
-            ));
+            (s.avance)("warning", json!(format!(
+                "Modo Rápido desactivado: Chrome aún usa una extensión anterior. Pulsa «Instalar extensión…» y recárgala ({}) en chrome://extensions.",
+                super::extension::version(Edicion::Integral)
+            )));
         }
         s.control_pausa.set(PausaAdaptativa::nueva(opciones.pausa, config));
-        s.rapido = config.activado && opciones.retomar.is_none();
+        // La lectura anticipada pediría a SITFA filas que se van a reutilizar.
+        s.rapido = config.activado && opciones.retomar.is_none() && s.ajenas.is_empty();
         if propia { s.estado["origen"]["version"] = json!(version_ext); }
         if let Some(h) = s.historia.as_mut() { h.configurar_rapido(config, if propia { version_ext } else { "" }); }
         conexion.habilitar_lecturas(true);
@@ -457,6 +490,16 @@ pub fn ejecutar_con_avance(
     if s.estado.get("anteriores_no_reenumeradas").is_none() {
         s.estado["anteriores_no_reenumeradas"] = json!([]);
     }
+    let reutilizacion = opciones.reutilizar_base.is_some().then(|| {
+        let registros = s.estado["registros"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let leidas = registros.iter().filter(|r| r["estado"] == "LEIDA");
+        let reutilizadas = leidas.clone().filter(|r| r["reutilizada"] == true).count();
+        json!({"activada": true, "ventana_horas": opciones.reutilizar_horas, "reutilizadas": reutilizadas,
+            "leidas_ahora": leidas.count() - reutilizadas})
+    });
+    if let Some(r) = &reutilizacion {
+        s.estado["reutilizacion"] = r.clone();
+    }
     let guardado = s.persistir(false).and_then(|()| {
         // Archivo independiente para soporte técnico, sin datos judiciales de NNA.
         let ruta = s.carpeta.join("diagnostico_bitacoras.json");
@@ -505,6 +548,9 @@ pub fn ejecutar_con_avance(
         "historicos": conteo_historicos(&registros),
         "diagnostico_anonimo": carpeta.join("diagnostico_bitacoras.json").display().to_string(),
     });
+    if let Some(r) = reutilizacion {
+        resultado["reutilizacion"] = r;
+    }
     // `export_diaries`: copia íntegra en `Bitacoras_RUS.xlsx` (o con sufijo si existe); un fallo no anula la lectura.
     let destino = super::excel::nombre_libre(&carpeta, "Bitacoras_RUS");
     match super::excel::exportar_bitacoras(&[manifiesto], &destino) {
@@ -695,7 +741,11 @@ fn leer_fila(
             "COD_Tribunal": perfil.tribunal, "TIP_Consulta": modalidad, "ID_Ingreso": identidad.2,
             "COD_Etapa": campo(&s.estado["registros"][i], "etapa"), "FLG_MejorNinez": campo(&s.estado["registros"][i], "antiguo")});
         s.estado["registros"][i]["params"] = params.clone();
-        let reutilizada = reutilizar_retomada(s, i, &params);
+        // La lectura del propio lote retomado tiene prioridad sobre la de otros lotes.
+        let reutilizada = match reutilizar_retomada(s, i, &params) {
+            Ok(false) => reutilizar_de_otro_lote(s, i, &params),
+            otro => otro,
+        };
         let apertura = match reutilizada {
             Ok(true) => Ok(false),
             Ok(false) => abrir(s, i, &params, siguientes).map(|()| true),
@@ -804,7 +854,14 @@ pub fn carpetas_previas(base: &Path, actual: Option<&Path>) -> Vec<PathBuf> {
                 candidatas.push(p.clone());
             }
             if let Ok(respaldo) = std::fs::read_dir(p.join("respaldo")) {
-                candidatas.extend(respaldo.flatten().map(|r| r.path()).filter(|r| es_lote(r)));
+                for r in respaldo.flatten().map(|r| r.path()) {
+                    if es_lote(&r) {
+                        candidatas.push(r);
+                    } else if r.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("bitacoras-parte-")) {
+                        // Bitácoras repartidas entre pestañas: cada parte guarda su lote.
+                        candidatas.extend(std::fs::read_dir(&r).into_iter().flatten().flatten().map(|x| x.path()).filter(|x| es_lote(x)));
+                    }
+                }
             }
         }
     }
@@ -829,10 +886,12 @@ pub fn carpetas_previas(base: &Path, actual: Option<&Path>) -> Vec<PathBuf> {
     halladas.into_iter().take(REUTILIZAR_CARPETAS).map(|(p, _)| p).collect()
 }
 
-/// `lecturas_reutilizables`: lecturas LEIDA de menos de 12 h y del mismo día local; gana la captura más reciente.
+/// `lecturas_reutilizables`: lecturas LEIDA de a lo más `horas` de antigüedad (sin exigir el mismo día); gana la
+/// captura más reciente.
 pub fn lecturas_reutilizables(
     carpetas: &[PathBuf],
     ahora: chrono::DateTime<chrono::FixedOffset>,
+    horas: u32,
 ) -> BTreeMap<String, (PathBuf, Value)> {
     let mut mejor: BTreeMap<String, (PathBuf, Value, chrono::DateTime<chrono::FixedOffset>)> = BTreeMap::new();
     for carpeta in carpetas {
@@ -853,8 +912,7 @@ pub fn lecturas_reutilizables(
                 continue;
             };
             let edad = ahora.signed_duration_since(capturada);
-            let mismo_dia = capturada.with_timezone(ahora.offset()).date_naive() == ahora.date_naive();
-            if edad < chrono::Duration::zero() || edad > chrono::Duration::hours(REUTILIZAR_HORAS) || !mismo_dia {
+            if edad < chrono::Duration::zero() || edad > chrono::Duration::hours(i64::from(horas)) {
                 continue;
             }
             if mejor.get(&clave).is_none_or(|(_, _, previa)| capturada > *previa) {
@@ -900,6 +958,35 @@ fn reutilizar_retomada(s: &mut Sesion<'_>, i: usize, params: &Value) -> Result<b
     let parametros: BTreeMap<String, String> = serde_json::from_value(params.clone()).map_err(|e| e.to_string())?;
     let leida = lecturas::leer_bitacora(&datos, &parametros, "", "")?;
     copiar_lectura(s, i, &anterior, &leida);
+    Ok(true)
+}
+
+/// `_reutilizar_de_otro_lote`: copia al lote actual una lectura vigente de otro, comprobando parámetros y huella.
+/// Cualquier duda sobre la fuente anterior se resuelve leyendo en SITFA.
+fn reutilizar_de_otro_lote(s: &mut Sesion<'_>, i: usize, params: &Value) -> Result<bool, Detencion> {
+    let clave = s.estado["registros"][i]["clave"].as_str().unwrap_or("").to_string();
+    let Some((carpeta, anterior)) = s.ajenas.get(&clave).cloned() else { return Ok(false) };
+    if &anterior["params"] != params || !estructura_reutilizable(&anterior) {
+        return Ok(false);
+    }
+    let nombre = anterior["archivo"].as_str().unwrap_or("").to_string();
+    let Some(datos) = instantanea(&carpeta.join(&nombre), anterior["sha256"].as_str().unwrap_or("")) else {
+        return Ok(false);
+    };
+    let parametros: BTreeMap<String, String> = serde_json::from_value(params.clone()).map_err(|e| e.to_string())?;
+    let Ok(leida) = lecturas::leer_bitacora(&datos, &parametros, "", "") else { return Ok(false) };
+    let destino = s.carpeta.join(&nombre);
+    if destino.exists() {
+        if std::fs::read(&destino).ok().as_deref() != Some(datos.as_slice()) {
+            return Err(Detencion::Consulta("El archivo local de bitácora cambió.".into()));
+        }
+    } else {
+        lote::guardar_exclusivo(&destino, &datos)?;
+    }
+    copiar_lectura(s, i, &anterior, &leida);
+    let origen = carpeta.strip_prefix(&s.base_ajenas).unwrap_or(&carpeta);
+    let origen = origen.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+    s.estado["registros"][i]["reutilizada_de"] = json!({"carpeta": origen, "capturada": anterior["capturada"]});
     Ok(true)
 }
 
@@ -1519,7 +1606,7 @@ mod tests {
             let cancelar = AtomicBool::new(false);
             let mut s = Sesion { conexion: &guion, carpeta: carpeta.clone(), estado: json!({"registros":caso["manifiesto"]["registros"]}), pendiente: 0,
                 aperturas: 0, fallas_seguidas: 0, cancelar: &cancelar, control_pausa: Cell::new(PausaAdaptativa::nueva(Duration::ZERO, Rapido::default())), rapido,
-                prefetched: VecDeque::new(), previos: Vec::new(), antiguos: BTreeMap::new(), calendarios: false, historico: false,
+                prefetched: VecDeque::new(), previos: Vec::new(), antiguos: BTreeMap::new(), ajenas: BTreeMap::new(), base_ajenas: PathBuf::new(), calendarios: false, historico: false,
                 historicos: None, historicos_fallidos: 0, historico_suspendido: false, ahora: chrono::DateTime::parse_from_rfc3339(caso["ahora"].as_str().unwrap()).unwrap(), historia: None,
                 avance: &|_, _| {} };
             assert!(abrir(&mut s, 0, &params[0], &params[1..]).is_ok());
@@ -1563,9 +1650,10 @@ mod tests {
             if n == "warning" { avisos29.borrow_mut().push(v.as_str().unwrap_or("").to_string()); }
         }).unwrap();
         assert_eq!(r29["estado"], "COMPLETA");
-        assert!(avisos29.borrow().iter().any(|a| a.contains("2.9.0") && a.contains("2.11.1")), "avisos: {:?}", avisos29.borrow());
-        // 2) Extensión 2.10.0 y 2.11.0 con Modo Rápido + calendarios activos: sin aviso 2.9.0 y registra su distribución.
-        for (ver, rapido_val, sub) in [("2.10.0", 1, "ext210"), ("2.11.0", 2, "ext211"), ("2.11.1", 2, "ext2111")] {
+        let incluida = crate::descargador::extension::version(Edicion::Integral);
+        assert!(avisos29.borrow().iter().any(|a| a.contains("Modo Rápido desactivado") && a.contains(&incluida)), "avisos: {:?}", avisos29.borrow());
+        // 2) Extensiones propias (por rango) con Modo Rápido + calendarios: sin aviso y registran su distribución.
+        for (ver, rapido_val, sub) in [("2.10.0", 1, "ext210"), ("2.11.0", 2, "ext211"), ("2.11.1", 2, "ext2111"), ("2.12.0", 2, "ext2120"), ("3.0.0", 2, "ext300")] {
             let mut pasos = caso["guion"].as_array().unwrap().clone();
             pasos[0]["respuesta"]["flow_rust_rapido"] = json!(rapido_val);
             pasos[0]["respuesta"]["flow_rust_version"] = json!(ver);
@@ -1579,11 +1667,100 @@ mod tests {
                 if n == "warning" { avisos.borrow_mut().push(v.as_str().unwrap_or("").to_string()); }
             }).unwrap();
             assert_eq!(r["estado"], "COMPLETA");
-            assert!(avisos.borrow().iter().all(|a| !a.contains("2.9.0")), "avisos inesperados: {:?}", avisos.borrow());
+            assert!(avisos.borrow().iter().all(|a| !a.contains("Modo Rápido desactivado")), "avisos inesperados: {:?}", avisos.borrow());
             let m: Value = serde_json::from_slice(&std::fs::read(r["manifest"].as_str().unwrap()).unwrap()).unwrap();
             assert_eq!(m["origen"]["version"], ver);
         }
         std::fs::remove_dir_all(raiz).unwrap();
+    }
+
+    /// Estado inicial del escenario de Python `reutilizar_de_otro_lote` en un destino nuevo, con su reloj.
+    fn destino_con_lote_previo(etiqueta: &str) -> (PathBuf, PathBuf, Value, Value) {
+        let datos: Value = serde_json::from_str(include_str!("../../tests/datos/bitacoras.json")).unwrap();
+        let es = datos["escenarios"].as_array().unwrap();
+        let viejo = es.iter().find(|e| e["escenario"] == "reutilizar_de_otro_lote").unwrap().clone();
+        let mut sal = [0u8; 8];
+        getrandom::fill(&mut sal).unwrap();
+        let destino = std::env::temp_dir().join(format!("flow-reuso-{etiqueta}-{}", u64::from_ne_bytes(sal)));
+        let carpeta = destino.join(viejo["inicial"]["carpeta"].as_str().unwrap());
+        std::fs::create_dir_all(&carpeta).unwrap();
+        use base64::Engine;
+        for (archivo, b64) in viejo["inicial"]["archivos"].as_object().unwrap() {
+            std::fs::write(carpeta.join(archivo), base64::engine::general_purpose::STANDARD.decode(b64.as_str().unwrap()).unwrap()).unwrap();
+        }
+        (destino, carpeta, viejo, datos)
+    }
+
+    /// Corre el lote «basico» sobre `destino` y devuelve (resultado, manifiesto, aperturas de bitácora en SITFA).
+    fn correr_con_reuso(destino: &Path, datos: &Value, escenario: &Value, opciones: &Opciones) -> (Value, Value, usize) {
+        let lista = |k: &str| -> Vec<String> { serde_json::from_value(escenario["lote"][k].clone()).unwrap() };
+        let lote = LoteBitacoras { tribunales: lista("tribunales"), modalidades: lista("modalidades"), pestanas: lista("pestanas"), fechas: None };
+        let catalogo: Catalogo = serde_json::from_value(datos["catalogo"].clone()).unwrap();
+        let guion = Guion { pasos: escenario["guion"].as_array().unwrap().clone(), pedidos: RefCell::default() };
+        let r = ejecutar_con_avance(&guion, &catalogo, &lote, destino, opciones, &AtomicBool::new(false), &|_, _| {}).unwrap();
+        let m: Value = serde_json::from_slice(&std::fs::read(r["manifest"].as_str().unwrap()).unwrap()).unwrap();
+        let aperturas = guion.pedidos.borrow().iter().filter(|v| v["comando"] == "diary_open").count();
+        (r, m, aperturas)
+    }
+
+    /// Límites de cada ventana: se reutiliza a ventana − 1 min y no a ventana + 1 min, también si fue ayer.
+    #[test]
+    fn la_ventana_de_reutilizacion_se_respeta_en_sus_limites() {
+        let (destino, carpeta, _, _) = destino_con_lote_previo("ventana");
+        // Las dos lecturas previas se capturaron el 2026-10-08 a las 12:00:00Z.
+        let capturada = chrono::DateTime::parse_from_rfc3339("2026-10-08T12:00:00+00:00").unwrap();
+        let carpetas = carpetas_previas(&destino, None);
+        assert_eq!(carpetas.len(), 1);
+        for horas in VENTANAS_REUTILIZACION {
+            let borde = capturada + chrono::Duration::hours(i64::from(horas));
+            let dentro = lecturas_reutilizables(&carpetas, borde - chrono::Duration::minutes(1), horas);
+            let fuera = lecturas_reutilizables(&carpetas, borde + chrono::Duration::minutes(1), horas);
+            assert_eq!((dentro.len(), fuera.len()), (2, 0), "ventana de {horas} h");
+        }
+        let ayer = capturada + chrono::Duration::hours(23);
+        assert_ne!(ayer.date_naive(), capturada.date_naive());
+        assert_eq!(lecturas_reutilizables(&carpetas, ayer, 24).len(), 2, "lectura de ayer dentro de 24 h");
+        assert_eq!(lecturas_reutilizables(&carpetas, capturada - chrono::Duration::minutes(1), 48).len(), 0);
+        assert!(carpeta.is_dir());
+        std::fs::remove_dir_all(destino).unwrap();
+    }
+
+    #[test]
+    fn reutiliza_otro_lote_informa_conteos_y_relee_lo_alterado() {
+        let (destino, carpeta, viejo, datos) = destino_con_lote_previo("conteos");
+        let ahora = chrono::DateTime::parse_from_rfc3339(viejo["ahora"].as_str().unwrap()).unwrap();
+        let opciones = Opciones { reutilizar_base: Some(destino.clone()), ahora: Some(ahora), ..Default::default() };
+        let (r, m, aperturas) = correr_con_reuso(&destino, &datos, &viejo, &opciones);
+        assert_eq!(aperturas, 0, "SITFA no recibe lecturas de las reutilizadas");
+        let esperado = json!({"activada": true, "ventana_horas": 12, "reutilizadas": 2, "leidas_ahora": 0});
+        assert_eq!((&r["reutilizacion"], &m["reutilizacion"]), (&esperado, &esperado));
+        let origen = carpeta.file_name().unwrap().to_str().unwrap();
+        assert!(m["registros"].as_array().unwrap().iter().all(|x| x["reutilizada"] == true
+            && x["reutilizada_de"]["carpeta"] == origen && x["reutilizada_de"]["capturada"] == x["capturada"]));
+        std::fs::remove_dir_all(destino).unwrap();
+
+        // Una instantánea alterada en disco no se reutiliza: esa fila se vuelve a leer en SITFA.
+        let (destino, carpeta, _, datos) = destino_con_lote_previo("alterada");
+        let alterada = std::fs::read_dir(&carpeta).unwrap().flatten().map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|x| x == "html")).unwrap();
+        std::fs::write(&alterada, b"<html>alterada</html>").unwrap();
+        let fresco = datos["escenarios"].as_array().unwrap().iter().find(|e| e["escenario"] == "basico").unwrap().clone();
+        // El guion «basico» responde las dos aperturas; con una lectura reutilizada solo se pide la alterada.
+        let mut parcial = fresco.clone();
+        let pasos = fresco["guion"].as_array().unwrap();
+        let aperturas_guion: Vec<usize> = pasos.iter().enumerate().filter(|(_, p)| p["comando"] == "diary_open").map(|(i, _)| i).collect();
+        assert_eq!(aperturas_guion.len(), 2);
+        let ingreso = if alterada.file_name().unwrap().to_str().unwrap().starts_with("bitacora-ee22") { "201" } else { "202" };
+        let sobra = *aperturas_guion.iter().find(|&&i| pasos[i]["payload"]["params"]["ID_Ingreso"] != ingreso).unwrap();
+        let mut sin_sobra = pasos.clone();
+        sin_sobra.remove(sobra);
+        parcial["guion"] = json!(sin_sobra);
+        let opciones = Opciones { reutilizar_base: Some(destino.clone()), ahora: Some(ahora), ..Default::default() };
+        let (r, _, aperturas) = correr_con_reuso(&destino, &datos, &parcial, &opciones);
+        assert_eq!(aperturas, 1);
+        assert_eq!(r["leidas"], 2);
+        assert_eq!((r["reutilizacion"]["reutilizadas"].as_u64(), r["reutilizacion"]["leidas_ahora"].as_u64()), (Some(1), Some(1)));
+        std::fs::remove_dir_all(destino).unwrap();
     }
 
     #[test]
@@ -1605,7 +1782,8 @@ mod tests {
             std::fs::write(carpeta.join(archivo), base64::engine::general_purpose::STANDARD.decode(b64.as_str().unwrap()).unwrap()).unwrap();
         }
         let guion = Guion { pasos: fresco["guion"].as_array().unwrap().clone(), pedidos: RefCell::default() };
-        let opciones = Opciones { reutilizar_base: Some(destino.clone()), ahora: Some(chrono::DateTime::parse_from_rfc3339(viejo["ahora"].as_str().unwrap()).unwrap()), ..Default::default() };
+        // Sin «Reutilizar bitácoras ya leídas» (`reutilizar_base: None`) cada lote lee de nuevo.
+        let opciones = Opciones { ahora: Some(chrono::DateTime::parse_from_rfc3339(viejo["ahora"].as_str().unwrap()).unwrap()), ..Default::default() };
         let r = ejecutar_con_avance(&guion, &catalogo, &lote, &destino, &opciones, &AtomicBool::new(false), &|_, _| {}).unwrap();
         assert_eq!(r["leidas"], 2);
         assert_eq!(guion.pedidos.borrow().iter().filter(|v| v["comando"] == "diary_open").count(), 2);
@@ -1623,7 +1801,7 @@ mod tests {
         let escenarios = datos["escenarios"].as_array().unwrap();
         for e in escenarios {
             let nombre = e["escenario"].as_str().unwrap();
-            if nombre == "reutilizar_de_otro_lote" { continue; } // decisión explícita: ahora exige lecturas frescas (prueba separada).
+
             let lista = |k: &str| -> Vec<String> { serde_json::from_value(e["lote"][k].clone()).unwrap() };
             let lote = LoteBitacoras { tribunales: lista("tribunales"), modalidades: lista("modalidades"), pestanas: lista("pestanas"), fechas: None };
             let guion = Guion { pasos: e["guion"].as_array().unwrap().clone(), pedidos: RefCell::default() };
@@ -1668,6 +1846,8 @@ mod tests {
             }
             let mut manifiesto: Value = serde_json::from_slice(&std::fs::read(carpeta.join(MANIFIESTO)).unwrap()).unwrap();
             manifiesto["fecha"] = json!("<FECHA>");
+            // Diferencia declarada: Flow Rust resume en el manifiesto lo reutilizado de otros lotes.
+            manifiesto.as_object_mut().unwrap().remove("reutilizacion");
             let mut diferencias = Vec::new();
             let pedidos = guion.pedidos.borrow();
             let esperados = e["guion"].as_array().unwrap();

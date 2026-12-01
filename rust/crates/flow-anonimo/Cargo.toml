@@ -13,12 +13,12 @@ serde_json.workspace = true
 regex.workspace = true
 sha2 = "0.10"
 hmac = "0.12"
-getrandom = "0.3"
+getrandom = "0.4"
 csv = "1.4"
 scraper = "0.24"
 quick-xml = "0.41"
 chrono-tz = "0.10"
 calamine = { version = "0.38", features = ["dates"] }
 encoding_rs = "0.8"
-rust_xlsxwriter = "0.102"
+rust_xlsxwriter = "0.103"
 zip = { version = "2", default-features = false, features = ["deflate"] }

@@ -31,6 +31,16 @@ impl Piloto {
         self.recepcion.is_some()
     }
 
+    /// Cancela la medición en curso y cierra los puentes adicionales.
+    pub fn detener(&mut self) {
+        if let Some(cancelar) = &self.cancelar {
+            cancelar.store(true, Ordering::SeqCst);
+        }
+        for puente in self.adicionales.iter_mut().filter_map(Option::take) {
+            puente.cerrar();
+        }
+    }
+
     pub fn recibir(&mut self) {
         let Some(rx) = &self.recepcion else { return };
         loop {
@@ -134,7 +144,7 @@ impl Piloto {
             .default_open(self.usar_tres)
             .show(ui, |ui| {
                 ui.checkbox(&mut self.usar_tres, "Usar varias pestañas en las descargas (hasta cuatro)");
-                ui.label("La pestaña 1 usa la conexión principal. Abre SITFA en hasta tres pestañas más (ideal: una ventana por pestaña) y pega un código distinto en cada una. Extensión Integral 2.11.3.");
+                ui.label(format!("La pestaña 1 usa la conexión principal. Abre SITFA en hasta tres pestañas más (ideal: una ventana por pestaña) y pega un código distinto en cada una. Extensión Integral {}.", flow_rust::descargador::extension::version(flow_rust::descargador::Edicion::Integral)));
                 ui.label("Los listados y, en «Consultar y crear paquete», las bitácoras con calendarios, historia e histórico se reparten entre las conexiones (por tribunal, modalidad o pestaña). Con PDF o filtros del formulario se usa la pestaña principal.");
                 ui.ctx().request_repaint_after(Duration::from_millis(500));
                 for (i, extra) in self.adicionales.iter_mut().enumerate() {

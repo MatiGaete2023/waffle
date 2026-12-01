@@ -1,11 +1,11 @@
 //! Conexión de hasta cuatro pestañas. El contexto de las bitácoras y la evidencia
 //! visible permanecen en el puente principal; cada lote compatible reparte consultas enteras.
 use super::{
-    flujo_csmp, lote, paquete, piloto, Alcance, Catalogo, Edicion, Pantalla, Perfil, PlanLote,
-    Puente, Seleccion, TODAS_LAS_MEDIDAS,
+    flujo_csmp, lote, paquete, piloto, Alcance, Catalogo, Edicion, ExtensionDetectada, Pantalla,
+    Perfil, PlanLote, Puente, Seleccion, TODAS_LAS_MEDIDAS,
 };
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -58,6 +58,10 @@ impl lote::Conexion for Conexion {
         }
     }
 
+    fn admite_reparto_lite(&self) -> bool {
+        self.principal.extension_detectada() == Some(ExtensionDetectada::Integral) && !self.adicionales.is_empty()
+    }
+
     fn ejecutar_distribuido(
         &self,
         solicitud: &lote::Solicitud<'_>,
@@ -88,6 +92,35 @@ impl lote::Conexion for Conexion {
             }
         }
     }
+}
+
+/// Conexión de una pestaña que comparte con las demás el turno búsqueda→Excel.
+pub(super) struct ConTurno<'a> {
+    pub interior: &'a (dyn lote::Conexion + Sync),
+    pub turnos: &'a lote::Turnos,
+}
+
+impl lote::Conexion for ConTurno<'_> {
+    fn llamar(&self, comando: &str, payload: Value, plazo: Duration) -> Result<Value, String> {
+        self.interior.llamar(comando, payload, plazo)
+    }
+    fn habilitar_lecturas(&self, integral: bool) {
+        self.interior.habilitar_lecturas(integral);
+    }
+    fn soporta_search_and_download(&self) -> bool {
+        self.interior.soporta_search_and_download()
+    }
+    fn turnos(&self) -> Option<&lote::Turnos> {
+        Some(self.turnos)
+    }
+}
+
+/// Separación entre los inicios de las pestañas: evita varias búsquedas simultáneas con la misma sesión.
+pub(super) const ESCALON: Duration = Duration::from_millis(300);
+
+/// Espera el turno de inicio de la pestaña `i`; una cancelación la corta (el lote la detecta enseguida).
+pub(super) fn escalonar(i: usize, cancelar: &AtomicBool) {
+    let _ = lote::pausa(ESCALON * i as u32, cancelar, "Descarga cancelada.");
 }
 
 /// Tiempo que se espera a una pestaña adicional que dejó de consultar antes de repartir sin ella.
@@ -257,7 +290,9 @@ fn correr_fases(
     emitir: &mut dyn FnMut(lote::Evento),
 ) -> Vec<Fase> {
     let (tx, rx) = mpsc::channel();
+    let turnos = lote::Turnos::default();
     std::thread::scope(|grupo| {
+        let turnos = &turnos;
         let trabajos: Vec<_> = canales
             .iter()
             .zip(planes)
@@ -265,6 +300,8 @@ fn correr_fases(
             .map(|(i, (canal, parte))| {
                 let tx = tx.clone();
                 grupo.spawn(move || {
+                    escalonar(i, solicitud.cancelar);
+                    let conexion = ConTurno { interior: canal.0, turnos };
                     let mut carpeta = None;
                     let mut relé = |evento| {
                         let estado = match evento {
@@ -289,9 +326,9 @@ fn correr_fases(
                         let _ = tx.send(Mensaje::Estado(format!("Pestaña {} · {estado}", i + 1)));
                     };
                     let resultado = lote::ejecutar(
-                        canal.0,
+                        &conexion,
                         &canal.1,
-                        Edicion::Integral,
+                        solicitud.edicion,
                         parte,
                         &raiz.join(format!("Pestana-{}", i + 1)),
                         solicitud.opciones,
@@ -325,28 +362,97 @@ fn clave(seleccion: &Value) -> String {
     paquete::json_python(&lote::sin_fecha_descarga(seleccion), true)
 }
 
+/// Una consulta de una fase, con su posición en el plan completo.
+struct Pieza {
+    origen: usize,
+    consulta: Value,
+    control: Value,
+}
+
+/// Nombres de archivo del lote conjunto: Integral antepone el índice; Lite usa los mismos nombres que con una pestaña
+/// (se asignan en el orden del plan sobre las bases del plan completo).
+enum Nombres {
+    Integral,
+    Lite { bases: Vec<String>, usadas: HashMap<String, usize> },
+}
+
+impl Nombres {
+    fn nuevos(solicitud: &lote::Solicitud<'_>, raiz: &Path) -> Self {
+        if solicitud.edicion == Edicion::Integral {
+            return Nombres::Integral;
+        }
+        let limite = lote::limite_nombre(raiz);
+        let bases = solicitud
+            .plan
+            .consultas
+            .iter()
+            .map(|p| lote::base_archivo(p, solicitud.catalogo, solicitud.plan.fechas, limite))
+            .collect();
+        Nombres::Lite { bases, usadas: HashMap::new() }
+    }
+}
+
 fn incorporar(
     raiz: &Path,
     origen: &paquete::Lote,
-    indice: usize,
-    consulta: &Value,
-    control: &Value,
+    posicion: usize,
+    pieza: &Pieza,
+    nombres: &mut Nombres,
 ) -> Result<Value, String> {
-    let mut control = control.clone();
+    let indice = posicion + 1;
+    let mut control = pieza.control.clone();
+    let mut consulta = pieza.consulta.clone();
+    // Lite: la base del nombre es única para toda la consulta (XLS) y otra para su PDF.
+    let lite = match nombres {
+        Nombres::Integral => None,
+        Nombres::Lite { bases, usadas } => {
+            let base = bases[posicion].clone();
+            let repetida = bases.iter().filter(|b| **b == base).count() > 1;
+            let con_paginas = control["archivos"].as_array().is_some_and(|a| a.iter().any(|v| v["estado"] == "OK"));
+            let con_pdf = control.get("evidencia").is_some_and(|v| !v.is_null());
+            let raiz_nombre = (con_paginas || con_pdf).then(|| lote::nombre_unico(&base, repetida, usadas));
+            Some((base, raiz_nombre))
+        }
+    };
+    let mut copiados = Vec::new();
     if let Some(archivos) = control["archivos"].as_array_mut() {
         for item in archivos.iter_mut().filter(|v| v["estado"] == "OK") {
-            flujo_csmp::copiar_original(&origen.carpeta, raiz, indice, item)?;
+            match &lite {
+                Some((_, Some(nombre))) => {
+                    let numero = item["pagina"].as_u64().unwrap_or(1) as usize;
+                    let total = item["total"].as_u64().unwrap_or(1) as usize;
+                    let nuevo = lote::nombre_pagina_lite(nombre, numero, total);
+                    flujo_csmp::copiar_como(&origen.carpeta, raiz, nuevo, item)?;
+                }
+                _ => flujo_csmp::copiar_original(&origen.carpeta, raiz, indice, item)?,
+            }
+            copiados.push(item["archivo"].clone());
         }
     }
     if control.get("evidencia").is_some_and(|v| !v.is_null()) {
-        flujo_csmp::copiar_original(&origen.carpeta, raiz, indice, &mut control["evidencia"])?;
+        match &lite {
+            Some((_, Some(nombre))) => {
+                let nuevo = format!("{nombre}{}", lote::SUFIJO_SIN_REGISTROS);
+                flujo_csmp::copiar_como(&origen.carpeta, raiz, nuevo, &mut control["evidencia"])?;
+            }
+            _ => flujo_csmp::copiar_original(&origen.carpeta, raiz, indice, &mut control["evidencia"])?,
+        }
+        if copiados.is_empty() {
+            copiados.push(control["evidencia"]["archivo"].clone());
+        }
     }
     let nombre = format!("verificacion {indice:03}.json");
     lote::escribir_json(raiz, &nombre, &control)?;
-    let mut consulta = consulta.clone();
     consulta["verificacion"] = json!(nombre);
     if consulta.get("evidencia").is_some() {
         consulta["evidencia"] = control["evidencia"].clone();
+    }
+    if let Some((base, _)) = lite {
+        // Una consulta incompleta no figura con archivos en el resumen.
+        if consulta["estado"] != "INCOMPLETA" {
+            consulta["consulta"] = json!(base);
+            consulta["archivos"] = Value::Array(copiados);
+        }
     }
     Ok(consulta)
 }
@@ -360,8 +466,8 @@ pub(super) fn ejecutar_preparado(
     if solicitud.cancelar.load(Ordering::SeqCst) {
         return Err("Descarga cancelada.".into());
     }
-    let planificadas =
-        lote::selecciones_plan(solicitud.plan, solicitud.catalogo, Edicion::Integral);
+    let integral = solicitud.edicion == Edicion::Integral;
+    let planificadas = lote::selecciones_plan(solicitud.plan, solicitud.catalogo, solicitud.edicion);
     let posiciones: BTreeMap<_, _> = planificadas
         .iter()
         .enumerate()
@@ -371,13 +477,17 @@ pub(super) fn ejecutar_preparado(
         return Err("El plan tiene consultas repetidas.".into());
     }
     let raiz = lote::carpeta_nueva(solicitud.destino)?;
-    let mut resumen = json!({
-        "version_contrato": 1, "estado": "EN_CURSO", "fecha_hora": lote::ahora(),
-        "plan": planificadas, "consultas": [], "consultas_esperadas": posiciones.len(),
-        "consultas_completadas": 0, "otros_filtros": "todos los registros",
-        "filtro_fecha": solicitud.plan.fechas.map(|(a, b)| json!({"desde": lote::fecha_sitfa(a), "hasta": lote::fecha_sitfa(b)})),
-        "pestanas_conectadas": canales.len(),
-    });
+    let mut resumen = if integral {
+        json!({
+            "version_contrato": 1, "estado": "EN_CURSO", "fecha_hora": lote::ahora(),
+            "plan": planificadas, "consultas": [], "consultas_esperadas": posiciones.len(),
+            "consultas_completadas": 0, "otros_filtros": "todos los registros",
+            "filtro_fecha": solicitud.plan.fechas.map(|(a, b)| json!({"desde": lote::fecha_sitfa(a), "hasta": lote::fecha_sitfa(b)})),
+            "pestanas_conectadas": canales.len(),
+        })
+    } else {
+        lote::resumen_lite("EN_CURSO", solicitud.plan, &planificadas, &[], false)
+    };
     lote::escribir_json(&raiz, "resumen.json", &resumen)?;
     emitir(lote::Evento::Carpeta(raiz.clone()));
     emitir(lote::Evento::Plan(posiciones.len()));
@@ -386,8 +496,9 @@ pub(super) fn ejecutar_preparado(
         canales.len()
     )));
     let fases = correr_fases(canales, planes, solicitud, &raiz, emitir);
-    let mut completas = BTreeMap::new();
-    let mut parciales = BTreeSet::new();
+    let mut piezas: BTreeMap<usize, Pieza> = BTreeMap::new();
+    let mut origenes = Vec::new();
+    let (mut latencia_total, mut espera_total) = (0u64, 0u64);
     let mut diagnosticos = Vec::new();
     let mut errores = Vec::new();
     for (i, (fase, parte)) in fases.iter().zip(planes).enumerate() {
@@ -405,10 +516,11 @@ pub(super) fn ejecutar_preparado(
             }
         };
         let esperadas: BTreeSet<_> =
-            lote::selecciones_plan(parte, &canales[i].1, Edicion::Integral)
+            lote::selecciones_plan(parte, &canales[i].1, solicitud.edicion)
                 .iter()
                 .map(clave)
                 .collect();
+        let origen = origenes.len();
         for (q, control) in &datos.consultas {
             let k = clave(&q["seleccion"]);
             let Some(&pos) = posiciones.get(&k).filter(|_| esperadas.contains(&k)) else {
@@ -418,21 +530,15 @@ pub(super) fn ejecutar_preparado(
                 ));
                 continue;
             };
-            if completas.contains_key(&pos) || parciales.contains(&pos) {
+            if piezas.contains_key(&pos) {
                 errores.push("Una consulta aparece en más de una fase.".into());
                 continue;
             }
-            match incorporar(&raiz, &datos, pos + 1, q, control) {
-                Ok(consulta) if q["estado"] != "INCOMPLETA" => {
-                    resumen["plan"][pos] = consulta["seleccion"].clone();
-                    completas.insert(pos, consulta);
-                }
-                Ok(consulta) => {
-                    resumen["plan"][pos] = consulta["seleccion"].clone();
-                    parciales.insert(pos);
-                }
-                Err(e) => errores.push(e),
+            for medidas in std::iter::once(control).chain(control["archivos"].as_array().into_iter().flatten()) {
+                latencia_total += medidas["latencia_busqueda_ms"].as_u64().unwrap_or(0);
+                espera_total += medidas["espera_turno_ms"].as_u64().unwrap_or(0);
             }
+            piezas.insert(pos, Pieza { origen, consulta: q.clone(), control: control.clone() });
         }
         let diag = carpeta.join("diagnostico_columnas_html_xls.json");
         if let Ok(v) = paquete::leer_json(&diag) {
@@ -440,8 +546,25 @@ pub(super) fn ejecutar_preparado(
                 diagnosticos.extend(items.iter().cloned());
             }
         }
+        origenes.push(datos);
     }
-    let completas: Vec<_> = completas.into_values().collect();
+    // En el orden del plan: así los nombres repetidos de Lite reciben el mismo número que con una pestaña.
+    let mut nombres = Nombres::nuevos(solicitud, &raiz);
+    let mut completas = Vec::new();
+    let mut pdfs = 0;
+    for (pos, pieza) in &piezas {
+        match incorporar(&raiz, &origenes[pieza.origen], *pos, pieza, &mut nombres) {
+            Ok(consulta) => {
+                resumen["plan"][*pos] = consulta["seleccion"].clone();
+                if pieza.consulta["estado"] != "INCOMPLETA" {
+                    // El resumen Lite no repite la evidencia: se cuenta desde la verificación.
+                    pdfs += usize::from(pieza.control.get("evidencia").is_some_and(|e| !e.is_null()));
+                    completas.push(consulta);
+                }
+            }
+            Err(e) => errores.push(e),
+        }
+    }
     if !diagnosticos.is_empty() {
         if let Err(e) = lote::escribir_json(
             &raiz,
@@ -457,7 +580,26 @@ pub(super) fn ejecutar_preparado(
     resumen["consultas_completadas"] = json!(completas.len());
     resumen["consultas"] = json!(completas);
     resumen["estado"] = json!(if validada { "VALIDADA" } else { "INCOMPLETA" });
+
+    // El resumen Lite conserva su esquema; las medidas quedan en cada verificación.
+    if integral {
+        resumen["medidas"] = json!({
+            "latencia_busqueda_ms_total": latencia_total, "espera_turno_ms_total": espera_total,
+            "pestanas": canales.len(),
+        });
+    }
     lote::escribir_json(&raiz, "resumen.json", &resumen)?;
+    if validada && !integral {
+        // La carpeta queda con la forma de una descarga Lite; todo lo verificado ya se copió a la raíz.
+        for i in 1..=canales.len() {
+            let parte = raiz.join(format!("Pestana-{i}"));
+            if let Err(e) = std::fs::remove_dir_all(&parte) {
+                if parte.exists() {
+                    emitir(lote::Evento::Aviso(format!("No se pudo quitar la carpeta de trabajo de la pestaña {i}: {e}")));
+                }
+            }
+        }
+    }
     if !validada {
         return Err(format!(
             "Descarga incompleta ({}/{} consultas). Los archivos verificados se conservan. {}",
@@ -498,7 +640,7 @@ pub(super) fn ejecutar_preparado(
         carpeta: raiz,
         consultas: completas.len(),
         archivos: sumar("paginas"),
-        pdfs: 0,
+        pdfs,
         vacias: completas
             .iter()
             .filter(|q| q["estado"] == "SIN_RESULTADOS")
@@ -564,6 +706,358 @@ mod pruebas {
         }
     }
 
+    /// Pestaña de la misma sesión SITFA: el Excel del servidor es compartido.
+    struct Pestanas {
+        sitio: Mutex<sitfa_ficticio::SitfaFicticio>,
+        servidor: Arc<sitfa_ficticio::Servidor>,
+        numero: usize,
+        compuesto: bool,
+        /// Marca de tiempo de cada orden: (comando, instante).
+        ordenes: Mutex<Vec<(String, Instant)>>,
+    }
+    impl lote::Conexion for Pestanas {
+        fn soporta_search_and_download(&self) -> bool {
+            self.compuesto
+        }
+        fn llamar(&self, comando: &str, payload: Value, plazo: Duration) -> Result<Value, String> {
+            self.ordenes.lock().unwrap().push((comando.into(), Instant::now()));
+            self.sitio.lock().unwrap().llamar(comando, payload, plazo)
+        }
+    }
+
+    const TRIBUNALES: usize = 17;
+
+    fn catalogo_amplio() -> Catalogo {
+        let mut catalogo = sitfa_ficticio::catalogo("seguimiento");
+        for t in 903..(901 + TRIBUNALES) {
+            catalogo.tribunales.insert(t.to_string(), format!("Juzgado de Familia Ficticio {t}"));
+        }
+        catalogo
+    }
+
+    struct Corrida {
+        raiz: PathBuf,
+        carpeta: Option<PathBuf>,
+        resultado: Result<Vec<Value>, String>,
+        servidor: Arc<sitfa_ficticio::Servidor>,
+        ordenes: Vec<Vec<(String, Instant)>>,
+        inicio: Instant,
+    }
+
+    impl Drop for Corrida {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.raiz);
+        }
+    }
+
+    /// `n` pestañas sobre un mismo servidor. `paginas(t)`: páginas de la consulta del tribunal `t` (0 = vacía).
+    fn correr_compartido(
+        n: usize,
+        compuesto: bool,
+        pestanas_sitfa: &[&str],
+        tribunales: usize,
+        opciones: lote::Opciones,
+        ajenos: usize,
+    ) -> Corrida {
+        let catalogo = catalogo_amplio();
+        let seleccion = SeleccionLote {
+            tribunales: (901..901 + tribunales).map(|t| t.to_string()).collect(),
+            modalidades: vec!["1".into()],
+            pestanas: pestanas_sitfa.iter().map(|p| p.to_string()).collect(),
+            medidas: vec![TODAS_LAS_MEDIDAS.into()],
+            ..Default::default()
+        };
+        let plan = catalogo.planificar(Edicion::Integral, &seleccion).unwrap();
+        // Doce consultas con registros (una de dos páginas) y cinco vacías.
+        let casos: Vec<(String, usize)> = (901..901 + tribunales)
+            .flat_map(|t| {
+                let paginas = match t - 901 {
+                    1 => 2,
+                    i if i % 4 == 3 => 0,
+                    14 => 0,
+                    _ => 1,
+                };
+                [format!("{t}|Espera|1|None"), format!("{t}|Cumplimiento|1|0")].map(|k| (k, paginas))
+            })
+            .collect();
+        let casos: Vec<(&str, usize)> = casos.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        let servidor = Arc::new(sitfa_ficticio::Servidor::default());
+        *servidor.ajenos.lock().unwrap() = ajenos;
+        let sesiones: Vec<_> = (0..n)
+            .map(|i| {
+                let mut sitio =
+                    sitfa_ficticio::SitfaFicticio::compartido("seguimiento", &casos, servidor.clone(), i);
+                sitio.compuesto = compuesto;
+                Pestanas {
+                    sitio: Mutex::new(sitio),
+                    servidor: servidor.clone(),
+                    numero: i,
+                    compuesto,
+                    ordenes: Mutex::new(Vec::new()),
+                }
+            })
+            .collect();
+        assert!(sesiones.iter().enumerate().all(|(i, s)| s.numero == i && Arc::ptr_eq(&s.servidor, &servidor)));
+        let canales: Vec<Canal<'_>> = sesiones
+            .iter()
+            .map(|s| (s as &(dyn lote::Conexion + Sync), catalogo.clone()))
+            .collect();
+        let raiz = std::env::temp_dir().join(format!("flow-turnos-{}", aleatorio()));
+        std::fs::create_dir_all(&raiz).unwrap();
+        let cancelar = AtomicBool::new(false);
+        let solicitud = lote::Solicitud {
+            catalogo: &catalogo,
+            edicion: Edicion::Integral,
+            plan: &plan,
+            destino: &raiz,
+            opciones: &opciones,
+            cancelar: &cancelar,
+        };
+        let mut carpeta = None;
+        let inicio = Instant::now();
+        let resultado = ejecutar_preparado(&canales, &repartir(&plan, n), &solicitud, &mut |e| {
+            if let lote::Evento::Carpeta(ruta) = e {
+                carpeta = Some(ruta);
+            }
+        });
+        drop(canales);
+        let ordenes = sesiones.into_iter().map(|s| s.ordenes.into_inner().unwrap()).collect();
+        Corrida { raiz, carpeta, resultado, servidor, ordenes, inicio }
+    }
+
+    fn solapan(a: (Instant, Instant), b: (Instant, Instant)) -> bool {
+        a.0 < b.1 && b.0 < a.1
+    }
+
+    /// Tramos en turno (todo salvo las capturas); ningún par de la misma plantilla puede solaparse.
+    fn tramos_en_turno(c: &Corrida) -> Vec<sitfa_ficticio::Tramo> {
+        let tramos: Vec<_> = c.servidor.tramos.lock().unwrap().iter().filter(|t| t.clase != "captura").cloned().collect();
+        for (i, a) in tramos.iter().enumerate() {
+            for b in &tramos[i + 1..] {
+                assert!(
+                    a.plantilla != b.plantilla || !solapan((a.inicio, a.fin), (b.inicio, b.fin)),
+                    "dos tramos en turno de {} se solapan: {a:?} / {b:?}",
+                    a.plantilla
+                );
+            }
+        }
+        tramos
+    }
+
+    /// O2: solo búsqueda→Excel va en turno; pausa, cotejo y escritura de las demás pestañas siguen en paralelo.
+    #[test]
+    fn solo_el_tramo_busqueda_excel_se_turna_y_las_pausas_corren_en_paralelo() {
+        for compuesto in [true, false] {
+            let c = correr_compartido(4, compuesto, &["Espera"], TRIBUNALES, sin_pdf(80), 0);
+            assert_eq!(c.resultado.as_ref().map(Vec::len), Ok(TRIBUNALES), "compuesto={compuesto}");
+            let tramos = tramos_en_turno(&c);
+            assert_eq!(tramos.len(), 13, "un tramo en turno por XLS");
+            assert!(tramos.iter().all(|t| t.plantilla == tramos[0].plantilla));
+            // Hueco de cada pestaña: desde que recibe un Excel hasta que prepara su consulta siguiente.
+            let huecos: Vec<(usize, (Instant, Instant))> = tramos
+                .iter()
+                .filter_map(|t| {
+                    c.ordenes[t.pestana]
+                        .iter()
+                        .find(|(orden, cuando)| orden == "prepare" && *cuando > t.fin)
+                        .map(|(_, cuando)| (t.pestana, (t.fin, *cuando)))
+                })
+                .collect();
+            assert!(
+                huecos.iter().any(|a| huecos.iter().any(|b| a.0 != b.0 && solapan(a.1, b.1))),
+                "pausas de pestañas distintas en paralelo"
+            );
+            assert!(
+                huecos.iter().any(|h| tramos.iter().any(|t| t.pestana != h.0 && solapan(h.1, (t.inicio, t.fin)))),
+                "una pestaña pide su Excel mientras otra está en pausa o cotejando"
+            );
+        }
+    }
+
+    #[test]
+    fn dos_plantillas_avanzan_a_la_vez() {
+        let c = correr_compartido(4, true, &["Espera", "Cumplimiento"], 8, sin_pdf(0), 0);
+        assert_eq!(c.resultado.as_ref().map(Vec::len), Ok(16));
+        let tramos = tramos_en_turno(&c);
+        let plantillas: BTreeSet<_> = tramos.iter().map(|t| t.plantilla.clone()).collect();
+        assert_eq!(plantillas.len(), 2);
+        assert!(tramos.iter().any(|a| tramos
+            .iter()
+            .any(|b| a.plantilla != b.plantilla && solapan((a.inicio, a.fin), (b.inicio, b.fin)))));
+    }
+
+    /// A3: un Excel ajeno se vuelve a pedir una vez, bajo el turno, y queda registrado.
+    #[test]
+    fn un_xls_ajeno_se_repite_una_vez_con_varias_pestanas() {
+        for compuesto in [true, false] {
+            let c = correr_compartido(4, compuesto, &["Espera"], TRIBUNALES, sin_pdf(0), 1);
+            assert_eq!(c.resultado.as_ref().map(Vec::len), Ok(TRIBUNALES), "compuesto={compuesto}");
+            let carpeta = c.carpeta.as_deref().unwrap();
+            let repetidas: Vec<u64> = (1..=TRIBUNALES)
+                .filter_map(|i| json_de(carpeta, &format!("verificacion {i:03}.json"))["reintentos_xls"].as_u64())
+                .collect();
+            assert_eq!(repetidas, [1], "compuesto={compuesto}");
+        }
+        // Un segundo Excel ajeno seguido conserva el error.
+        let c = correr_compartido(2, true, &["Espera"], 2, sin_pdf(0), 4);
+        assert!(c.resultado.as_ref().unwrap_err().contains(crate::descargador::xls::XLS_NO_COINCIDE));
+    }
+
+    fn plan_espera(catalogo: &Catalogo, tribunales: &[&str]) -> PlanLote {
+        catalogo
+            .planificar(
+                Edicion::Integral,
+                &SeleccionLote {
+                    tribunales: tribunales.iter().map(|t| t.to_string()).collect(),
+                    modalidades: vec!["1".into()],
+                    pestanas: vec!["Espera".into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn con_una_pestana_un_xls_ajeno_no_se_repite() {
+        let catalogo = sitfa_ficticio::catalogo("seguimiento");
+        let plan = plan_espera(&catalogo, &["901"]);
+        let servidor = Arc::new(sitfa_ficticio::Servidor::default());
+        *servidor.ajenos.lock().unwrap() = 1;
+        let sitio = sitfa_ficticio::SitfaFicticio::compartido("seguimiento", &[], servidor, 0);
+        let raiz = std::env::temp_dir().join(format!("flow-turnos-{}", aleatorio()));
+        let error = lote::ejecutar(&sitio, &catalogo, Edicion::Integral, &plan, &raiz, &sin_pdf(0), &AtomicBool::new(false), &mut |_| {})
+            .unwrap_err();
+        assert_eq!(error, crate::descargador::xls::XLS_NO_COINCIDE);
+        assert_eq!(sitio.llamadas.borrow().iter().filter(|c| *c == "search").count(), 1);
+        let carpeta = std::fs::read_dir(&raiz).unwrap().next().unwrap().unwrap().path();
+        let v = json_de(&carpeta, "verificacion 001.json");
+        assert_eq!((v["estado"].as_str(), v["motivo"].as_str()), (Some("INCOMPLETA"), Some("XLS_NO_COINCIDE")));
+        assert!(v.get("reintentos_xls").is_none());
+        let _ = std::fs::remove_dir_all(raiz);
+    }
+
+    /// A4: la falla de la extensión queda en la verificación con su código y su texto.
+    #[test]
+    fn una_consulta_con_xls_http_guarda_motivo_y_mensaje() {
+        struct Falla(sitfa_ficticio::SitfaFicticio, &'static str);
+        impl lote::Conexion for Falla {
+            fn soporta_search_and_download(&self) -> bool {
+                self.0.compuesto
+            }
+            fn llamar(&self, comando: &str, payload: Value, plazo: Duration) -> Result<Value, String> {
+                if comando == self.1 {
+                    return Err(crate::descargador::mensaje_codigo("XLS_HTTP").unwrap().into());
+                }
+                self.0.llamar(comando, payload, plazo)
+            }
+        }
+        let catalogo = sitfa_ficticio::catalogo("seguimiento");
+        let plan = plan_espera(&catalogo, &["901", "902"]);
+        for (compuesto, comando) in [(true, "search_and_download"), (false, "download")] {
+            let mut sitio = sitfa_ficticio::SitfaFicticio::nuevo("seguimiento", &[]);
+            sitio.compuesto = compuesto;
+            let raiz = std::env::temp_dir().join(format!("flow-turnos-{}", aleatorio()));
+            let error = lote::ejecutar(&Falla(sitio, comando), &catalogo, Edicion::Integral, &plan, &raiz, &sin_pdf(0), &AtomicBool::new(false), &mut |_| {})
+                .unwrap_err();
+            assert!(error.starts_with("SITFA devolvió el Excel"), "{error}");
+            let carpeta = std::fs::read_dir(&raiz).unwrap().next().unwrap().unwrap().path();
+            let v = json_de(&carpeta, "verificacion 001.json");
+            assert_eq!(v["estado"], "INCOMPLETA", "{comando}");
+            assert_eq!(v["motivo"], "XLS_HTTP", "{comando}");
+            assert_eq!(v["mensaje"], error.as_str());
+            assert_eq!(v["seleccion"]["tribunal"], "901");
+            let parcial = paquete::cargar_lote_con(&carpeta, true).unwrap();
+            assert_eq!(parcial.consultas.len(), 1);
+            assert_eq!(lote::pendientes(&carpeta).unwrap().selecciones.len(), 2);
+            let _ = std::fs::remove_dir_all(raiz);
+        }
+    }
+
+    /// A5 y A6: inicio escalonado y medidas numéricas.
+    #[test]
+    fn las_pestanas_inician_escalonadas_y_quedan_las_medidas() {
+        let c = correr_compartido(4, true, &["Espera"], TRIBUNALES, sin_pdf(0), 0);
+        assert!(c.resultado.is_ok());
+        for (i, ordenes) in c.ordenes.iter().enumerate() {
+            let primera = ordenes.iter().find(|(o, _)| o == "search_and_download").unwrap().1;
+            assert!(primera - c.inicio >= ESCALON * i as u32, "pestaña {}: {:?}", i + 1, primera - c.inicio);
+        }
+        let carpeta = c.carpeta.as_deref().unwrap();
+        let resumen = json_de(carpeta, "resumen.json");
+        assert_eq!(resumen["medidas"]["pestanas"], 4);
+        assert!(resumen["medidas"]["latencia_busqueda_ms_total"].as_u64().unwrap() >= 13 * 100);
+        assert!(resumen["medidas"]["espera_turno_ms_total"].as_u64().unwrap() > 0);
+        let mut archivos = 0;
+        for i in 1..=TRIBUNALES {
+            let v = json_de(carpeta, &format!("verificacion {i:03}.json"));
+            let paginas = v["archivos"].as_array().unwrap();
+            for medida in paginas.iter().chain(paginas.is_empty().then_some(&v)) {
+                assert!(medida["latencia_busqueda_ms"].is_u64() && medida["espera_turno_ms"].is_u64(), "{medida}");
+            }
+            archivos += paginas.len();
+        }
+        assert_eq!(archivos, 13);
+    }
+
+    /// A7: con el PDF de vacías, la vista se pide en turno y las capturas no se superponen.
+    #[test]
+    fn pdf_de_vacias_en_cuatro_pestanas_sin_capturas_superpuestas() {
+        let opciones = lote::Opciones { evidencia: true, ..Default::default() };
+        let c = correr_compartido(4, true, &["Espera"], TRIBUNALES, opciones, 0);
+        assert_eq!(c.resultado.as_ref().map(Vec::len), Ok(TRIBUNALES));
+        let carpeta = c.carpeta.as_deref().unwrap();
+        let lote = paquete::cargar_lote(carpeta).unwrap();
+        let con_pdf: Vec<_> = lote.consultas.iter().filter(|(_, m)| m["evidencia"]["archivo"].is_string()).collect();
+        assert_eq!(con_pdf.len(), 5);
+        for (_, m) in con_pdf {
+            let ruta = carpeta.join(m["evidencia"]["archivo"].as_str().unwrap());
+            assert!(std::fs::read(ruta).unwrap().starts_with(b"%PDF-"));
+        }
+        let tramos = tramos_en_turno(&c);
+        assert_eq!(tramos.iter().filter(|t| t.clase == "vista").count(), 5);
+        let capturas: Vec<_> = c.servidor.tramos.lock().unwrap().iter().filter(|t| t.clase == "captura").cloned().collect();
+        assert_eq!(capturas.len(), 5);
+        for (i, a) in capturas.iter().enumerate() {
+            for b in &capturas[i + 1..] {
+                assert!(!solapan((a.inicio, a.fin), (b.inicio, b.fin)), "capturas superpuestas");
+            }
+        }
+    }
+
+    fn aleatorio() -> String {
+        let mut id = [0u8; 8];
+        getrandom::fill(&mut id).unwrap();
+        id.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn sin_pdf(pausa_ms: u64) -> lote::Opciones {
+        lote::Opciones { evidencia: false, pausa: Duration::from_millis(pausa_ms), ..Default::default() }
+    }
+
+    /// H1/H2: cuatro pestañas de una sola plantilla comparten el Excel del servidor.
+    #[test]
+    fn cuatro_pestanas_una_plantilla_no_cruzan_xls() {
+        for compuesto in [true, false] {
+            let c = correr_compartido(4, compuesto, &["Espera"], TRIBUNALES, sin_pdf(0), 0);
+            let hechas = c.resultado.as_ref().unwrap_or_else(|e| panic!("compuesto={compuesto}: {e}"));
+            assert_eq!(hechas.len(), TRIBUNALES, "compuesto={compuesto}");
+            assert_eq!(hechas.iter().filter(|q| q["estado"] == "VALIDADA").count(), 12);
+            assert_eq!(hechas.iter().filter(|q| q["estado"] == "SIN_RESULTADOS").count(), 5);
+            let lote = paquete::cargar_lote(c.carpeta.as_deref().unwrap()).unwrap();
+            assert_eq!(lote.resumen["estado"], "VALIDADA");
+            assert_eq!(lote.resumen["consultas_completadas"], TRIBUNALES);
+            let comando = if compuesto { "search_and_download" } else { "search" };
+            assert!(
+                c.ordenes.iter().all(|o| o.iter().any(|(x, _)| x == comando)),
+                "cada pestaña usa el camino {comando}"
+            );
+        }
+    }
+
+    fn json_de(carpeta: &Path, nombre: &str) -> Value {
+        serde_json::from_slice(&std::fs::read(carpeta.join(nombre)).unwrap()).unwrap()
+    }
+
     fn descargar(
         pantalla: &'static str,
         base: &Path,
@@ -617,6 +1111,136 @@ mod pruebas {
             }
         });
         (carpeta.unwrap(), plan, resultado)
+    }
+
+    /// Nombres de la carpeta, huellas de los XLS y `resumen.json` sin la hora.
+    fn salida_lite(carpeta: &Path) -> (Vec<String>, BTreeMap<String, String>, Value) {
+        use sha2::{Digest, Sha256};
+        let mut nombres = Vec::new();
+        let mut huellas = BTreeMap::new();
+        for entrada in std::fs::read_dir(carpeta).unwrap().map(Result::unwrap) {
+            let nombre = entrada.file_name().to_string_lossy().into_owned();
+            if nombre.ends_with(".xls") {
+                huellas.insert(nombre.clone(), format!("{:x}", Sha256::digest(std::fs::read(entrada.path()).unwrap())));
+            }
+            nombres.push(nombre);
+        }
+        nombres.sort();
+        let mut resumen = json_de(carpeta, "resumen.json");
+        resumen.as_object_mut().unwrap().remove("fecha_hora");
+        (nombres, huellas, resumen)
+    }
+
+    /// C1: «Solo documentos Lite» en cuatro pestañas entrega la misma salida que en una.
+    #[test]
+    fn solo_lite_en_cuatro_pestanas_entrega_lo_mismo_que_en_una() {
+        let mut catalogo = catalogo_amplio();
+        for repetido in ["905", "906"] {
+            catalogo.tribunales.insert(repetido.into(), "Juzgado de Familia Ficticio Repetido".into());
+        }
+        let seleccion = SeleccionLote {
+            tribunales: (901..911).map(|t| t.to_string()).collect(),
+            modalidades: vec!["1".into()],
+            pestanas: vec!["Informes".into(), "Espera".into()],
+            informes: vec!["1".into()],
+            ..Default::default()
+        };
+        let integral = catalogo.planificar(Edicion::Integral, &seleccion).unwrap();
+        let plan = integral.para_lite().unwrap();
+        assert_eq!(plan, catalogo.planificar(Edicion::Lite, &seleccion).unwrap());
+        assert_ne!(plan, integral, "Lite ordena las pestañas");
+        let casos = [("902|Espera|1|None", 3), ("903|Informes|1|1", 0), ("905|Espera|1|None", 0), ("906|Espera|1|None", 2)];
+        for evidencia in [false, true] {
+            let opciones = lote::Opciones { evidencia, ..Default::default() };
+            let raiz = std::env::temp_dir().join(format!("flow-lite-{}", aleatorio()));
+            let cancelar = AtomicBool::new(false);
+            let pestana = |servidor: &Arc<sitfa_ficticio::Servidor>, i: usize| {
+                let mut s = sitfa_ficticio::SitfaFicticio::compartido("seguimiento", &casos, servidor.clone(), i);
+                s.compuesto = true;
+                Pestanas {
+                    sitio: Mutex::new(s),
+                    servidor: servidor.clone(),
+                    numero: i,
+                    compuesto: true,
+                    ordenes: Mutex::new(Vec::new()),
+                }
+            };
+            let sola = pestana(&Arc::new(sitfa_ficticio::Servidor::default()), 0);
+            let mut carpeta_una = None;
+            lote::ejecutar(&sola, &catalogo, Edicion::Lite, &plan, &raiz.join("una"), &opciones, &cancelar, &mut |e| {
+                if let lote::Evento::Carpeta(c) = e {
+                    carpeta_una = Some(c);
+                }
+            })
+            .unwrap();
+            let servidor = Arc::new(sitfa_ficticio::Servidor::default());
+            let cuatro: Vec<_> = (0..4).map(|i| pestana(&servidor, i)).collect();
+            let canales: Vec<Canal<'_>> = cuatro
+                .iter()
+                .map(|s| (s as &(dyn lote::Conexion + Sync), catalogo.clone()))
+                .collect();
+            let destino = raiz.join("cuatro");
+            let solicitud = lote::Solicitud {
+                catalogo: &catalogo,
+                edicion: Edicion::Lite,
+                plan: &plan,
+                destino: &destino,
+                opciones: &opciones,
+                cancelar: &cancelar,
+            };
+            let (mut carpeta_cuatro, mut fin) = (None, None);
+            ejecutar_preparado(&canales, &repartir(&plan, 4), &solicitud, &mut |e| match e {
+                lote::Evento::Carpeta(c) => carpeta_cuatro = Some(c),
+                lote::Evento::Fin(f) => fin = Some(f),
+                _ => {}
+            })
+            .unwrap();
+            assert!(cuatro.iter().all(|p| !p.ordenes.lock().unwrap().is_empty()), "las cuatro trabajan");
+            let una = salida_lite(&carpeta_una.unwrap());
+            let varias = salida_lite(&carpeta_cuatro.unwrap());
+            assert_eq!(una, varias, "evidencia={evidencia}");
+            assert_eq!(una.2["version"], "lite-1");
+            assert_eq!(una.2["estado"], "VALIDADA");
+            assert_eq!(una.2["consultas_completadas"], 20);
+            assert!(una.0.iter().all(|n| !n.starts_with("Pestana-") && !n.starts_with("0")), "{:?}", una.0);
+            // Dos tribunales con el mismo nombre: la numeración « (n)» sigue el orden del plan.
+            // La vacía del primero solo gasta número cuando deja PDF.
+            let ordinal = if evidencia { 2 } else { 1 };
+            assert!(una.0.iter().any(|n| n.contains(&format!("Repetido ({ordinal}) - p2 de 2.xls"))), "{:?}", una.0);
+            let pdfs = una.0.iter().filter(|n| n.ends_with(" - SIN REGISTROS.pdf")).count();
+            assert_eq!(pdfs, if evidencia { 2 } else { 0 });
+            assert_eq!(fin.unwrap().pdfs, pdfs);
+            let _ = std::fs::remove_dir_all(raiz);
+        }
+    }
+
+    /// El reparto de un lote Lite solo se pide a una conexión Integral con varias pestañas y sin PDF de vacías.
+    #[test]
+    fn un_lote_lite_se_reparte_solo_si_la_conexion_lo_admite() {
+        struct Reparte(sitfa_ficticio::SitfaFicticio, bool, std::cell::Cell<usize>);
+        impl lote::Conexion for Reparte {
+            fn admite_reparto_lite(&self) -> bool {
+                self.1
+            }
+            fn ejecutar_distribuido(&self, s: &lote::Solicitud<'_>, _: &mut dyn FnMut(lote::Evento)) -> Option<Result<Vec<Value>, String>> {
+                assert_eq!(s.edicion, Edicion::Lite);
+                self.2.set(self.2.get() + 1);
+                Some(Ok(Vec::new()))
+            }
+            fn llamar(&self, comando: &str, payload: Value, plazo: Duration) -> Result<Value, String> {
+                self.0.llamar(comando, payload, plazo)
+            }
+        }
+        let catalogo = sitfa_ficticio::catalogo("seguimiento");
+        let plan = plan_espera(&catalogo, &["901", "902"]);
+        for (admite, evidencia, esperadas) in [(true, false, 1), (false, false, 0), (true, true, 0)] {
+            let c = Reparte(sitfa_ficticio::SitfaFicticio::nuevo("seguimiento", &[]), admite, Default::default());
+            let raiz = std::env::temp_dir().join(format!("flow-lite-{}", aleatorio()));
+            let opciones = lote::Opciones { evidencia, ..Default::default() };
+            lote::ejecutar(&c, &catalogo, Edicion::Lite, &plan, &raiz, &opciones, &AtomicBool::new(false), &mut |_| {}).unwrap();
+            assert_eq!(c.2.get(), esperadas, "admite={admite} evidencia={evidencia}");
+            let _ = std::fs::remove_dir_all(raiz);
+        }
     }
 
     #[test]

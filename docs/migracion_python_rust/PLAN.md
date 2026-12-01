@@ -12,6 +12,13 @@ El [plan técnico del 27](PLAN_TANDA_3_20261127.md) conserva las decisiones D1-A
 
 La Tanda 4 contempla un piloto WebView2 y evaluar la extracción directa de HTML según los encabezados observados en SITFA real. La validación de esta tanda sigue en [ESTADO.md](ESTADO.md).
 
+## Decisiones del 1 de diciembre de 2026 (usuario) · Descargador
+
+- Reutilizar bitácoras: casilla desmarcada por omisión, con ventana de 6, 12, 24 o 48 h (12 por omisión) y sin exigir «mismo día». **Revierte** la regla de «lecturas frescas» y la exclusión de caché entre lotes del día (26-nov).
+- Un paquete sin bitácoras sirve al Asistente, con aviso; nada se deduce de su ausencia.
+- El Descargador Lite acepta la extensión Lite 1.1.0/1.2.0 y la Integral 2.11 o posterior.
+- `rust/` no se toca, salvo alinear versiones de dependencias.
+
 ## Objetivo y corte
 
 - Flow Rust reemplaza a Flow Python cuando el ciclo mensual completo corre en `flow_rust.exe` y el usuario lo deja en un acta.
@@ -126,7 +133,7 @@ En este orden, salvo que el usuario indique otro:
 
 ## Decisiones del usuario vigentes
 
-- **Tres agentes ChatGPT + Orquestador Antigravity (26-nov).** El usuario adopta 3 agentes en paralelo (**A · Asistente/Decisiones**, **B · Entrega/Seguridad/Anonimizador**, **C · Descargador/Meta 4**) en modo ZIP + `.patch`, con Antigravity como Orquestador (valida con Cargo, corrige si corresponde, integra y actualiza documentos centrales y workflow). Además, al acelerar el Descargador (`V-01`..`V-04`, Tanda 2) queda **excluida** la caché entre lotes del día. (Reemplaza el reparto previo de dos agentes; revertible.)
+- **Tres agentes ChatGPT + Orquestador Antigravity (26-nov).** El usuario adopta 3 agentes en paralelo (**A · Asistente/Decisiones**, **B · Entrega/Seguridad/Anonimizador**, **C · Descargador/Meta 4**) en modo ZIP + `.patch`, con Antigravity como Orquestador (valida con Cargo, corrige si corresponde, integra y actualiza documentos centrales y workflow). Además, al acelerar el Descargador (`V-01`..`V-04`, Tanda 2) queda **excluida** la caché entre lotes del día (exclusión **revertida el 1-dic-2026**: ver «Decisiones del 1 de diciembre»). (Reemplaza el reparto previo de dos agentes; revertible.)
 - **Producto Excel (20-nov).** Columnas NURUS al final del consolidado o del original, en el orden `NURUS_ID_REGISTRO, NURUS_REGLAS, NURUS_PROPUESTA, FECHA_OBS, OBSERVACION, TT, CC, RES, NURUS_ESTADO_REVISION, NURUS_DECISIONES`. Prima sobre el orden de `flow-python`.
 - **Redacción (20-nov).** Se aplica en Flow Rust; cambiar Flow Python requiere instrucción expresa.
   - **R1:** con la medida por vencer, sin la oración del próximo informe.

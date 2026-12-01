@@ -407,8 +407,33 @@ pub fn anterior(actual: &Path) -> Option<PathBuf> {
     Some(anterior_de(actual)).filter(|p| p.is_file())
 }
 
+/// Actualización aplicada: la copia del programa anterior y, si algo secundario no se pudo hacer, un aviso.
+#[derive(Debug)]
+pub struct Aplicada {
+    /// Copia del programa reemplazado (`volver` la recupera).
+    #[allow(dead_code)]
+    pub anterior: PathBuf,
+    pub aviso: Option<String>,
+}
+
+/// Archivo donde queda el aviso de una actualización para mostrarlo tras reiniciar.
+const AVISO_PENDIENTE: &str = "aviso.txt";
+
+pub fn guardar_aviso(carpeta: &Path, aviso: &str) -> io::Result<()> {
+    std::fs::create_dir_all(carpeta)?;
+    std::fs::write(carpeta.join(AVISO_PENDIENTE), aviso)
+}
+
+/// El aviso pendiente, una sola vez.
+pub fn tomar_aviso(carpeta: &Path) -> Option<String> {
+    let ruta = carpeta.join(AVISO_PENDIENTE);
+    let aviso = std::fs::read_to_string(&ruta).ok()?;
+    let _ = std::fs::remove_file(ruta);
+    Some(aviso).filter(|a| !a.trim().is_empty())
+}
+
 /// Reemplaza `actual` por la versión pendiente. Si algo falla antes de terminar, el programa queda como estaba.
-pub fn aplicar(p: &Pendiente, actual: &Path) -> Result<PathBuf, String> {
+pub fn aplicar(p: &Pendiente, actual: &Path) -> Result<Aplicada, String> {
     aplicar_con(p, actual, |a, b| std::fs::rename(a, b))
 }
 
@@ -416,7 +441,7 @@ fn aplicar_con(
     p: &Pendiente,
     actual: &Path,
     mut mover: impl FnMut(&Path, &Path) -> io::Result<()>,
-) -> Result<PathBuf, String> {
+) -> Result<Aplicada, String> {
     rechazar_enlace_o_especial(&p.ruta, false)?;
     rechazar_enlace_o_especial(actual, false)?;
     if huella_archivo(&p.ruta, true)? != p.huella ||
@@ -462,19 +487,31 @@ fn aplicar_con(
         let _ = std::fs::remove_file(&anterior_bak);
     }
     // La actualización ya aplicada se guarda aparte para que no se vuelva a ofrecer.
-    if let Some(carpeta) = p.ruta.parent() {
-        let aplicadas = carpeta.join("aplicadas");
-        if std::fs::create_dir_all(&aplicadas).is_ok() {
-            let corto = &p.huella[..8.min(p.huella.len())];
-            let _ = std::fs::rename(&p.ruta, aplicadas.join(format!("flow_rust-{corto}.exe")));
-            let _ = std::fs::rename(carpeta.join("SHA256.txt"), aplicadas.join(format!("SHA256-{corto}.txt")));
-            let sig = carpeta.join(NOMBRE_FIRMA);
-            if sig.is_file() {
-                let _ = std::fs::rename(&sig, aplicadas.join(format!("SHA256-{corto}.txt.sig")));
-            }
-        }
+    let aviso = p.ruta.parent().and_then(|carpeta| archivar(p, carpeta, &mut mover).err()).map(|e| {
+        format!("La actualización se aplicó, pero no se pudo archivar en «aplicadas» ({e}). Puedes borrar ese archivo de la carpeta de actualizaciones.")
+    });
+    Ok(Aplicada { anterior, aviso })
+}
+
+fn archivar(p: &Pendiente, carpeta: &Path, mover: &mut impl FnMut(&Path, &Path) -> io::Result<()>) -> io::Result<()> {
+    let aplicadas = carpeta.join("aplicadas");
+    std::fs::create_dir_all(&aplicadas)?;
+    let corto = &p.huella[..8.min(p.huella.len())];
+    let mut pendientes = vec![
+        (p.ruta.clone(), aplicadas.join(format!("flow_rust-{corto}.exe"))),
+        (carpeta.join("SHA256.txt"), aplicadas.join(format!("SHA256-{corto}.txt"))),
+    ];
+    let firma = carpeta.join(NOMBRE_FIRMA);
+    if firma.is_file() {
+        pendientes.push((firma, aplicadas.join(format!("SHA256-{corto}.txt.sig"))));
     }
-    Ok(anterior)
+    // Se intentan todos aunque uno falle; se informa el primer error.
+    let mut resultado = Ok(());
+    for (origen, destino) in pendientes {
+        let movido = crate::util::con_reintentos(|| mover(&origen, &destino));
+        resultado = resultado.and(movido);
+    }
+    resultado
 }
 
 /// Intercambia el programa actual con la copia anterior.
@@ -487,7 +524,8 @@ pub fn volver(actual: &Path) -> Result<(), String> {
 }
 
 fn intercambiar(actual: &Path, anterior: &Path, mut mover: impl FnMut(&Path, &Path) -> io::Result<()>) -> Result<(), String> {
-    let temporal = actual.with_file_name("flow_rust.exe.intercambio");
+    let nombre = actual.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| NOMBRE.into());
+    let temporal = actual.with_file_name(format!("{nombre}.intercambio"));
     if std::fs::symlink_metadata(&temporal).is_ok() {
         return Err("Hay un intercambio previo pendiente de recuperación; no se sobrescribió.".into());
     }
@@ -532,6 +570,39 @@ mod pruebas {
         std::fs::write(ruta, format!("MZ{contenido}")).unwrap();
     }
 
+    /// Un archivado que falla no deshace la actualización: se informa como aviso, que se muestra una vez.
+    #[test]
+    fn un_archivado_que_falla_produce_el_aviso() {
+        let base = carpeta_temporal("archivado");
+        let (programa, nuevas) = (base.join("programa"), base.join("actualizaciones"));
+        std::fs::create_dir_all(&programa).unwrap();
+        std::fs::create_dir_all(&nuevas).unwrap();
+        let actual = programa.join(NOMBRE);
+        exe(&actual, "viejo");
+        let nuevo = nuevas.join(NOMBRE);
+        exe(&nuevo, "nuevo");
+        std::fs::write(nuevas.join("SHA256.txt"), format!("{}  {NOMBRE}\n", huella(&nuevo).unwrap())).unwrap();
+        let pendiente = buscar(&nuevas, &actual).unwrap().unwrap();
+        let mut intentos = 0;
+        let aplicada = aplicar_con(&pendiente, &actual, |a, b| {
+            if b.components().any(|c| c.as_os_str() == "aplicadas") {
+                intentos += 1;
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            }
+            std::fs::rename(a, b)
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&actual).unwrap(), b"MZnuevo");
+        assert!(aplicada.anterior.is_file());
+        assert_eq!(intentos, 10, "dos archivos, cinco intentos cada uno");
+        let aviso = aplicada.aviso.unwrap();
+        assert!(aviso.contains("no se pudo archivar"), "{aviso}");
+        guardar_aviso(&nuevas, &aviso).unwrap();
+        assert_eq!(tomar_aviso(&nuevas).as_deref(), Some(aviso.as_str()));
+        assert_eq!(tomar_aviso(&nuevas), None);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
     #[test]
     fn la_actualizacion_reemplaza_el_programa_y_deja_el_anterior() {
         let base = carpeta_temporal("aplica");
@@ -549,7 +620,7 @@ mod pruebas {
         assert_eq!((pendiente.huella.as_str(), pendiente.commit.as_str()), (h.as_str(), "abc1234"));
         // Buscar no cambia nada: solo avisa.
         assert_eq!(std::fs::read(&actual).unwrap(), b"MZversion vieja");
-        let anterior = aplicar(&pendiente, &actual).unwrap();
+        let anterior = aplicar(&pendiente, &actual).unwrap().anterior;
         assert_eq!(std::fs::read(&actual).unwrap(), b"MZversion nueva");
         assert_eq!(std::fs::read(&anterior).unwrap(), b"MZversion vieja");
         assert!(!nuevas.join(NOMBRE).exists(), "la actualización aplicada no se vuelve a ofrecer");
@@ -626,7 +697,7 @@ mod pruebas {
         assert!(fija.join("SHA256.txt").is_file());
 
         // Aplicar desde la fija
-        let anterior = aplicar(&pendiente, &actual).unwrap();
+        let anterior = aplicar(&pendiente, &actual).unwrap().anterior;
         assert_eq!(std::fs::read(&actual).unwrap(), b"MZversion nueva");
         assert_eq!(std::fs::read(&anterior).unwrap(), b"MZversion vieja");
         assert!(fija.join("aplicadas").is_dir());

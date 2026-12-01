@@ -1,10 +1,21 @@
 # Estado de Flow Rust
 
-Actualizado: 26 de noviembre de 2026. Las **Tandas 1 y 2** (`E-P0-C1`, `E-P0-B1`, `E-P1-A1`, `E-P1-A2`, `E-P1-B2`, `E-P1-C2`), `E-Q11`, **E-P2-OPT**, el **Plan Waffle** y la **Auditoría Integral + Modernización UI Opción A + Consolidado Lite solo columnas originales** (correcciones de seguridad/PII `PII-1..3`/`SEC-1..8`/`SEC-12..13`, estabilidad/concurrencia en `puente.rs`/extensión/núcleo, optimizaciones `OnceLock`/`IndexMap`/XLS, rediseño `egui 0.31+` con barra de estado global y 3 sub-pestañas en Descargador, y `exportar_libro_solo_originales` para modo Lite) están implementados y verificados en local (270/270 pruebas Rust y 6 verificadores en verde; pendiente CI remota de este commit). Es la única fuente del estado: se edita en el mismo commit que cierra cada encargo.
+Actualizado: 1 de diciembre de 2026. Las **Tandas 1 y 2** (`E-P0-C1`, `E-P0-B1`, `E-P1-A1`, `E-P1-A2`, `E-P1-B2`, `E-P1-C2`), `E-Q11`, **E-P2-OPT**, el **Plan Waffle** y la **Auditoría Integral + Modernización UI Opción A + Consolidado Lite solo columnas originales** (correcciones de seguridad/PII `PII-1..3`/`SEC-1..8`/`SEC-12..13`, estabilidad/concurrencia en `puente.rs`/extensión/núcleo, optimizaciones `OnceLock`/`IndexMap`/XLS, rediseño `egui 0.31+` con barra de estado global y 3 sub-pestañas en Descargador, y `exportar_libro_solo_originales` para modo Lite) están implementados y verificados en local (270/270 pruebas Rust y 6 verificadores en verde; pendiente CI remota de este commit). Es la única fuente del estado: se edita en el mismo commit que cierra cada encargo.
 
 - Aplicación: `app/` (`flow_rust.exe`). Referencia funcional: rama `flow-python` en `MatiGaete2023/waffle` (fijada en `be9d9aee717d`).
 - Rama única: `estudio/paridad-python-rust-20261119`.
 - Estados: **Sí** (existe y tiene contraste con Python), **Parcial** (falta lo que se indica), **No** (ausente). Ninguno significa «aceptado»: eso solo lo declara el usuario en un acta.
+
+## Descargador · multipestaña, Lite y bitácoras (01-dic-2026)
+
+**Publicado; pendiente confirmar la CI y completar la prueba en SITFA real** (ningún punto pasa a `HECHO` sin CI en verde). Extensión Integral **2.12.0**: «Instalar extensión…» y «Recargar» en Chrome. Detalle, desviaciones y lista de comprobación en el [informe de cierre](informes/CIERRE_DESCARGADOR_20261201.md).
+
+- O1/O2 · Varias pestañas turnan solo el tramo búsqueda→Excel; un Excel ajeno se repite una vez.
+- O3/O4 · Cada falla de la extensión tiene código y texto, y la verificación incompleta guarda `motivo`; la versión se valida por rango desde el manifiesto.
+- O5/O6 · Lite acepta la extensión Lite o la Integral; Integral ofrece «Solo documentos Lite» (con PDF de vacías, una sola pestaña).
+- O7/O8 · Casillas «Leer bitácoras» y «Reutilizar bitácoras ya leídas» (6, 12, 24 o 48 h).
+- O9 · Saneamiento D2–D5; `quick-xml` 0.42 queda fuera porque exige cambios de código.
+- `BLOQUEADO`: A7.3, reparto en pestañas con PDF de consultas vacías, hasta comprobar la captura en Chrome.
 
 ## Tanda 3 · 27 de noviembre de 2026
 
@@ -15,9 +26,9 @@ Los tres encargos se integraron sobre `a34eddb`. Falta confirmar la CI del conju
 
 La revisión posterior corrigió la persistencia de contactos durante trabajos en segundo plano, la compatibilidad de Lite con Chrome 1.1.0 y la habilitación de lecturas y registro de versión en Integral. Queda por validar el cambio de modo en descarga conjunta y la cancelación durante una descarga en curso.
 
-## Descarga con tres pestañas
+## Descarga con varias pestañas
 
-El usuario confirmó el piloto de Seguimiento con tres pestañas. En «1. Conexión y Alcance» → «Descarga con tres pestañas», activa el modo y conecta un código distinto por pestaña con la extensión Integral 2.11.1. Usa «Descargar lote», «Consultar y crear paquete» o «Descarga conjunta CSMP» como de costumbre.
+El usuario confirmó el piloto de Seguimiento con tres pestañas; hoy se admiten hasta cuatro. En «1. Conexión y Alcance» → «Descarga con varias pestañas», activa el modo y conecta un código distinto por pestaña con la extensión Integral 2.12.0. Usa «Descargar lote», «Consultar y crear paquete» o «Descarga conjunta CSMP» como de costumbre.
 
 Los listados compatibles de Seguimiento, Litigantes, Calendario de informes, Calendario de medidas y Carga se reparten por consultas completas. El resultado tiene un solo resumen de Flow, con el alcance, los originales y los comprobantes verificados. Si una pestaña falla durante el lote, el lote queda incompleto y se conservan las consultas y los archivos recuperables. Desde el 30-nov, una pestaña adicional que no responde al iniciar un lote se espera 15 s y luego se excluye con aviso: el lote se reparte entre las que quedan (principal + otra) en vez de volver a una sola. El puente ya no marca desconectada a una pestaña que ejecuta una búsqueda larga, y la extensión Integral 2.11.2 reintenta 60 s un corte del enlace local y protege su pestaña de conexión del descarte de Chrome (requiere «Instalar extensión…» y «Recargar»). Falta validarlo en SITFA real. Desde 2.11.3 (30-nov, tarde): hasta **cuatro** conexiones (principal + tres); el reparto usa las adicionales que respondan. La extensión mantiene la pestaña SITFA protegida del descarte durante toda la conexión (antes solo entre `lock` y `unlock`), recarga una pestaña ya descartada antes de inyectar, prueba el catálogo primero en el marco principal y luego en todos los marcos con reintentos, redescubre el marco del formulario si SITFA lo reemplaza, deduplica por pestaña y entrega códigos distintos (`TAB_MISSING`, `TAB_DISCARDED`, `TAB_NOT_SITFA`, `SITE_PERMISSION`) en vez del `SITE_ACCESS` genérico. Diagnóstico de base: [informe DeepSeek](informes/INFORME_TRES_PESTANAS_SITE_ACCESS_20261130.md). Desde el 30-nov (noche), «Consultar y crear paquete» también reparte las **bitácoras con calendarios, historia e histórico**: el alcance se divide por tribunal (o modalidad, o pestaña, la dimensión con más valores) en tantas partes como pestañas respondan; cada pestaña consulta su listado y lee sus filas en un lote de bitácoras propio (`respaldo/bitacoras-parte-N`), y el paquete une los manifiestos, las historias y los históricos. El control guarda `bitacoras_partes`: «Retomar paquete…» retoma cada parte con lo ya leído, con las pestañas que haya o, sin adicionales, una tras otra en la principal. «Leer bitácoras del lote» suelto sigue en la principal. Sin paridad con Python (decisión del usuario).
 
@@ -25,20 +36,20 @@ Las bitácoras, historia e histórico de Protección y los calendarios asociados
 
 ## Piloto de tres pestañas · Seguimiento
 
-En Descargador → Ejecución y Paquete → «Piloto · tres pestañas de Seguimiento», la extensión Integral 2.11.1 permite medir un mismo plan con una y con tres pestañas. Elige al menos tres consultas, abre Seguimiento en las tres pestañas y pega un código de conexión distinto en cada una. La primera usa la conexión de Alcance. Corre primero «Medir con una pestaña» y luego «Ejecutar con tres pestañas» con las mismas fechas, alcance y pausa. Pulsa «Comparar con la última medición de una pestaña». Cada medición se guarda como conjunto con las fases del lote.
+En Descargador → Ejecución y Paquete → «Piloto · tres pestañas de Seguimiento», la extensión Integral 2.12.0 permite medir un mismo plan con una y con tres pestañas. Elige al menos tres consultas, abre Seguimiento en las tres pestañas y pega un código de conexión distinto en cada una. La primera usa la conexión de Alcance. Corre primero «Medir con una pestaña» y luego «Ejecutar con tres pestañas» con las mismas fechas, alcance y pausa. Pulsa «Comparar con la última medición de una pestaña». Cada medición se guarda como conjunto con las fases del lote.
 
 Se comparan todas las filas y su multiplicidad, los encabezados y el alcance. El tiempo se cuenta desde el inicio del lote, después de comprobar las conexiones. Las consultas vacías generan comprobante JSON. Una fase fallida detiene el piloto y conserva los archivos verificados. Pendiente medir con SITFA real, especialmente para pestañas que comparten sesión.
 
 ## Siguiente paso
 
 1. **Generar entrega `--release` en CI (`workflow_dispatch`, `entrega=true`):** lanzar el flujo `Flow Rust local · Windows` con `entrega=true` sobre `estudio/paridad-python-rust-20261119` para obtener el ejecutable `--release`, el instalador Inno Setup, las capturas de Windows y el contraste V1 con `rust/`.
-2. **Prueba operativa real del usuario (cierre de brechas Windows/SITFA/Office):** pulsar **«Instalar extensión…»** y recargar la extensión Integral **`2.11.0`** en `chrome://extensions` (carpeta fija `%LOCALAPPDATA%\FlowRust\extension-integral`), medir «Modo Rápido Seguro» (`V-01`..`V-04`, concurrencia 2–3 sin caché entre lotes del día), verificar análisis → revisión → exportación con un tribunal adicional y uno sin identificar, probar rango de Seguimiento / reanudación / lote nuevo, Outlook COM (2 cuentas, firma, CC fijo), Excel preservado COM, Meta 4 con alcance acreditado y actualización desde OneDrive.
+2. **Prueba operativa real del usuario (cierre de brechas Windows/SITFA/Office):** pulsar **«Instalar extensión…»** y recargar la extensión Integral **`2.12.0`** en `chrome://extensions` (carpeta fija `%LOCALAPPDATA%\FlowRust\extension-integral`), medir «Modo Rápido Seguro» (`V-01`..`V-04`, concurrencia 2–3), verificar análisis → revisión → exportación con un tribunal adicional y uno sin identificar, probar rango de Seguimiento / reanudación / lote nuevo, Outlook COM (2 cuentas, firma, CC fijo), Excel preservado COM, Meta 4 con alcance acreditado y actualización desde OneDrive.
 3. **Criterio de salida mensual (Acta):** comparar la extracción `01/11/2026`–`26/11/2026` y completar un mes real en paralelo con Flow Python antes de firmar el acta de aceptación.
-4. **Decisiones vigentes del usuario:** ver «Decisiones del usuario vigentes» de [PLAN.md](PLAN.md). Descartados: M6, M7, formatos antiguos de Meta 4, conteo del Anonimizador, paginación del Word manual, manuales aparte, firma Authenticode del instalador y caché entre lotes del día.
+4. **Decisiones vigentes del usuario:** ver «Decisiones del usuario vigentes» de [PLAN.md](PLAN.md). Descartados: M6, M7, formatos antiguos de Meta 4, conteo del Anonimizador, paginación del Word manual, manuales aparte, firma Authenticode del instalador (la caché entre lotes del día dejó de estar descartada el 1-dic: es opcional).
 
 ## Pendiente del usuario
 
-- **Prueba operativa real con el `.exe` de la entrega (`Flow_Rust_Windows_exe`):** comprobar en Windows la extensión Integral `2.11.0`, «Consultar y crear paquete», descarga conjunta CSMP y «Retomar pendientes», Modo Rápido Seguro, contactos migrados y borrador de prueba con firma en Outlook clásico, copia preservada Excel COM, Meta 4 con período/alcance acreditado y actualización desde OneDrive (`%LOCALAPPDATA%\FlowRust\actualizaciones`). Anotar lo que falle; no hace falta acta todavía.
+- **Prueba operativa real con el `.exe` de la entrega (`Flow_Rust_Windows_exe`):** comprobar en Windows la extensión Integral `2.12.0`, «Consultar y crear paquete», descarga conjunta CSMP y «Retomar pendientes», Modo Rápido Seguro, contactos migrados y borrador de prueba con firma en Outlook clásico, copia preservada Excel COM, Meta 4 con período/alcance acreditado y actualización desde OneDrive (`%LOCALAPPDATA%\FlowRust\actualizaciones`). Anotar lo que falle; no hace falta acta todavía.
 - **Diagnósticos de paquetes parciales (si ocurren):** si Flow muestra «Paquete con cobertura incompleta», enviar solo el `.diagnostico_cobertura.json` hermano del ZIP (botón «Abrir carpeta del paquete») y el texto del aviso con sus códigos y números; si detiene con `CAL_MENSUAL_INCOMPLETO`, el código, los meses faltantes y cuántas consultas quedaron verificadas. Guía en [informes/AGENTE_C_20261125.md](informes/AGENTE_C_20261125.md#qué-enviar).
 - **Lote antiguo de Flow Python rechazado por Resultados (si persiste tras E-S2):** enviar solo la lista de nombres de archivos (`dir /b`), sin contenido.
 - **Acta de uso real:** un mes real completo, en paralelo con Python (prevista alrededor del 25 de diciembre de 2026), más revisión visual de las capturas del run de entrega.
@@ -66,7 +77,7 @@ Se comparan todas las filas y su multiplicidad, los encabezados y el alcance. El
 
 ### Descargador
 
-- **F17 Integral y Lite — Sí** sobre SITFA ficticio. Extensión Integral propia **`2.10.0`** en `app/src/descargador/extension_integral/` con índice DOM por página (`V-01`) y concurrencia acotada 1–3 con degradación (`V-04`), puente HTTP `chunked`/acotado (E-P1-C2), «Modo Rápido Seguro» calibrado (`V-01`..`V-04`, sin caché entre lotes del día, E-P2-OPT) y validación diferenciada de fechas del formulario antes de `search` (Plan Waffle Paso 4). Sin prueba final con Chrome/SITFA real tras `2.10.0`.
+- **F17 Integral y Lite — Sí** sobre SITFA ficticio. Extensión Integral propia **`2.12.0`** en `app/src/descargador/extension_integral/` con índice DOM por página (`V-01`) y concurrencia acotada 1–3 con degradación (`V-04`), puente HTTP `chunked`/acotado (E-P1-C2), «Modo Rápido Seguro» calibrado (`V-01`..`V-04`, E-P2-OPT; la reutilización entre lotes es opcional desde el 1-dic) y validación diferenciada de fechas del formulario antes de `search` (Plan Waffle Paso 4). Sin prueba final con Chrome/SITFA real tras `2.10.0`.
 - **F18 Gestión de lotes — Sí.** Pausa, cancelación, pendientes, favoritos, preferencias, rango único con «Todas las fechas» y Dos Calendarios (E-P0-C1, E-P1-C2).
 - **F19 Bitácora, historia y calendario — Sí** sobre SITFA ficticio (35 ventanas de lectura, 21 recorridos de bitácoras; E-Q1..E-Q8, E-P1-C2, E-P2-OPT). Pipelining local (`V-02`) y pausa adaptativa (`V-03`). Cobertura parcial controlada (`CALENDARIO_FALLIDO`, `CAL_MENSUAL_INCOMPLETO`) y aviso en UI si Chrome sigue en extensión `2.9.0`.
 - **F20 Escritos — Sí** dentro de la lectura de historia.
@@ -87,7 +98,7 @@ Se comparan todas las filas y su multiplicidad, los encabezados y el alcance. El
 
 ## Diferencias declaradas frente a Python
 
-- **Extensión Integral `2.10.0` (E-P1-C2):** `downloader.version` emite `"2.10.0"` (extensión propia de Flow Rust); los comparadores normalizan ese metadato al cotejar el oráculo congelado Python `2.9.0`.
+- **Extensión Integral propia (E-P1-C2):** `downloader.version` emite la versión del manifiesto incluido (hoy `"2.12.0"`); los comparadores normalizan ese metadato al cotejar el oráculo congelado Python `2.9.0`.
 - **Correos:** «módulo» con tilde en la plantilla de Cumplimiento (Python: «modulo»). Decisión del usuario del 25-nov: se conserva la tilde.
 - **Meta 4:** mensajes de error de lote con las palabras de `_lote`; 9 hojas auxiliares declaradas del crate (D-13); al regenerar conserva la fecha de corte y filas `fuera_de_meta4`; rechaza plantillas con celdas combinadas o dibujos.
 - **R1 a R6 y orden de columnas NURUS:** decisiones del usuario (ver [PLAN.md](PLAN.md)).

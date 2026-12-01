@@ -47,6 +47,9 @@ pub struct Manifiesto {
     queries: Option<Vec<BTreeMap<String, String>>>,
     #[serde(default)]
     table_states: BTreeMap<String, String>,
+    /// `{"estado": "OMITIDA_POR_USUARIO"}` cuando el paquete se descargó sin leer bitácoras.
+    #[serde(default)]
+    bitacoras: Value,
 }
 
 #[derive(Debug)]
@@ -56,6 +59,11 @@ pub struct Captura {
 }
 
 impl Captura {
+    /// La persona omitió las bitácoras al descargar: su ausencia no dice nada sobre los movimientos.
+    pub fn bitacoras_omitidas(&self) -> bool {
+        self.manifiesto.bitacoras["estado"] == "OMITIDA_POR_USUARIO"
+    }
+
     pub fn filas(&self, tabla: &str) -> impl Iterator<Item = Fila<'_>> {
         self.tablas.get(tabla).into_iter().flat_map(Tabla::filas)
     }
