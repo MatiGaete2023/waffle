@@ -1,4 +1,4 @@
-﻿//! T05 · Corrida completa: caso del §8, identidad y cotejo (P04, P14) y cuadres.
+//! T05 · Corrida completa: caso del §8, identidad y cotejo (P04, P14) y cuadres.
 
 mod comun;
 
@@ -304,6 +304,10 @@ fn codigo_de_cupos_se_aplica_a_altas_traslados_y_filas_existentes() {
     }
     assert_eq!(fila("Persona Conflicto").valores[&Columna::Codigo].texto(), "303");
     assert!(c.alertas.iter().any(|a| a.codigo == "RESIDENCIA_SIN_EQUIVALENCIA"));
+    let resumen = informe_residencia::salida::control::resumen(&c, "ENTREGA", "Informe.xlsx", None, "base");
+    let total = |campo: &str| resumen.iter().find(|f| f[0].texto() == campo).unwrap()[1].texto();
+    assert_eq!(total("Personas distintas (RUT) en el operativo"), "1");
+    assert_eq!(total("Filas sin RUT utilizable"), "3");
 }
 
 #[test]

@@ -19,7 +19,7 @@ El informe presenta `0-0` para RUT ausentes, aplica los alias de residencias y l
 
 Para retomar, usa las pruebas de `residencia/` y la [guía](../../residencia/docs/operacion.md). GitHub Actions compila el ejecutable de prueba y guarda su huella. La escritura con Excel de escritorio se valida localmente con casos ficticios.
 
-La suite local aprobó **86 pruebas** con `cargo test --locked --offline -- --include-ignored --test-threads=1` desde `residencia/`. Incluye la interfaz, la exportación con Excel 16.0, el traslado de notas y fechas, el segundo mes, la cancelación y el ensayo de 300 filas. La revisión del código y el catálogo nuevos incluye el caso de dos códigos contradictorios.
+La suite local aprobó **86 pruebas** con `cargo test --locked --offline -- --include-ignored --test-threads=1` desde `residencia/`. Incluye la interfaz, la exportación con Excel 16.0, el traslado de notas y fechas, el segundo mes, la cancelación y el ensayo de 300 filas. Se comprueban los códigos contradictorios del catálogo, la concordancia de los dos resúmenes y el recuento separado de filas sin RUT.
 
 Queda pendiente la prueba del usuario con una copia institucional y paquetes representativos, la comparación de paridad con las herramientas de `Codex(1).zip` cuando estén disponibles y los casos de aceptación institucional de la matriz histórica. Sigue vigente la decisión de conservar una fila por ausencia del listado. La captura actual informa egresos proyectados o históricos de programa y no entrega una baja acreditada del ingreso que se deba retirar automáticamente. La aceptación oficial corresponde al usuario.
 

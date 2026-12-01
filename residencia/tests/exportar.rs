@@ -159,6 +159,9 @@ fn p15_p18_entrega_el_par_sin_tocar_originales_y_versiona() {
     let resumen = tabla(&e.operativo, "Resumen");
     let campo = |c: &str| resumen.iter().find(|f| f[0] == c).unwrap_or_else(|| panic!("{c}"))[1].clone();
     assert_eq!((campo("Corte confirmado").as_str(), campo("Filas con SI en Q").as_str()), ("31-10-2026", "2"));
+    let resumen_control = tabla(&e.control, "Resumen");
+    let comun: Vec<_> = resumen_control.into_iter().filter(|f| f[0] != "Huella SHA-256 del operativo").collect();
+    assert_eq!(resumen, comun);
     let cumplimiento = tabla(&e.operativo, "CUMPLIMIENTO");
     let a2 = fila_con(&cumplimiento, "FICHA-ingreso-A2");
     assert_eq!(

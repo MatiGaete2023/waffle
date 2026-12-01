@@ -122,21 +122,23 @@ pub fn escribir(
 pub fn resumen(c: &Corrida, entrega: &str, operativo: &str, huella_operativo: Option<&str>, huella_base: &str) -> Vec<Vec<Valor>> {
     let con_si = c.filas.iter().filter(|f| f.valores.get(&Columna::Orden).is_some_and(|v| v.texto().trim().eq_ignore_ascii_case("SI"))).count();
     let ingresos = c.filas.iter().filter_map(|f| f.clave.as_ref()).collect::<BTreeSet<_>>().len();
-    let personas = c
+    let ruts: Vec<String> = c
         .filas
         .iter()
-        .map(|f| f.valores.get(&Columna::Rut).map(|v| crate::texto::rut(&v.texto())).unwrap_or_default())
-        .filter(|r| !r.is_empty())
-        .collect::<BTreeSet<_>>()
-        .len();
+        .map(|f| f.valores.get(&Columna::Rut).map(|v| crate::texto::rut_utilizable(&v.texto())).unwrap_or_default())
+        .collect();
+    let personas = ruts.iter().filter(|r| !r.is_empty()).collect::<BTreeSet<_>>().len();
+    let sin_rut = ruts.iter().filter(|r| r.is_empty()).count();
     let mut resumen = vec![
         vec![t("Identificador de entrega"), t(entrega)],
         vec![t("Corte confirmado"), t(c.corte.format("%d-%m-%Y").to_string())],
         vec![t("Versión de reglas"), t(VERSION_REGLAS)],
         vec![t("Operativo emitido"), t(operativo)],
-        vec![t("Huella SHA-256 del operativo"), t(huella_operativo.unwrap_or("Ver el control asociado: el informe no puede contener su propia huella."))],
         vec![t("Huella SHA-256 de la base"), t(huella_base)],
     ];
+    if let Some(huella) = huella_operativo {
+        resumen.push(vec![t("Huella SHA-256 del operativo"), t(huella)]);
+    }
     for r in &c.recuentos {
         let h = r.estado.titulo();
         for (campo, valor) in [("base", r.base), ("altas", r.altas), ("traslados entrantes", r.entrantes), ("traslados salientes", r.salientes), ("final", r.finales)] {
@@ -146,6 +148,7 @@ pub fn resumen(c: &Corrida, entrega: &str, operativo: &str, huella_operativo: Op
     for (campo, valor) in [
         ("Filas con SI en Q", con_si),
         ("Personas distintas (RUT) en el operativo", personas),
+        ("Filas sin RUT utilizable", sin_rut),
         ("Ingresos identificados", ingresos),
         ("Órdenes analizadas", c.hallazgos.len()),
         ("Celdas modificadas", c.decisiones.iter().filter(|d| d.resultado.cambia()).count()),
