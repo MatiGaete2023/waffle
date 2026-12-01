@@ -114,3 +114,7 @@ Se comparan todas las filas y su multiplicidad, los encabezados y el alcance. El
 - Según necesidad: [VERIFICACION.md](VERIFICACION.md), [DISENO.md](DISENO.md), [REGISTRO_IMPLEMENTACION.md](REGISTRO_IMPLEMENTACION.md), [REVISION_20261124.md](REVISION_20261124.md), [ANALISIS_INFORME_RUS_SITFA_20261124.md](ANALISIS_INFORME_RUS_SITFA_20261124.md) e [informes/](informes/README.md).
 - Fuera de esta carpeta solo se conserva `docs/evidencia_p0/golden/` (usado por las pruebas del workspace `rust/`). La documentación del proyecto Python sigue en `flow-python`.
 - [historico/](historico/) guarda el registro, los encargos, la matriz y los informes anteriores al 24 de noviembre. No se lee al iniciar.
+
+## Proyecto Residencia
+
+La rama `Residencia` reúne el [plan de ejecución y sus antecedentes](../residencia/README.md). El desarrollo comienza con las tareas T01 y T02 del plan.

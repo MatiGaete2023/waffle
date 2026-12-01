@@ -16,6 +16,11 @@ Una entrada por encargo, de diez líneas como máximo, la más reciente arriba:
 
 No se copian salidas completas ni listas de mutaciones: la prueba afirma sus conteos y la CI del commit es la evidencia.
 
+## 2026-12-01 · Documentación del proyecto Residencia
+
+- La rama `Residencia` incorpora el [plan de implementación](../residencia/Plan_ejecucion_Informe_Residencia.md), el análisis de las herramientas previas y la evaluación del paquete Waffle.
+- El plan vincula doce decisiones funcionales con diez tareas y dieciocho pruebas de aceptación previstas. Quedan pendientes el desarrollo y el piloto.
+
 ## 2026-11-27 · Tres pestañas en el Descargador Integral
 - Cambió: Descarga con tres pestañas en el flujo habitual, incluidos listados, empaquetado, descarga conjunta y recuperación.
 - Reúne los listados en un lote estándar, valida alcance y huellas y conserva fases de respaldo, comprobantes y diagnósticos.
