@@ -1,0 +1,261 @@
+//! Antecedentes de las capturas al corte, con los filtros temporales de Waffle (`captura_trabajo.rs`).
+
+use crate::entrada::waffle::{ClaveIngreso, Cobertura, Importacion, Pregunta};
+use crate::reglas::ambulatoria::{Historico, Programa};
+use crate::reglas::bitacora::Intervencion;
+use crate::reglas::orden::{Historia, Persona, Tramite};
+use chrono::NaiveDate;
+use flow_rust::captura::{revision::Revision, Fila};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Sistema, tribunal y causa.
+pub type Causa = (String, String, String);
+/// Sistema, tribunal y persona.
+pub type ClavePersona = (String, String, String);
+
+#[derive(Default)]
+pub struct Bitacora {
+    pub intervenciones: Vec<Intervencion>,
+    pub inciertas: usize,
+    pub completa: bool,
+    pub con_fuente: bool,
+}
+
+fn dia(s: &str) -> Option<NaiveDate> {
+    s.get(..10)?.parse().ok()
+}
+
+fn filtros(q: Fila<'_>) -> Value {
+    serde_json::from_str(q.get("filters_json")).unwrap_or(Value::Null)
+}
+
+fn causa_de(f: Fila<'_>) -> Causa {
+    (f.get("source_system").into(), f.get("court_code").into(), f.get("cause_id").into())
+}
+
+/// Personas verificadas de cada causa, con todos sus nombres.
+pub fn personas(i: &Importacion) -> BTreeMap<Causa, Vec<Persona>> {
+    let mut salida: BTreeMap<Causa, BTreeSet<(String, String)>> = BTreeMap::new();
+    for f in &i.fuentes {
+        for r in f.captura.filas("registros") {
+            if r.get("identity_status") != "VERIFICADA" || r.get("person_id").is_empty() {
+                continue;
+            }
+            let nombre = serde_json::from_str::<Value>(r.get("raw_json"))
+                .ok()
+                .and_then(|v| v["NOMBRE"].as_str().map(str::to_owned))
+                .unwrap_or_default();
+            salida.entry(causa_de(r)).or_default().insert((r.get("person_id").into(), nombre));
+        }
+    }
+    salida
+        .into_iter()
+        .map(|(c, p)| (c, p.into_iter().map(|(id, nombre)| Persona { id, nombre }).collect()))
+        .collect()
+}
+
+/// Historia por causa; `None` si ninguna consulta la trae.
+pub fn historia(i: &Importacion, causa: &Causa, corte: NaiveDate) -> Option<Historia> {
+    let mut tramites: Vec<Tramite> = Vec::new();
+    // (desde, hasta, completa, integral)
+    let mut periodos: Vec<(NaiveDate, NaiveDate, bool, bool)> = Vec::new();
+    let mut motivos = Vec::new();
+    let mut consultada = false;
+    for f in &i.fuentes {
+        for q in f.captura.filas("consultas").filter(|q| q.get("screen") == "historia_tramites") {
+            let filtro = filtros(q);
+            let id = &filtro["historia_causa"];
+            if q.get("source_system") != causa.0 || q.get("court_code") != causa.1 || id["cause_id"] != causa.2.as_str() {
+                continue;
+            }
+            consultada = true;
+            let nombre = format!("{} · {}", f.nombre, q.get("query_id"));
+            if !dia(q.get("captured_at")).is_some_and(|d| d <= corte) {
+                motivos.push(format!("{nombre}: capturada después del corte; no se usa."));
+                continue;
+            }
+            let extremo = |k: &str, columna: &str| dia(filtro["ventana"][k].as_str().unwrap_or(q.get(columna)));
+            let (desde, hasta) = (extremo("desde", "period_from"), extremo("hasta", "period_to"));
+            if !matches!(q.get("coverage"), "COMPLETA" | "PARCIAL") || desde.is_some_and(|d| corte < d) {
+                motivos.push(format!("{nombre}: lectura {} no utilizable al corte.", q.get("coverage")));
+                continue;
+            }
+            let completa = q.get("coverage") == "COMPLETA";
+            let integral = q.get("history_complete") == "true";
+            if let Some(hasta) = hasta {
+                // Una historia integral sin inicio declarado cubre todo lo anterior.
+                let desde = desde.or_else(|| integral.then_some(NaiveDate::MIN));
+                if let Some(desde) = desde {
+                    periodos.push((desde, hasta, completa, integral));
+                }
+            }
+            for t in f.captura.filas("historia_tramites").filter(|t| t.get("query_id") == q.get("query_id")) {
+                let Some(fecha) = dia(t.get("event_at")) else { continue };
+                let descripcion = t.get("description").trim();
+                if t.get("scope") != "CAUSA"
+                    || t.get("identity_status") != "CAUSA"
+                    || causa_de(t) != *causa
+                    || !dia(t.get("captured_at")).is_some_and(|d| d <= corte)
+                    || fecha > hasta.unwrap_or(corte).min(corte)
+                    || descripcion.is_empty()
+                {
+                    continue;
+                }
+                let nuevo = Tramite {
+                    fecha,
+                    folio: t.get("folio").trim().into(),
+                    descripcion: descripcion.into(),
+                    referencia: t.get("reference").into(),
+                    fuente: format!("{nombre} · historia_tramites {}", t.get("event_id")),
+                };
+                let repetido = tramites.iter().any(|x| {
+                    (x.fecha, &x.folio, &x.descripcion, &x.referencia) == (nuevo.fecha, &nuevo.folio, &nuevo.descripcion, &nuevo.referencia)
+                });
+                if !repetido {
+                    tramites.push(nuevo);
+                }
+            }
+        }
+    }
+    if !consultada {
+        return None;
+    }
+    // Período continuo de lecturas completas que llega más lejos.
+    let mut completos: Vec<_> = periodos.iter().filter(|p| p.2).copied().collect();
+    completos.sort();
+    let mut tramos: Vec<(NaiveDate, NaiveDate, bool)> = Vec::new();
+    for (desde, hasta, _, integral) in completos {
+        match tramos.last_mut() {
+            Some(t) if desde <= t.1.succ_opt().unwrap_or(t.1) => {
+                t.1 = t.1.max(hasta);
+                t.2 |= integral;
+            }
+            _ => tramos.push((desde, hasta, integral)),
+        }
+    }
+    let mejor = tramos.into_iter().max_by_key(|t| t.1);
+    let discordante = i.tramites().iter().any(|e| e.discordante && (&e.objeto[0], &e.objeto[1], &e.objeto[2]) == (&causa.0, &causa.1, &causa.2));
+    if discordante {
+        motivos.push("Un mismo trámite llegó con contenido distinto entre capturas.".into());
+    }
+    let (desde, hasta, completa, integral) = match mejor {
+        Some((d, h, integral)) => (Some(d), Some(h), !discordante, integral),
+        None => (periodos.iter().map(|p| p.0).min(), periodos.iter().map(|p| p.1).max(), false, false),
+    };
+    Some(Historia {
+        tramites,
+        integral,
+        completa,
+        desde: desde.filter(|d| *d != NaiveDate::MIN).or(desde),
+        hasta,
+        motivo: motivos.join(" "),
+    })
+}
+
+/// Bitácora por ingreso: intervenciones del Centro acreditadas por la revisión de Waffle.
+pub fn bitacoras(i: &Importacion, ingresos: &[ClaveIngreso], corte: NaiveDate) -> BTreeMap<ClaveIngreso, Bitacora> {
+    let mut salida: BTreeMap<ClaveIngreso, Bitacora> = ingresos.iter().map(|k| (k.clone(), Bitacora::default())).collect();
+    let mut advertidas: BTreeSet<ClaveIngreso> = BTreeSet::new();
+    for f in &i.fuentes {
+        let revision = Revision::al_corte(&f.captura, corte);
+        let con_aviso: BTreeSet<&str> = f
+            .captura
+            .filas("incidencias")
+            .filter(|x| x.get("code") == "BITACORA_ADVERTENCIA")
+            .map(|x| x.get("query_id"))
+            .collect();
+        for q in f.captura.filas("consultas").filter(|q| q.get("screen") == "bitacoras") {
+            let filtro = filtros(q);
+            for (k, b) in salida.iter_mut() {
+                let id = &filtro["remote_identity"];
+                if q.get("court_code") == k.tribunal && id["cause_id"] == k.causa.as_str() && id["ingreso_id"] == k.ingreso.as_str() {
+                    b.con_fuente = true;
+                    let avisos = filtro["revision_bitacoras"]["warnings"].as_u64().is_some_and(|n| n > 0);
+                    if avisos || con_aviso.contains(q.get("query_id")) {
+                        advertidas.insert(k.clone());
+                    }
+                }
+            }
+        }
+        for e in f.captura.filas("bitacoras") {
+            let (sistema, tribunal, causa) = causa_de(e);
+            let k = ClaveIngreso { sistema, tribunal, causa, ingreso: e.get("ingreso_id").into() };
+            let Some(b) = salida.get_mut(&k) else { continue };
+            b.con_fuente = true;
+            let Some(fecha) = dia(e.get("event_at")).filter(|d| *d <= corte) else { continue };
+            if !dia(e.get("captured_at")).is_some_and(|d| d <= corte) {
+                continue;
+            }
+            if e.get("identity_status") == "VERIFICADA" && revision.acredita_centro(e) {
+                b.intervenciones.push(Intervencion { fecha, fuente: format!("{} · bitacoras {}", f.nombre, e.get("event_id")) });
+            } else if !(e.get("origin") == "OTRO" && e.get("origin_verified") == "true") {
+                b.inciertas += 1;
+            }
+        }
+    }
+    for (k, b) in salida.iter_mut() {
+        b.intervenciones.sort_by(|a, z| (a.fecha, &a.fuente).cmp(&(z.fecha, &z.fuente)));
+        // El mismo evento en dos capturas cuenta una vez.
+        let identificador = |x: &Intervencion| x.fuente.rsplit(' ').next().unwrap_or_default().to_owned();
+        b.intervenciones.dedup_by(|a, z| a.fecha == z.fecha && identificador(a) == identificador(z));
+        let respuesta = i.cobertura(&Pregunta::Bitacora(k.clone()), corte);
+        b.completa = respuesta.estado >= Cobertura::VaciaComprobada && !advertidas.contains(k);
+    }
+    salida
+}
+
+/// Histórico de protección elegido para la persona.
+pub fn historico(i: &Importacion, persona: &ClavePersona, corte: NaiveDate) -> Option<Historico> {
+    struct Lectura {
+        rango: u8,
+        capturada: String,
+        cobertura: String,
+        programas: Vec<Programa>,
+    }
+    let mut lecturas = Vec::new();
+    for f in &i.fuentes {
+        for q in f.captura.filas("consultas").filter(|q| q.get("screen") == "historico_proteccion") {
+            let filtro = filtros(q);
+            if q.get("source_system") != persona.0
+                || q.get("court_code") != persona.1
+                || filtro["historico_persona"]["person_id"] != persona.2.as_str()
+                || !dia(q.get("captured_at")).is_some_and(|d| d <= corte)
+            {
+                continue;
+            }
+            let programas = f
+                .captura
+                .filas("historico_proteccion")
+                .filter(|h| h.get("query_id") == q.get("query_id"))
+                .map(|h| Programa {
+                    nombre: h.get("program_name").into(),
+                    egreso_fecha: h.get("egreso_date").into(),
+                    egreso_causal: h.get("egreso_cause").into(),
+                    pertenencia_verificada: h.get("ownership") == "VERIFICADA",
+                    fuente: format!("{} · historico_proteccion {}", f.nombre, h.get("historico_id")),
+                })
+                .collect();
+            let rango = match q.get("coverage") {
+                "COMPLETA" | "VACIA_COMPROBADA" => 3,
+                "PARCIAL" => 2,
+                _ => 0,
+            };
+            lecturas.push(Lectura { rango, capturada: q.get("captured_at").into(), cobertura: q.get("coverage").into(), programas });
+        }
+    }
+    let contenido = |l: &Lectura| {
+        let mut c: Vec<String> = l
+            .programas
+            .iter()
+            .map(|p| format!("{}|{}|{}|{}", p.nombre, p.egreso_fecha, p.egreso_causal, p.pertenencia_verificada))
+            .collect();
+        c.sort();
+        c
+    };
+    lecturas.sort_by(|a, b| (b.rango, &b.capturada).cmp(&(a.rango, &a.capturada)));
+    let discordante = lecturas.first().is_some_and(|m| {
+        lecturas.iter().skip(1).any(|o| (o.rango, &o.capturada) == (m.rango, &m.capturada) && contenido(o) != contenido(m))
+    });
+    lecturas.into_iter().next().map(|l| Historico { cobertura: l.cobertura, discordante, programas: l.programas })
+}

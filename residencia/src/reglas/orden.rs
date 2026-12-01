@@ -1,0 +1,409 @@
+//! Q (plan §5.2): ciclo de vida de las órdenes de búsqueda por causa y NNA atribuible.
+//!
+//! `posterior` y `orden_tramite` son los de `motor/historia.rs` de Waffle. A diferencia de su regla R11, un cierre
+//! sustentado solo en la cercanía no extingue la orden: queda como propuesta (D02 y D09).
+
+use crate::decision::Resultado;
+use crate::texto::{clave_waffle, normalizar};
+use crate::valor::Valor;
+use chrono::NaiveDate;
+
+#[derive(Clone, Debug)]
+pub struct Tramite {
+    pub fecha: NaiveDate,
+    pub folio: String,
+    pub descripcion: String,
+    pub referencia: String,
+    pub fuente: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Historia {
+    pub tramites: Vec<Tramite>,
+    /// La fuente declara historia integral (`history_complete`).
+    pub integral: bool,
+    /// Las consultas que cubren el período terminaron completas.
+    pub completa: bool,
+    /// Inicio del período cubierto sin huecos hasta `hasta`.
+    pub desde: Option<NaiveDate>,
+    pub hasta: Option<NaiveDate>,
+    /// Explicación de lo que falta, si algo falta.
+    pub motivo: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Persona {
+    pub id: String,
+    pub nombre: String,
+}
+
+/// Inventario de órdenes abiertas verificado en una entrega anterior.
+#[derive(Clone, Debug)]
+pub struct Inventario {
+    pub fecha: NaiveDate,
+    /// (persona, orden abierta).
+    pub abiertas: Vec<(String, Tramite)>,
+}
+
+pub struct Contexto {
+    pub corte: NaiveDate,
+    pub historia: Historia,
+    /// Personas verificadas de la causa.
+    pub personas: Vec<Persona>,
+    /// El operador confirmó que la causa tiene un único NNA.
+    pub unica_confirmada: Option<String>,
+    pub inventario: Option<Inventario>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Estado {
+    Abierta,
+    Cerrada { cierre: Tramite, fundamento: String },
+    /// Hay un cierre cuyo vínculo depende solo de la cercanía.
+    Propuesta { cierre: Tramite },
+    Conflicto { motivo: String },
+}
+
+#[derive(Clone, Debug)]
+pub struct Analizada {
+    pub orden: Tramite,
+    /// `None`: no se pudo atribuir a una persona.
+    pub persona: Option<String>,
+    pub estado: Estado,
+}
+
+pub struct Analisis {
+    pub ordenes: Vec<Analizada>,
+    /// Alertas de la causa (cierres sin orden, duplicados, cronologías contradictorias).
+    pub alertas: Vec<String>,
+    /// La cobertura permite descartar órdenes abiertas al corte.
+    pub suficiente: bool,
+    pub cobertura: String,
+    /// Período de historia que se leyó, para explicar un SI heredado.
+    pub periodo: String,
+}
+
+const ORDEN: &str = "orden de busqueda";
+const CIERRES: [&str; 2] = ["termino de busqueda", "deja sin efecto busqueda"];
+
+fn folio(t: &Tramite) -> Option<u64> {
+    t.folio.trim().parse().ok()
+}
+
+/// Por folio si ambos son numéricos; si no, por fecha en sentido estricto.
+fn posterior(a: &Tramite, b: &Tramite) -> bool {
+    match (folio(a), folio(b)) {
+        (Some(x), Some(y)) => x > y,
+        _ => a.fecha > b.fecha,
+    }
+}
+
+fn orden_tramite(t: &Tramite) -> (NaiveDate, Option<u64>) {
+    (t.fecha, folio(t))
+}
+
+fn dmy(d: NaiveDate) -> String {
+    d.format("%d-%m-%Y").to_string()
+}
+
+fn cita(t: &Tramite) -> String {
+    let f = if t.folio.is_empty() { "s/f" } else { &t.folio };
+    format!("{} de {} (folio {f})", t.descripcion, dmy(t.fecha))
+}
+
+/// Personas cuyo nombre completo aparece, como palabras enteras, en el trámite.
+fn mencionadas<'a>(c: &'a Contexto, t: &Tramite) -> Vec<&'a str> {
+    let texto = format!(" {} ", normalizar(&format!("{} {}", t.descripcion, t.referencia)));
+    c.personas
+        .iter()
+        .filter(|p| {
+            let nombre = normalizar(&p.nombre);
+            nombre.contains(' ') && texto.contains(&format!(" {nombre} "))
+        })
+        .map(|p| p.id.as_str())
+        .collect()
+}
+
+/// Persona atribuible: la única mencionada o, sin mención, la única confirmada por el operador.
+fn atribuida(c: &Contexto, t: &Tramite) -> Option<String> {
+    match mencionadas(c, t)[..] {
+        [unica] => Some(unica.into()),
+        [] => c.unica_confirmada.clone(),
+        _ => None,
+    }
+}
+
+/// Folios que el cierre cita expresamente.
+fn folios_citados(t: &Tramite) -> Vec<u64> {
+    let texto = normalizar(&t.referencia);
+    let palabras: Vec<&str> = texto.split(' ').collect();
+    palabras
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| **p == "FOLIO")
+        .filter_map(|(i, _)| palabras[i + 1..].iter().take(2).find_map(|p| p.parse().ok()))
+        .collect()
+}
+
+pub fn analizar(c: &Contexto) -> Analisis {
+    let h = &c.historia;
+    let mut tramites: Vec<&Tramite> = h.tramites.iter().filter(|t| t.fecha <= c.corte).collect();
+    tramites.sort_by_key(|t| orden_tramite(t));
+    // Las copias de un mismo trámite cuentan una vez.
+    let mismo = |a: &Tramite, b: &Tramite| {
+        a.fecha == b.fecha && a.folio == b.folio && clave_waffle(&a.descripcion) == clave_waffle(&b.descripcion) && a.referencia == b.referencia
+    };
+    tramites.dedup_by(|a, b| mismo(a, b));
+    let mut ordenes: Vec<Analizada> = Vec::new();
+    if let Some(inv) = &c.inventario {
+        ordenes.extend(inv.abiertas.iter().map(|(p, o)| Analizada { orden: o.clone(), persona: Some(p.clone()), estado: Estado::Abierta }));
+    }
+    for t in tramites.iter().filter(|t| clave_waffle(&t.descripcion) == ORDEN) {
+        if !ordenes.iter().any(|o| o.orden.fecha == t.fecha && o.orden.folio == t.folio) {
+            ordenes.push(Analizada { orden: (*t).clone(), persona: atribuida(c, t), estado: Estado::Abierta });
+        }
+    }
+    ordenes.sort_by_key(|o| orden_tramite(&o.orden));
+
+    let mut alertas = Vec::new();
+    for cierre in tramites.iter().filter(|t| CIERRES.contains(&clave_waffle(&t.descripcion).as_str())) {
+        aplicar_cierre(c, &mut ordenes, cierre, &mut alertas);
+    }
+
+    let hasta_corte = h.hasta.is_some_and(|x| x >= c.corte);
+    let continuo = c.inventario.as_ref().is_some_and(|inv| {
+        h.desde.is_some_and(|desde| inv.fecha.succ_opt().is_some_and(|s| desde <= s))
+    });
+    let suficiente = h.completa && hasta_corte && (h.integral || continuo);
+    let cobertura = if suficiente {
+        match (&c.inventario, h.integral) {
+            (_, true) => "Historia integral acreditada hasta el corte.".to_owned(),
+            (Some(inv), _) => format!("Inventario verificado al {} y períodos continuos hasta el corte.", dmy(inv.fecha)),
+            _ => String::new(),
+        }
+    } else {
+        let desde = h.desde.map_or("sin dato".into(), dmy);
+        let hasta = h.hasta.map_or("sin dato".into(), dmy);
+        format!(
+            "Cobertura insuficiente para descartar órdenes abiertas (período {desde} a {hasta}, lectura {}, sin historia integral ni inventario continuo). {}",
+            if h.completa { "completa" } else { "incompleta" },
+            h.motivo
+        )
+    };
+    let periodo = format!(
+        "La historia leída cubre {} a {}, lectura {}.",
+        h.desde.map_or("sin dato".into(), dmy),
+        h.hasta.map_or("sin dato".into(), dmy),
+        if h.completa { "completa" } else { "incompleta" }
+    );
+    Analisis { ordenes, alertas, suficiente, cobertura, periodo }
+}
+
+fn aplicar_cierre(c: &Contexto, ordenes: &mut [Analizada], cierre: &Tramite, alertas: &mut Vec<String>) {
+    // Folio y fecha que se contradicen: no se usa el cierre; las órdenes que alcanzaría quedan en conflicto.
+    let contradice = |o: &Tramite| {
+        matches!((folio(cierre), folio(o)), (Some(x), Some(y)) if (x > y && cierre.fecha < o.fecha) || (x < y && cierre.fecha > o.fecha))
+    };
+    let citados = folios_citados(cierre);
+    let persona = atribuida(c, cierre);
+    let previas: Vec<usize> = (0..ordenes.len()).filter(|&i| posterior(cierre, &ordenes[i].orden)).collect();
+    let dudosas: Vec<usize> = (0..ordenes.len())
+        .filter(|&i| contradice(&ordenes[i].orden) && (persona.is_none() || ordenes[i].persona == persona))
+        .collect();
+    if !dudosas.is_empty() {
+        let motivo = format!("El folio contradice la cronología: {}.", cita(cierre));
+        for i in dudosas {
+            ordenes[i].estado = Estado::Conflicto { motivo: motivo.clone() };
+        }
+        alertas.push(motivo);
+        return;
+    }
+    if previas.is_empty() {
+        // Mismo día sin folios comparables: no se sabe cuál va primero.
+        let simultaneas: Vec<usize> = (0..ordenes.len())
+            .filter(|&i| {
+                let o = &ordenes[i].orden;
+                o.fecha == cierre.fecha && (folio(o).is_none() || folio(cierre).is_none())
+            })
+            .collect();
+        if !simultaneas.is_empty() {
+            let motivo = format!("Orden y cierre del mismo día sin folios que permitan ordenarlos: {}.", cita(cierre));
+            for i in simultaneas {
+                ordenes[i].estado = Estado::Conflicto { motivo: motivo.clone() };
+            }
+            alertas.push(motivo);
+            return;
+        }
+        alertas.push(format!("Cierre sin orden anterior: {}.", cita(cierre)));
+        return;
+    }
+    let cerrada = |o: &Analizada| matches!(o.estado, Estado::Cerrada { .. } | Estado::Propuesta { .. });
+    // 1. Referencia expresa a la orden.
+    if !citados.is_empty() {
+        let hallada: Vec<usize> = previas.iter().copied().filter(|&i| folio(&ordenes[i].orden).is_some_and(|f| citados.contains(&f))).collect();
+        let [i] = hallada[..] else {
+            alertas.push(format!("El cierre cita un folio que no identifica una sola orden anterior: {}.", cita(cierre)));
+            return;
+        };
+        if cerrada(&ordenes[i]) {
+            alertas.push(format!("Segundo cierre sobre una orden ya cerrada o propuesta: {}.", cita(cierre)));
+        } else if persona.is_some() && ordenes[i].persona.is_some() && ordenes[i].persona != persona {
+            let motivo = format!("El cierre nombra a otra persona que la orden: {}.", cita(cierre));
+            ordenes[i].estado = Estado::Conflicto { motivo: motivo.clone() };
+            alertas.push(motivo);
+        } else {
+            let fundamento = format!("{} cita la {}", cita(cierre), cita(&ordenes[i].orden));
+            ordenes[i].estado = Estado::Cerrada { cierre: cierre.clone(), fundamento };
+        }
+        return;
+    }
+    // 2. Cierre atribuido y una sola orden posible para esa persona.
+    if let Some(p) = &persona {
+        let posibles: Vec<usize> = previas
+            .iter()
+            .copied()
+            .filter(|&i| ordenes[i].persona.as_ref().is_none_or(|x| x == p))
+            .collect();
+        if let [i] = posibles[..] {
+            if ordenes[i].persona.is_some() {
+                if cerrada(&ordenes[i]) {
+                    alertas.push(format!("Segundo cierre sobre una orden ya cerrada o propuesta: {}.", cita(cierre)));
+                } else {
+                    let fundamento = format!("{} es la única orden posible del NNA para {}", cita(&ordenes[i].orden), cita(cierre));
+                    ordenes[i].estado = Estado::Cerrada { cierre: cierre.clone(), fundamento };
+                }
+                return;
+            }
+        }
+        if posibles.is_empty() {
+            alertas.push(format!("Cierre sin orden anterior de la persona que nombra: {}.", cita(cierre)));
+            return;
+        }
+        proponer(ordenes, &posibles, cierre, alertas);
+        return;
+    }
+    proponer(ordenes, &previas, cierre, alertas);
+}
+
+/// Solo cercanía: la orden anterior de mayor fecha y folio queda propuesta; nunca se consume otra por descarte.
+fn proponer(ordenes: &mut [Analizada], posibles: &[usize], cierre: &Tramite, alertas: &mut Vec<String>) {
+    let Some(maximo) = posibles.iter().map(|&i| orden_tramite(&ordenes[i].orden)).max() else { return };
+    let cercanas: Vec<usize> = posibles.iter().copied().filter(|&i| orden_tramite(&ordenes[i].orden) == maximo).collect();
+    let [i] = cercanas[..] else {
+        let motivo = format!("Dos órdenes empatan como candidatas por cercanía para {}.", cita(cierre));
+        for i in cercanas {
+            ordenes[i].estado = Estado::Conflicto { motivo: motivo.clone() };
+        }
+        alertas.push(motivo);
+        return;
+    };
+    if matches!(ordenes[i].estado, Estado::Cerrada { .. } | Estado::Propuesta { .. }) {
+        alertas.push(format!("La candidata por cercanía está ya cerrada o propuesta; no se consume otra: {}.", cita(cierre)));
+        return;
+    }
+    alertas.push(format!("Cierre vinculado solo por cercanía (propuesta): {} cerraría {}.", cita(cierre), cita(&ordenes[i].orden)));
+    ordenes[i].estado = Estado::Propuesta { cierre: cierre.clone() };
+}
+
+const REGLA: &str = "Q · orden de búsqueda";
+
+pub fn resolver(c: &Contexto, a: &Analisis, persona: &str, base: &Valor, es_alta: bool) -> Resultado {
+    let si = || Valor::Texto("SI".into());
+    let no = || Valor::Texto("NO".into());
+    let h = &c.historia;
+    let propias: Vec<&Analizada> = a.ordenes.iter().filter(|o| o.persona.as_deref() == Some(persona)).collect();
+    let sin_atribuir: Vec<&Analizada> = a
+        .ordenes
+        .iter()
+        .filter(|o| o.persona.is_none() && !matches!(o.estado, Estado::Cerrada { .. }))
+        .collect();
+    // Vigencia: lectura completa desde la apertura (o inventario) hasta el corte.
+    let vigente = |o: &Analizada| {
+        let desde_inventario = c.inventario.as_ref().is_some_and(|i| {
+            i.abiertas.iter().any(|(_, x)| x.fecha == o.orden.fecha && x.folio == o.orden.folio)
+                && h.desde.is_some_and(|d| i.fecha.succ_opt().is_some_and(|s| d <= s))
+        });
+        h.completa
+            && h.hasta.is_some_and(|x| x >= c.corte)
+            && (h.integral || desde_inventario || h.desde.is_some_and(|d| d <= o.orden.fecha))
+    };
+    let mut acreditado = false;
+    let mut r = if let Some(o) = propias.iter().find(|o| matches!(o.estado, Estado::Abierta) && vigente(o)) {
+        acreditado = true;
+        let motivo = format!("Orden abierta al corte: {}.", cita(&o.orden));
+        let mut r = if base.texto().trim() == "SI" {
+            Resultado::conservar(base, REGLA, motivo)
+        } else {
+            Resultado::escribir(base, si(), REGLA, motivo)
+        };
+        r.propuesto = si();
+        r.con_fuentes([o.orden.fuente.clone()])
+    } else if let Some(o) = propias.iter().find(|o| !matches!(o.estado, Estado::Cerrada { .. })) {
+        let (propuesto, motivo) = match &o.estado {
+            Estado::Propuesta { cierre } => (no(), format!("Cierre dudoso por cercanía de {}: {}.", cita(&o.orden), cita(cierre))),
+            Estado::Conflicto { motivo } => (Valor::Vacio, format!("Orden en conflicto, {}: {motivo}", cita(&o.orden))),
+            _ => (si(), format!("Posible orden vigente sin cobertura que acredite su vigencia: {}. {}", cita(&o.orden), a.cobertura)),
+        };
+        Resultado::revisar(base, propuesto, REGLA, motivo).con_fuentes([o.orden.fuente.clone()])
+    } else if !sin_atribuir.is_empty() {
+        let lista = sin_atribuir.iter().map(|o| cita(&o.orden)).collect::<Vec<_>>().join("; ");
+        Resultado::revisar(base, Valor::Vacio, REGLA, format!("Orden sin atribución a un NNA en la causa: {lista}."))
+            .con_fuentes(sin_atribuir.iter().map(|o| o.orden.fuente.clone()))
+    } else if !propias.is_empty() {
+        let detalle: Vec<String> = propias
+            .iter()
+            .filter_map(|o| match &o.estado {
+                Estado::Cerrada { fundamento, .. } => Some(fundamento.clone()),
+                _ => None,
+            })
+            .collect();
+        let fuentes: Vec<String> = propias
+            .iter()
+            .flat_map(|o| {
+                let cierre = match &o.estado {
+                    Estado::Cerrada { cierre, .. } => Some(cierre.fuente.clone()),
+                    _ => None,
+                };
+                [Some(o.orden.fuente.clone()), cierre].into_iter().flatten()
+            })
+            .collect();
+        let motivo = format!("{}. {}", detalle.join("; "), a.cobertura);
+        let conflicto = a.alertas.iter().any(|x| x.contains("contradice") || x.contains("folio que no identifica"));
+        let r = if a.suficiente && !conflicto {
+            if base.texto().trim() == "NO" {
+                let mut r = Resultado::conservar(base, REGLA, motivo);
+                r.propuesto = no();
+                r
+            } else {
+                Resultado::escribir(base, no(), REGLA, motivo)
+            }
+        } else {
+            Resultado::revisar(base, no(), REGLA, format!("Cierres sin cobertura suficiente para escribir NO. {motivo}"))
+        };
+        r.con_fuentes(fuentes)
+    } else if base.texto().trim() == "SI" {
+        Resultado::conservar(base, REGLA, "Sin orden atribuible en las fuentes.").con_alerta(format!(
+            "SI heredado pendiente de verificación: el SI viene de la planilla o del listado manual, y los paquetes de este mes no muestran ninguna orden de búsqueda atribuida a esta persona ni su cierre. {} Se conserva el SI. Qué hacer: confirma en la causa si la orden sigue vigente; si ya no lo está, corrige Q a mano.",
+            a.periodo
+        ))
+    } else {
+        let motivo = if base.es_vacio() || es_alta {
+            "Sin antecedente para asignar valor."
+        } else {
+            "Sin orden atribuible; se conserva el valor previo."
+        };
+        Resultado::conservar(base, REGLA, motivo)
+    };
+    // Las alertas de la causa acompañan a quien tiene órdenes involucradas o un valor en revisión.
+    if !propias.is_empty() || !sin_atribuir.is_empty() {
+        for alerta in &a.alertas {
+            r = r.con_alerta(alerta.clone());
+        }
+    }
+    r.cobertura = if acreditado {
+        format!("Lectura suficiente para acreditar la vigencia de la orden hasta el corte ({}).", dmy(c.corte))
+    } else {
+        a.cobertura.clone()
+    };
+    r
+}

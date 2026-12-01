@@ -1,0 +1,284 @@
+//! Excel de control (plan §6.3). Se escribe sin Excel; permite reconstruir cada cambio y preparar el mes siguiente.
+
+use super::escribir_valor;
+use crate::corrida::{Corrida, Insumos};
+use crate::entrada::control::{INVENTARIO, RESUMEN, SIN_DESTINO, VINCULOS};
+use crate::entrada::plantilla::{es_hoja_catalogo, es_hoja_ordenes, rejilla, Columna};
+use crate::texto::{normalizar, nombre as nombre_cotejo};
+use crate::valor::Valor;
+use calamine::{open_workbook_auto, Reader};
+use rust_xlsxwriter::{Color, Format, Workbook, XlsxError};
+use std::collections::BTreeSet;
+use std::path::Path;
+
+pub const VERSION_REGLAS: &str = concat!("informe_residencia ", env!("CARGO_PKG_VERSION"), " · reglas 2026-12-01");
+
+fn t(s: impl Into<String>) -> Valor {
+    let s: String = s.into();
+    if s.is_empty() {
+        Valor::Vacio
+    } else {
+        Valor::Texto(s)
+    }
+}
+
+fn n(x: usize) -> Valor {
+    Valor::Numero(x as f64)
+}
+
+/// Una tabla con encabezado fijo y filtro.
+fn tabla(libro: &mut Workbook, nombre: &str, titulos: &[&str], filas: &[Vec<Valor>]) -> Result<(), XlsxError> {
+    let cabecera = Format::new().set_bold().set_background_color(Color::RGB(0x1F4E78)).set_font_color(Color::White).set_text_wrap();
+    let h = libro.add_worksheet();
+    h.set_name(nombre)?;
+    for (c, titulo) in titulos.iter().enumerate() {
+        h.write_string_with_format(0, c as u16, *titulo, &cabecera)?;
+        let ancho = if matches!(*titulo, "MOTIVO" | "DETALLE" | "MENSAJE" | "FUENTES" | "VALOR" | "FILTROS") { 70.0 } else { 18.0 };
+        h.set_column_width(c as u16, ancho)?;
+    }
+    for (r, fila) in filas.iter().enumerate() {
+        for (c, v) in fila.iter().enumerate() {
+            escribir_valor(h, r as u32 + 1, c as u16, v, None)?;
+        }
+    }
+    h.set_freeze_panes(1, 0)?;
+    h.autofilter(0, 0, filas.len() as u32, titulos.len() as u16 - 1)?;
+    Ok(())
+}
+
+/// Copia una hoja auxiliar conservando posiciones, textos, números y fechas.
+fn auxiliar(libro: &mut Workbook, nombre: &str, filas: &[Vec<Valor>]) -> Result<(), XlsxError> {
+    let negrita = Format::new().set_bold().set_text_wrap();
+    let h = libro.add_worksheet();
+    h.set_name(nombre)?;
+    for (r, fila) in filas.iter().enumerate() {
+        for (c, v) in fila.iter().enumerate() {
+            escribir_valor(h, r as u32, c as u16, v, (r == 0).then_some(&negrita))?;
+        }
+    }
+    let columnas = filas.iter().map(Vec::len).max().unwrap_or(0);
+    for c in 0..columnas {
+        h.set_column_width(c as u16, 22.0)?;
+    }
+    if !filas.is_empty() {
+        h.set_freeze_panes(1, 0)?;
+    }
+    Ok(())
+}
+
+/// Fila (de Excel) del listado manual que corresponde a una persona de la causa.
+fn fila_manual(c: &Corrida, nombre: &str, rit: &str) -> String {
+    let Some((ordenes, _)) = &c.ordenes else { return String::new() };
+    let nombre = nombre_cotejo(nombre);
+    let rit = normalizar(rit);
+    if nombre.is_empty() {
+        return String::new();
+    }
+    ordenes
+        .filas
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter(|(_, f)| {
+            f.iter().any(|v| nombre_cotejo(&v.texto()) == nombre) && (rit.is_empty() || f.iter().any(|v| normalizar(&v.texto()) == rit))
+        })
+        .map(|(i, _)| (i + 1).to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Hojas de la base que no son operativas ni las dos auxiliares: el operativo no las lleva y aquí se conservan.
+fn otras_hojas(insumos: &Insumos) -> Result<Vec<(String, Vec<Vec<Valor>>)>, String> {
+    let mut libro = open_workbook_auto(&insumos.base.ruta).map_err(|e| format!("No se pudo releer la base: {e}"))?;
+    let mut salida = Vec::new();
+    for nombre in libro.sheet_names() {
+        let operativa = insumos.base.hojas.iter().any(|h| h.nombre == nombre);
+        if operativa || es_hoja_ordenes(&nombre) || es_hoja_catalogo(&nombre) {
+            continue;
+        }
+        let filas = libro.worksheet_range(&nombre).map(|r| rejilla(&r)).map_err(|e| format!("Hoja «{nombre}»: {e}"))?;
+        salida.push((nombre, filas));
+    }
+    Ok(salida)
+}
+
+pub fn escribir(
+    insumos: &Insumos,
+    c: &Corrida,
+    entrega: &str,
+    operativo: &str,
+    huella_operativo: &str,
+    ruta: &Path,
+) -> Result<(), String> {
+    let mut libro = Workbook::new();
+    let otras = otras_hojas(insumos)?;
+    armar(&mut libro, c, entrega, operativo, huella_operativo, &insumos.huella_base, &otras)
+        .map_err(|e| format!("No se pudo armar el control: {e}"))?;
+    let datos = libro.save_to_buffer().map_err(|e| format!("No se pudo guardar el control: {e}"))?;
+    super::crear_nuevo(ruta, &datos)
+}
+
+/// Filas de la hoja Resumen, comunes al control y al informe. El informe no puede traer su propia huella.
+pub fn resumen(c: &Corrida, entrega: &str, operativo: &str, huella_operativo: Option<&str>, huella_base: &str) -> Vec<Vec<Valor>> {
+    let con_si = c.filas.iter().filter(|f| f.valores.get(&Columna::Orden).is_some_and(|v| v.texto().trim().eq_ignore_ascii_case("SI"))).count();
+    let ingresos = c.filas.iter().filter_map(|f| f.clave.as_ref()).collect::<BTreeSet<_>>().len();
+    let personas = c
+        .filas
+        .iter()
+        .map(|f| f.valores.get(&Columna::Rut).map(|v| crate::texto::rut(&v.texto())).unwrap_or_default())
+        .filter(|r| !r.is_empty())
+        .collect::<BTreeSet<_>>()
+        .len();
+    let mut resumen = vec![
+        vec![t("Identificador de entrega"), t(entrega)],
+        vec![t("Corte confirmado"), t(c.corte.format("%d-%m-%Y").to_string())],
+        vec![t("Versión de reglas"), t(VERSION_REGLAS)],
+        vec![t("Operativo emitido"), t(operativo)],
+        vec![t("Huella SHA-256 del operativo"), t(huella_operativo.unwrap_or("Ver el control asociado: el informe no puede contener su propia huella."))],
+        vec![t("Huella SHA-256 de la base"), t(huella_base)],
+    ];
+    for r in &c.recuentos {
+        let h = r.estado.titulo();
+        for (campo, valor) in [("base", r.base), ("altas", r.altas), ("traslados entrantes", r.entrantes), ("traslados salientes", r.salientes), ("final", r.finales)] {
+            resumen.push(vec![t(format!("{h}: {campo}")), n(valor)]);
+        }
+    }
+    for (campo, valor) in [
+        ("Filas con SI en Q", con_si),
+        ("Personas distintas (RUT) en el operativo", personas),
+        ("Ingresos identificados", ingresos),
+        ("Órdenes analizadas", c.hallazgos.len()),
+        ("Celdas modificadas", c.decisiones.iter().filter(|d| d.resultado.cambia()).count()),
+        ("Alertas", c.alertas.len()),
+        ("Registros sin vincular", c.pendientes.len()),
+    ] {
+        resumen.push(vec![t(campo), n(valor)]);
+    }
+    for (a, origen) in [&c.ordenes, &c.catalogo].into_iter().flatten() {
+        resumen.push(vec![t(format!("Versión usada de «{}»", a.nombre)), t(format!("{origen:?}"))]);
+    }
+    resumen.push(vec![t("Leyenda · rojo claro"), t("Orden de búsqueda vigente o SI heredado (ver Alertas). Tiene prioridad.")]);
+    resumen.push(vec![t("Leyenda · amarillo"), t("SOLO EN INFORME: no aparece en un listado comparable. No acredita egreso.")]);
+    for f in &c.filas {
+        if f.motivos_color.len() > 1 || f.motivos_color.iter().any(|m| m.contains("HEREDADO")) {
+            resumen.push(vec![t(format!("Resaltado {} fila {}", f.estado.titulo(), f.fila)), t(f.motivos_color.join(" + "))]);
+        }
+    }
+    resumen.extend(c.fuentes.iter().map(|f| vec![t("Fuente"), t(f.clone())]));
+    resumen
+}
+
+fn armar(
+    libro: &mut Workbook,
+    c: &Corrida,
+    entrega: &str,
+    operativo: &str,
+    huella_operativo: &str,
+    huella_base: &str,
+    otras: &[(String, Vec<Vec<Valor>>)],
+) -> Result<(), XlsxError> {
+    let resumen = resumen(c, entrega, operativo, Some(huella_operativo), huella_base);
+    tabla(libro, RESUMEN, &["CAMPO", "VALOR"], &resumen)?;
+
+    let cobertura: Vec<Vec<Valor>> = c.cobertura.iter().map(|f| f.iter().map(|v| t(v.clone())).collect()).collect();
+    tabla(libro, "Cobertura", &["ARCHIVO", "CONSULTA O DESTINO", "PANTALLA O CAMPO", "PESTAÑA", "TRIBUNAL", "MODALIDAD", "COBERTURA", "CAPTURADA", "DESDE", "HASTA", "FILTROS", "PÁGINAS", "ESPERADAS", "ERROR"], &cobertura)?;
+
+    let cambios: Vec<Vec<Valor>> = c
+        .decisiones
+        .iter()
+        .map(|d| {
+            let r = &d.resultado;
+            vec![
+                t(d.origen.map_or("", |o| o.0.titulo())),
+                d.origen.map_or(Valor::Vacio, |o| n(o.1 as usize)),
+                t(d.destino.0.titulo()),
+                n(d.destino.1 as usize),
+                t(d.referencia.clone()),
+                t(d.campo.clone()),
+                t(r.accion.titulo()),
+                r.previo.clone(),
+                r.propuesto.clone(),
+                r.aplicado.clone(),
+                t(r.regla.clone()),
+                t(r.motivo.clone()),
+                t(r.cobertura.clone()),
+                t(r.fuentes.join("; ")),
+                t(d.clave.as_ref().map_or(String::new(), |k| format!("{}/{}/{}/{}", k.sistema, k.tribunal, k.causa, k.ingreso))),
+            ]
+        })
+        .collect();
+    tabla(libro, "Cambios", &["HOJA ORIGEN", "FILA ORIGEN", "HOJA FINAL", "FILA FINAL", "REFERENCIA", "CAMPO", "ACCIÓN", "VALOR PREVIO", "VALOR PROPUESTO", "VALOR APLICADO", "REGLA", "MOTIVO", "COBERTURA", "FUENTES", "CLAVE"], &cambios)?;
+
+    let lugar = |x: Option<(crate::entrada::plantilla::Estado, u32)>| t(x.map_or(String::new(), |(e, f)| format!("{} fila {f}", e.titulo())));
+    let cotejos: Vec<Vec<Valor>> = c.cotejos.iter().map(|x| vec![t(x.tipo), lugar(x.origen), lugar(x.destino), t(x.detalle.clone())]).collect();
+    tabla(libro, "Cotejos", &["TIPO", "ORIGEN", "DESTINO", "DETALLE"], &cotejos)?;
+
+    let alertas: Vec<Vec<Valor>> = c
+        .alertas
+        .iter()
+        .map(|a| vec![t(a.codigo), t("PENDIENTE"), lugar(a.destino), t(a.referencia.clone()), t(a.mensaje.clone())])
+        .collect();
+    tabla(libro, "Alertas", &["MOTIVO", "ESTADO", "DESTINO", "REFERENCIA", "MENSAJE"], &alertas)?;
+
+    let hallazgos: Vec<Vec<Valor>> = c
+        .hallazgos
+        .iter()
+        .enumerate()
+        .map(|(i, h)| {
+            vec![
+                t(format!("ORD-{:04}", i + 1)), t(format!("{}/{}/{}", h.causa.0, h.causa.1, h.causa.2)), t(h.rit.clone()),
+                t(h.persona.clone()), t(h.nombre.clone()), t(h.orden.clone()), t(h.estado.clone()), t(h.cierre.clone()),
+                t(fila_manual(c, &h.nombre, &h.rit)), t(h.detalle.clone()), t(h.fuentes.clone()),
+            ]
+        })
+        .collect();
+    tabla(libro, "Órdenes", &["CLAVE", "CAUSA", "RIT", "PERSONA", "NOMBRE", "ORDEN", "ESTADO", "CIERRE", "FILA EN LISTADO MANUAL", "DETALLE", "FUENTES"], &hallazgos)?;
+
+    for (a, _) in [&c.ordenes, &c.catalogo].into_iter().flatten() {
+        auxiliar(libro, &a.nombre, &a.filas)?;
+    }
+    for (nombre, filas) in otras {
+        // Una hoja heredada no puede llamarse como una de este control.
+        let reservado = [RESUMEN, "Cobertura", "Cambios", "Cotejos", "Alertas", "Órdenes", VINCULOS, INVENTARIO, SIN_DESTINO];
+        if !reservado.iter().any(|r| normalizar(r) == normalizar(nombre)) {
+            auxiliar(libro, nombre, filas)?;
+        }
+    }
+
+    let vinculos: Vec<Vec<Valor>> = c
+        .vinculos
+        .iter()
+        .map(|(v, destino)| {
+            let k = &v.clave;
+            vec![
+                t(k.sistema.clone()), t(k.tribunal.clone()), t(k.causa.clone()), t(k.ingreso.clone()), t(destino.0.titulo()),
+                n(destino.1 as usize), t(v.ids.nombre.clone()), t(v.ids.rut.clone()), t(v.ids.rit.clone()), t(v.ids.residencia.clone()),
+            ]
+        })
+        .collect();
+    tabla(libro, VINCULOS, &["SISTEMA", "TRIBUNAL", "CAUSA", "INGRESO", "HOJA", "FILA", "NOMBRE", "RUT", "RIT", "RESIDENCIA"], &vinculos)?;
+
+    let inventario: Vec<Vec<Valor>> = c
+        .inventario
+        .iter()
+        .map(|e| {
+            let o = e.orden.as_ref();
+            vec![
+                t(e.causa.0.clone()), t(e.causa.1.clone()), t(e.causa.2.clone()), t(e.persona.clone()), Valor::Fecha(e.fecha),
+                o.map_or(Valor::Vacio, |o| Valor::Fecha(o.fecha)), t(o.map_or("", |o| &o.folio)), t(o.map_or("", |o| &o.descripcion)),
+                t(o.map_or("", |o| &o.referencia)),
+            ]
+        })
+        .collect();
+    tabla(libro, INVENTARIO, &["SISTEMA", "TRIBUNAL", "CAUSA", "PERSONA", "FECHA INVENTARIO", "FECHA ORDEN", "FOLIO", "DESCRIPCIÓN", "REFERENCIA"], &inventario)?;
+
+    let sin_destino: Vec<Vec<Valor>> = c
+        .sin_destino
+        .iter()
+        .map(|x| {
+            vec![t(x.ids.nombre.clone()), t(x.ids.rut.clone()), t(x.ids.rit.clone()), t(x.ids.residencia.clone()), t(x.hoja_origen.clone()), t(x.columna.clone()), x.valor.clone()]
+        })
+        .collect();
+    tabla(libro, SIN_DESTINO, &["NOMBRE", "RUT", "RIT", "RESIDENCIA", "HOJA ORIGEN", "COLUMNA", "VALOR"], &sin_destino)?;
+    Ok(())
+}

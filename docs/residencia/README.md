@@ -1,6 +1,6 @@
 # Proyecto Residencia
 
-Esta carpeta reúne el diseño para generar el Informe de Residencia CSMP a partir de una planilla base y los paquetes de Waffle. La entrega mensual comprende un Excel operativo con **Cumplimiento y Espera** y un **Excel de control** con cambios, alertas, listado manual de órdenes y catálogo de residencias.
+Esta carpeta reúne el diseño para generar el Informe de Residencia CSMP a partir de una planilla base y los paquetes de Waffle. La entrega mensual comprende un Excel operativo con **Cumplimiento, Espera y Resumen** y un **Excel de control** con cambios, alertas, listado manual de órdenes y catálogo de residencias.
 
 | Si necesitas… | Documento |
 | --- | --- |
@@ -16,4 +16,4 @@ La rama parte del commit `d2c245eeae4e0f14548a0a6b548ab053969dca05`. El análisi
 
 Para empezar, preparar una plantilla ficticia con una causa compartida, dos ingresos de un mismo NNA, una nota en W y una justificación exclusiva de Espera. En **T02**, utilizarla para verificar que la nota sigue a su registro al moverlo y que los campos manuales se recuperan al mes siguiente. El ejemplo de la sección 8 del plan detalla los valores esperados por fila.
 
-La implementación y el piloto están pendientes. Los documentos utilizan estructura de planilla y casos ficticios para que el equipo pueda continuar sin datos personales.
+Hay un prototipo para pruebas de usuario en [`residencia/`](../../residencia/README.md) y el piloto está pendiente: ver la [bitácora de ejecución y traspaso](./EJECUCION_20261201.md). Los documentos utilizan estructura de planilla y casos ficticios para que el equipo pueda continuar sin datos personales.

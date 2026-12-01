@@ -1,0 +1,142 @@
+//! Control de la entrega anterior (plan §6.3, «Segundo mes»). El formato lo escribe `salida::control`.
+
+use super::plantilla::{es_hoja_catalogo, es_hoja_ordenes, rejilla, Auxiliar};
+use super::waffle::ClaveIngreso;
+use crate::reglas::orden::Tramite;
+use crate::texto::normalizar;
+use crate::valor::Valor;
+use calamine::{open_workbook_auto, Reader};
+use chrono::NaiveDate;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+pub const RESUMEN: &str = "Resumen";
+pub const VINCULOS: &str = "Vínculos";
+pub const INVENTARIO: &str = "Inventario órdenes";
+pub const SIN_DESTINO: &str = "Campos sin destino";
+
+/// Datos de una fila entregada, para revalidar el vínculo el mes siguiente.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Identificadores {
+    pub nombre: String,
+    pub rut: String,
+    pub rit: String,
+    pub residencia: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct VinculoPrevio {
+    pub clave: ClaveIngreso,
+    pub ids: Identificadores,
+}
+
+#[derive(Clone, Debug)]
+pub struct EntradaInventario {
+    /// Sistema, tribunal, causa.
+    pub causa: (String, String, String),
+    pub persona: String,
+    pub fecha: NaiveDate,
+    /// `None`: verificado sin órdenes abiertas.
+    pub orden: Option<Tramite>,
+}
+
+/// Valor que no tenía columna en la hoja de destino de un traslado.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CampoSinDestino {
+    pub ids: Identificadores,
+    pub hoja_origen: String,
+    pub columna: String,
+    pub valor: Valor,
+}
+
+#[derive(Debug, Default)]
+pub struct ControlPrevio {
+    pub resumen: BTreeMap<String, String>,
+    pub vinculos: Vec<VinculoPrevio>,
+    pub inventario: Vec<EntradaInventario>,
+    pub sin_destino: Vec<CampoSinDestino>,
+    pub ordenes: Option<Auxiliar>,
+    pub catalogo: Option<Auxiliar>,
+}
+
+pub fn leer(ruta: &Path) -> Result<ControlPrevio, String> {
+    let mut libro = open_workbook_auto(ruta).map_err(|e| format!("No se pudo abrir el control anterior: {e}"))?;
+    let nombres = libro.sheet_names();
+    let mut filas = |nombre: &str| -> Result<Vec<Vec<Valor>>, String> {
+        libro.worksheet_range(nombre).map(|r| rejilla(&r)).map_err(|e| format!("Control anterior, hoja «{nombre}»: {e}"))
+    };
+    // Cada fila como encabezado normalizado → valor.
+    let mut registros = |nombre: &str| -> Result<Vec<BTreeMap<String, Valor>>, String> {
+        if !nombres.iter().any(|n| n == nombre) {
+            return Err(format!("El archivo no es un control de esta aplicación: falta la hoja «{nombre}»."));
+        }
+        let f = filas(nombre)?;
+        let Some((encabezado, resto)) = f.split_first() else { return Ok(Vec::new()) };
+        Ok(resto
+            .iter()
+            .map(|fila| {
+                encabezado
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| (normalizar(&t.texto()), fila.get(i).cloned().unwrap_or_default()))
+                    .collect()
+            })
+            .collect())
+    };
+    let texto = |r: &BTreeMap<String, Valor>, k: &str| r.get(&normalizar(k)).map(Valor::texto).unwrap_or_default();
+    let ids = |r: &BTreeMap<String, Valor>| Identificadores {
+        nombre: texto(r, "NOMBRE"),
+        rut: texto(r, "RUT"),
+        rit: texto(r, "RIT"),
+        residencia: texto(r, "RESIDENCIA"),
+    };
+    let mut c = ControlPrevio::default();
+    for r in registros(RESUMEN)? {
+        c.resumen.insert(texto(&r, "CAMPO"), texto(&r, "VALOR"));
+    }
+    c.vinculos = registros(VINCULOS)?
+        .iter()
+        .map(|r| VinculoPrevio {
+            clave: ClaveIngreso {
+                sistema: texto(r, "SISTEMA"),
+                tribunal: texto(r, "TRIBUNAL"),
+                causa: texto(r, "CAUSA"),
+                ingreso: texto(r, "INGRESO"),
+            },
+            ids: ids(r),
+        })
+        .collect();
+    for r in registros(INVENTARIO)? {
+        let fecha = |k: &str| r.get(&normalizar(k)).and_then(Valor::fecha);
+        let Some(verificado) = fecha("FECHA INVENTARIO") else { continue };
+        let orden = fecha("FECHA ORDEN").map(|f| Tramite {
+            fecha: f,
+            folio: texto(&r, "FOLIO"),
+            descripcion: texto(&r, "DESCRIPCIÓN"),
+            referencia: texto(&r, "REFERENCIA"),
+            fuente: format!("inventario del control anterior ({})", verificado.format("%d-%m-%Y")),
+        });
+        c.inventario.push(EntradaInventario {
+            causa: (texto(&r, "SISTEMA"), texto(&r, "TRIBUNAL"), texto(&r, "CAUSA")),
+            persona: texto(&r, "PERSONA"),
+            fecha: verificado,
+            orden,
+        });
+    }
+    c.sin_destino = registros(SIN_DESTINO)?
+        .iter()
+        .map(|r| CampoSinDestino {
+            ids: ids(r),
+            hoja_origen: texto(r, "HOJA ORIGEN"),
+            columna: texto(r, "COLUMNA"),
+            valor: r.get("VALOR").cloned().unwrap_or_default(),
+        })
+        .collect();
+    let mut auxiliar = |es: fn(&str) -> bool| -> Result<Option<Auxiliar>, String> {
+        let Some(nombre) = nombres.iter().find(|n| es(n) && *n != INVENTARIO) else { return Ok(None) };
+        Ok(Some(Auxiliar { nombre: nombre.clone(), filas: filas(nombre)? }))
+    };
+    c.ordenes = auxiliar(es_hoja_ordenes)?;
+    c.catalogo = auxiliar(es_hoja_catalogo)?;
+    Ok(c)
+}

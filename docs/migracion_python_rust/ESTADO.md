@@ -117,4 +117,4 @@ Se comparan todas las filas y su multiplicidad, los encabezados y el alcance. El
 
 ## Proyecto Residencia
 
-La rama `Residencia` reúne el [plan de ejecución y sus antecedentes](../residencia/README.md). El desarrollo comienza con las tareas T01 y T02 del plan.
+La rama `Residencia` reúne el [plan](../residencia/README.md) y el prototipo Windows para pruebas de usuario. La [guía de operación](../../residencia/docs/operacion.md) describe la demostración y la prueba con una copia de la plantilla institucional. La [bitácora](../residencia/EJECUCION_20261201.md) registra los últimos cambios y los criterios que quedan pendientes de aceptación.

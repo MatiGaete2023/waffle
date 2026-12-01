@@ -11,11 +11,11 @@
 
 ## 1. Qué debe poder hacer el usuario
 
-Una persona encargada del informe abre la última planilla institucional, incorpora uno o varios paquetes descargados por Waffle, confirma la fecha de corte, revisa las diferencias y guarda dos libros nuevos. Cada cambio debe poder explicarse hasta la fila o el evento que lo originó. **La unidad de la planilla es el ingreso residencial.** Una causa puede incluir varios NNA y un NNA puede tener varios ingresos en la misma causa. Una bitácora pertenece a un ingreso.
+Una persona encargada del informe abre la última planilla institucional, incorpora uno o varios paquetes descargados por Waffle, revisa la fecha de corte tomada del paquete y las diferencias y guarda dos libros nuevos. Cada cambio debe poder explicarse hasta la fila o el evento que lo originó. **La unidad de la planilla es el ingreso residencial.** Una causa puede incluir varios NNA y un NNA puede tener varios ingresos en la misma causa. Una bitácora pertenece a un ingreso.
 
 | Entrega del flujo mensual | Contenido y condición de aceptación |
 | --- | --- |
-| Planilla de Residencia | Exactamente `CUMPLIMIENTO` y `ESPERA`, en el orden, con los encabezados y con el formato de la plantilla revisada. Conserva datos manuales, altas, traslados, ficha individual y filas pendientes de revisión. Resalta el registro con orden de búsqueda vigente. |
+| Planilla de Residencia | `CUMPLIMIENTO`, `ESPERA` y una hoja aparte `Resumen`, en ese orden, con los encabezados y con el formato de la plantilla revisada. Conserva datos manuales, altas, traslados, ficha individual y filas pendientes de revisión. Resalta el registro con orden de búsqueda vigente. |
 | Excel de control | Corte, cobertura, incidencias, decisiones, diferencias por campo, alertas, cotejos y antecedentes manuales. Incluye el listado de órdenes y el catálogo de residencias y cupos utilizado. Permite preparar el siguiente informe mensual. |
 
 **Alcance de esta entrega de diseño.** Las decisiones funcionales de la sección 3 ya están resueltas. La arquitectura de escritorio en Rust, el mecanismo para escribir Excel, los nombres de las hojas de control y las estimaciones son propuestas de implementación. El descargador sigue siendo un productor independiente. El procesamiento previsto es local y parte de archivos ya entregados. La historia de causa, los escritos, calendarios y documentos no agregan por sí mismos columnas a la planilla.
@@ -36,13 +36,17 @@ Una persona encargada del informe abre la última planilla institucional, incorp
 | D03 · 3A | Escribir `NO` solo con cierre atribuible y cobertura suficiente para descartar otras órdenes abiertas al corte. | P05–P08 |
 | D04 · 4A | La vigencia del histórico complementa la regla anterior de ficha ambulatoria. Las seis siglas aceptadas son AFT, PRM, PRI, PDC, PEE y PPF. | P09, P10 |
 | D05 · 5A y aclaración | W es la última intervención acreditada del Centro para el ingreso de la fila, en cualquiera de las tres etapas. Mantener una fecha previa más reciente. | P11, P12 |
-| D06 · 6B | H recibe el nacimiento válido. I contiene años cumplidos al corte confirmado. Guardar la edad informada por la fuente en el control. | P13 |
-| D07 · 7A | Dos libros finales. El operativo lleva las dos hojas de estado y el control reúne los informes y alertas. | P15–P18 |
+| D06 · 6B | H recibe el nacimiento válido. I contiene años cumplidos al corte. Guardar la edad informada por la fuente en el control. | P13 |
+| D07 · 7A | Dos libros finales. El operativo lleva las dos hojas de estado y una hoja Resumen. El control reúne los informes y alertas y conserva su propio Resumen. | P15–P18 |
 | D08 · plantilla aportada | Conservar el formato de la plantilla institucional y trabajar sobre una copia. | P14–P17 |
 | D09 · 9A | Si solo la cercanía sustenta un cierre dudoso, proponerlo en el control y conservar Q. D09 precisa el efecto que D02 puede tener sobre la celda. | P06–P08 |
-| D10 · 10A | Sugerir el corte de los paquetes, permitir corregirlo y exigir confirmación explícita antes de exportar. Guardar la fecha elegida. | P03, P18 |
+| D10 · 10A | Usar la fecha civil de captura del paquete. Si hay fechas distintas, usar la más reciente y mostrar las fechas y el efecto en la cobertura. Solo en modo exclusivamente Excel se escribe y confirma el corte. | P03, P18 |
 | D11 · 11A | Llevar el listado de órdenes al control, preservando sus campos manuales y distinguiendo los hallazgos automáticos. | P16, P17 |
 | D12 · 12A | Usar el catálogo y copiar al control la versión utilizada, incluidos sus datos de cupos. | P14, P16, P17 |
+
+> **Decisión posterior del usuario (01-dic-2026), que modifica D10 y el punto 1 de §4.3:** con paquetes de Waffle la
+> fecha de corte es siempre la del paquete (la captura más reciente si hubiera varias); no se corrige ni se confirma
+> aparte. La ruta de solo Excel, sin paquete, mantiene la fecha escrita y confirmada.
 
 ## 4. Entradas, identidad y fechas
 
@@ -74,11 +78,11 @@ Al importar por primera vez, la planilla carece del ID de ingreso. Un ID verific
 
 ### 4.3 Corte, cobertura y superposición
 
-1. Agrupar consultas por sistema, tribunal, modalidad, estado, objeto consultado y filtros. Mostrar fechas, intervalo declarado, cobertura y páginas. Proponer el fin de período común cuando exista. En su ausencia, mostrar la fecha de captura pertinente como sugerencia identificada. Ante fechas divergentes mostrar todas y solicitar una elección explícita.
+1. Agrupar consultas por sistema, tribunal, modalidad, estado, objeto consultado y filtros. Mostrar fechas, intervalo declarado, cobertura y páginas. Tomar el corte de la captura admitida más reciente y mostrar todas las fechas si divergen. El período declarado de cada consulta sirve para evaluar la cobertura.
 2. Trabajar en días civiles del origen, respetando la zona declarada. Convertir la fecha elegida a un único tipo de día en Rust. Filtrar eventos posteriores al corte y respetar las restricciones del motor para usar observaciones al corte. Una observación capturada después del corte no prueba por sí sola cuál era el estado en una fecha anterior.
 3. Calcular la cobertura **por pregunta**. Un listado completo de Cumplimiento no acredita historia completa de una causa ni bitácora completa de un ingreso. Para descartar órdenes abiertas se necesita una historia con período y contexto suficientes, sin vacíos relevantes, que cubra la orden investigada, posibles órdenes anteriores pendientes y los cierres hasta el corte. Registrar por qué se consideró suficiente. Si la fuente no permite demostrarlo, conservar Q y alertar.
 4. Deduplicar copias idénticas del mismo ZIP por huella. Para eventos repetidos entre capturas, verificar objeto, fecha, tipo y folio/referencia además del identificador disponible. Conservar ambas procedencias para un evento equivalente. Dos hechos que podrían ser distintos quedan en revisión. Las consultas complementarias pueden sumarse cuando sus ámbitos son compatibles. Las fotografías discordantes del mismo objeto y período se señalan y se suspende únicamente la inferencia afectada.
-5. Mantener tres conceptos en todas las salidas: `valor previo`, `valor propuesto` y `decisión aplicada`. Una celda vacía por falta de evidencia, una fuente no consultada y un `NO` acreditado producen resultados distintos. Si el usuario cambia el corte o retira una captura, invalidar la vista previa y recalcular antes de exportar.
+5. Mantener tres conceptos en todas las salidas: `valor previo`, `valor propuesto` y `decisión aplicada`. Una celda vacía por falta de evidencia, una fuente no consultada y un `NO` acreditado producen resultados distintos. Si el usuario cambia el corte en modo Excel o retira una captura, invalidar la vista previa y recalcular antes de exportar.
 
 ## 5. Motor de cotejo y reglas de escritura
 
@@ -92,6 +96,14 @@ Al importar por primera vez, la planilla carece del ID de ingreso. Un ID verific
 6. **Ausencias y formato.** Conservar todas las filas originales aún no enlazadas. Cuando el listado es comparable, aplicar la prueba histórica de presencia residencial (RUT utilizable o, si falta, nombre y tribunal) para distinguir `SOLO EN INFORME` de un cotejo ambiguo. Con cobertura insuficiente registrar `NO COMPARABLE`. Una ausencia en el listado no acredita egreso. Renumerar por hoja, mantener orden estable de filas conservadas y añadir altas/traslados recibidos en orden determinista. El control documenta hoja y fila antes y después.
 
 Referencias para el portado en el ZIP: `consolidar_excels.py`, líneas 190–408 y 518–572. En `scripts/generar_informe_residencia.py` revisar `canonical_header`, `build_aux_map`, `build_indexes`, `report_record_present_in_source`, `apply_updates`, `apply_source_match`, `make_new_record`, `write_report_sheets`, `write_control_sheet` y `compare_and_generate`. Los umbrales, normalizaciones y controles se describen con sus líneas en el inventario. [Detalle de las dos herramientas](./Analisis_Codex.md)
+
+Para la prueba de usuario se aplican además estos acuerdos:
+
+- El código Mejor Niñez procede de la hoja de cupos en altas, traslados y filas conservadas. Dos códigos para la misma equivalencia requieren revisión.
+- CREAD y CTD Lactantes Arrullo son equivalentes. Se reconocen las variantes RFA Residencia Familiar AADD/ADD Chacabuco y RFA Residencia Familiar AADD Adolescencia Maipú.
+- Cada RUT ausente se presenta como `0-0`, incluso cuando se repite. Para enlazar con un RUT ausente se exige coincidencia exacta de nombre, tribunal, RIT y residencia, con un único vínculo posible. Una ausencia de los listados se conserva para revisión porque el paquete no acredita el egreso del ingreso.
+- El nombre visible omite las anotaciones entre paréntesis. H, R y W presentan las fechas reconocibles como DD-MM-AAAA, también cuando una fila cambia de hoja.
+- Un SI heredado identifica el origen del dato, explica la evidencia que falta y orienta a verificar la vigencia en la causa. Cuando se conoce, indica el período consultado.
 
 ### 5.2 Q · Posee orden de búsqueda
 
@@ -127,7 +139,7 @@ Evaluar órdenes por causa y por NNA atribuible, incluso si el NNA tiene dos ing
 
 Formar la clave de ingreso verificada y reunir los eventos del mismo ingreso procedentes de Espera, Informes y Cumplimiento. Exigir identidad y ámbito compatibles, fecha del evento válida y origen del Centro acreditado mediante `Revision::acredita_centro`. Aplicar los filtros temporales del adaptador, incluida la observación disponible al corte. Tomar el máximo de `event_at` elegible entre las tres etapas. La fecha de una respuesta o de la descarga no sustituye a la de la intervención.
 
-Si la base está vacía, escribir el máximo elegible. Si ya tiene fecha válida, actualizar solo cuando el evento sea posterior. Con evidencia parcial, una fecha válida posterior acredita esa intervención y el control identifica que la cobertura impide asegurar que sea exhaustiva. Conservar el original y alertar si solo hay otro ingreso, fecha indeterminada, dato previo ilegible o fecha base posterior al corte. Ante empate de día, escribir una sola fecha y mencionar ambos eventos en control. [Preparación de notas por ingreso](https://github.com/MatiGaete2023/waffle/blob/fcacff73bf62a67236f801913bc90d55d286d8b4/app/src/captura_trabajo.rs#L738-L764)
+Si la base está vacía, escribir el máximo elegible. Si ya tiene fecha válida, actualizar solo cuando el evento sea posterior. Con evidencia parcial, una fecha válida posterior acredita esa intervención. Cobertura conserva el detalle de las consultas en el control sin emitir una alerta de exhaustividad por fila. Conservar el original y alertar si solo hay otro ingreso, fecha indeterminada, dato previo ilegible o fecha base posterior al corte. Ante empate de día, escribir una sola fecha y mencionar ambos eventos en control. [Preparación de notas por ingreso](https://github.com/MatiGaete2023/waffle/blob/fcacff73bf62a67236f801913bc90d55d286d8b4/app/src/captura_trabajo.rs#L738-L764)
 
 ### 5.5 H e I · Nacimiento y años cumplidos
 
@@ -147,7 +159,7 @@ Aplicación local de escritorio para Windows, con interfaz `eframe/egui` y motor
 | `src/entrada/{waffle,excel_legado,plantilla}.rs` | Devolver capturas validadas, filas residenciales, inventario de base, catálogo y listado manual. Identificar tabla/hoja/fila en cada incidencia. |
 | `src/dominio/{modelo,fechas,cobertura,identidad,catalogo}.rs` | Tipos de causa, persona, ingreso, fecha, cobertura y evidencia. Construir índices y resolver candidatos con sus motivos. |
 | `src/reglas/{cotejo,orden_busqueda,ambulatoria,bitacora,edad}.rs` | Funciones deterministas. Cada regla recibe contexto al corte y valor base y devuelve valor, acción, motivo, alertas y referencias. Sin acceso a archivos. |
-| `src/corrida.rs` | Orquestar `importar → confirmar corte → evaluar → revisar → exportar`. Asociar cambios, versiones de reglas, fuentes y ubicaciones finales. |
+| `src/corrida.rs` | Orquestar `importar → determinar corte → evaluar → revisar → exportar`. Asociar cambios, versiones de reglas, fuentes y ubicaciones finales. |
 | `src/salida/{planilla,control,publicacion}.rs` | Escribir copias temporales, comprobar los dos libros y publicar el par. Poder probar la escritura por separado del motor. |
 | `src/ui/{importar,revisar,exportar}.rs` | Mostrar cobertura, diferencias, búsquedas, filtros y confirmación. Explicar las alertas en lenguaje de usuario. |
 | `tests/{contrato,paridad,reglas,exportacion,ciclo_mensual}.rs`, `tests/datos/` | Casos sintéticos con resultados esperados, incluida una plantilla con nota, campos manuales y una columna exclusiva de Espera. |
@@ -157,9 +169,9 @@ Contrato mínimo de una decisión: campo, fila base, clave de ingreso o referenc
 
 ### 6.2 Interfaz y recorrido del operador
 
-1. **Importar.** Selector de base, capturas o fuentes Excel y control del mes previo cuando corresponda. Mostrar para cada entrada tipo, tribunal, estado, filas, período y advertencias. Permitir retirar una entrada. Mostrar el corte sugerido, su origen y el campo para confirmarlo o corregirlo.
+1. **Importar.** Selector de base, capturas o fuentes Excel y control del mes previo cuando corresponda. Mostrar para cada entrada tipo, tribunal, estado, filas, período y advertencias. Permitir retirar una entrada. Mostrar el corte y su origen. En modo Excel, ofrecer el campo de corte y su confirmación. Agrupar las consultas y advertencias de bitácora por paquete y mantener visibles las acciones de carga y vista previa.
 2. **Revisar.** Vista de altas, traslados y diferencias por columna con filtros por hoja, tribunal, residencia y motivo. Al seleccionar una fila, mostrar antes, propuesta, resultado y evidencia. Diferenciar «orden vigente», «cierre por revisar» y «consulta incompleta» mediante texto además de color. El operador puede mantener pendiente el caso y exportar las demás decisiones acreditadas. Una confirmación individual de vínculo requiere identificar el antecedente y conservar la autoría funcional de la decisión. Un clic en «Exportar» nunca resuelve una alerta.
-3. **Exportar.** Mostrar corte confirmado, conteos por hoja, campos modificados, pendientes y destino. Tras validar la escritura, mostrar ambos nombres y permitir abrir su carpeta. Diseñar tablas con ancho ajustable, encabezados fijos, navegación por teclado y fechas en `DD-MM-AAAA`. Probar foco, lectura de alertas y mensajes de error en una pantalla de trabajo habitual.
+3. **Exportar.** Mostrar corte, conteos por hoja, campos modificados, pendientes y destino. Tras validar la escritura, mostrar ambos nombres y permitir abrir su carpeta. Diseñar tablas con ancho ajustable, encabezados fijos, navegación por teclado y fechas en `DD-MM-AAAA`. Probar foco, lectura de alertas y mensajes de error en una pantalla de trabajo habitual.
 
 ### 6.3 Escritura de Excel y continuidad mensual
 
@@ -186,7 +198,7 @@ Cada tarea se puede entregar como un cambio revisable. El júnior implementa y a
 | T06 · Reglas Q y V · T05 | Implementar el ciclo de vida de las órdenes y las propuestas por cercanía. Portar la verificación del histórico y añadir el filtro de siglas. Emitir evidencia en cada resultado. | P05–P10. Revisión obligada del código de atribución, de `posterior` y del camino completo que permite emitir `NO`. Probar por separado las seis siglas. | 3–5 |
 | T07 · Reglas W, H e I · T05 | Agrupar eventos acreditados por ingreso, comparar con la fecha base y calcular edad de acuerdo con el corte. Preservar la edad fuente en control. | P11–P13. Revisar dos ingresos con fechas cruzadas, cambios de año, zona horaria y cumpleaños en el corte. | 2–3 |
 | T08 · Libros y continuidad · T02, T05–T07 | Escribir operativo y control desde las decisiones del motor, gestionar colores, traspasar notas y campos manuales, enlazar referencias y publicar el par de forma indivisible. Reutilizar ambos libros como entrada del mes siguiente. | P15–P18. Abrir los dos archivos, cuadrar los totales, ensayar falta de espacio y recuperación. El sénior revisa que el control permita reconstruir un cambio y un valor conservado. | 4–6 |
-| T09 · Interfaz · T03, T05, T08 | Conectar Importar, Revisar y Exportar. Permitir cambiar corte, inspeccionar un caso dudoso y volver atrás. Incorporar filtros, navegación por teclado, progreso y cancelación segura. | Un operador completa el recorrido con archivos ficticios y puede explicar por qué una fila está en alerta, por qué otra conservó W y dónde quedaron los datos manuales. | 3–4 |
+| T09 · Interfaz · T03, T05, T08 | Conectar Importar, Revisar y Exportar. Permitir corregir el corte manual de Excel, inspeccionar un caso dudoso y volver atrás. Incorporar filtros, navegación por teclado, progreso y cancelación segura. | Un operador completa el recorrido con archivos ficticios y puede explicar por qué una fila está en alerta, por qué otra conservó W y dónde quedaron los datos manuales. | 3–4 |
 | T10 · Aceptación y entrega · T08, T09 | Ejecutar toda la batería, comparar contra el circuito anterior y preparar el ejecutable Windows, instrucciones breves y una corrida piloto local autorizada. | Matriz P01–P18 con evidencia, diferencias clasificadas y decisión de aceptación. Archivar la versión de reglas y dependencias usada para la entrega. | 3–5 |
 
 **Estimación de referencia: 28–45 jornadas de desarrollo y validación.** T02, T03 y T04 pueden avanzar tras T01. T06 y T07 son independientes cuando queda fijo el contrato de identidad. La primera entrega revisable es la prueba de Excel y el par de archivos ficticios. La espera por muestras representativas o por disponibilidad del responsable funcional no está incluida en la estimación.
@@ -211,7 +223,7 @@ Todos los casos siguientes son **pruebas por implementar**. Las pruebas puras de
 | --- | --- | --- |
 | P01 · Contrato | ZIP 1.0, 1.1 con Excel, 1.2 con histórico, ZIP renombrado y paquete repetido; alterar un byte o una tabla obligatoria. | Reconoce por manifiesto, carga cada fila una vez y señala exactamente el archivo inválido. Una fuente rechazada no aporta cambios. |
 | P02 · Entradas Excel | Exportación de cada estado, temporal, consolidado anterior, archivo válido en subcarpeta, hoja con encabezado ausente y libro con estados contradictorios. | Mismos candidatos válidos, clasificación y duplicados que el legado. Simulación sin salida. Lote defectuoso sin consolidado parcial. |
-| P03 · Corte y cobertura | ZIP separados por estado, ámbitos compatibles y otro con filtro diferente, historia parcial, corte sugerido divergente y cambio posterior del corte. | La cobertura se explica por objeto. La vista previa se recalcula; una captura posterior no acredita automáticamente el pasado. Falta confirmación → exportación pendiente. |
+| P03 · Corte y cobertura | ZIP separados por estado, ámbitos compatibles y otro con filtro diferente, historia parcial, paquetes de fechas divergentes y cambio de insumos. | La cobertura se explica por objeto. La vista previa se recalcula; una captura posterior no acredita automáticamente el pasado. El corte usa la fecha más reciente. En modo Excel, la exportación espera la confirmación del corte. |
 | P04 · Identidad | Dos NNA de una causa, dos ingresos del mismo NNA y dos filas de base con misma causa/RUT/residencia sin ID. Invertir orden de archivos. | Identidades verificadas permanecen separadas. Empate en la base genera alerta con candidatos. Mismos resultados con archivos invertidos. |
 | P05 · Apertura | Orden atribuida al único NNA confirmado, orden explícita en causa compartida y orden genérica en una muestra parcial. | `SI` y color en filas atribuibles con vigencia acreditada. La genérica o de vigencia incierta conserva el previo y genera alerta. |
 | P06 · Cierre | Una orden y un cierre inequívoco con inventario inicial verificado y cobertura continua. Repetir con ventana marcada `COMPLETA` que deja desconocido el estado inicial, con historia parcial y con `Pide cuenta` en lugar de cierre. | `NO` solo en el primer caso. La ventana sin estado inicial acreditado y la historia parcial conservan el previo. `Pide cuenta` deja abierta la orden. |
@@ -223,10 +235,10 @@ Todos los casos siguientes son **pruebas por implementar**. Las pruebas puras de
 | P12 · Tiempo en W | Evento tras el corte, evento no disponible al corte, fecha anterior a W, empate, origen incierto, y paquete sin tabla. | El previo válido se conserva cuando corresponde. El empate guarda ambas fuentes. Ausencias y dudas aparecen en control. |
 | P13 · Nacimiento y edad | Día anterior al cumpleaños, cumpleaños exacto, 29/02, edad fuente discordante, fecha futura, nacimiento ausente y fecha serial en dos épocas Excel. | H contiene fecha válida e I un entero de años cumplidos cuando hay base fiable. Control reproduce el cálculo, la edad de origen y la discrepancia. |
 | P14 · Paridad | Coincidencia exacta, nombre al límite del 95 %, residencia al límite del 80 % y margen 20 puntos, duplicado con FAE, residencia sin equivalencia, alta, traslado, ficha ilegible y columna de ficha ausente. | Se conservan resultados anteriores aplicables. Las diferencias intencionales por evidencia Waffle y reglas aprobadas quedan documentadas. Sin altas por empate; sin bajas por ausencia. |
-| P15 · Fidelidad | Mover fila con nota en W y texto en Y de Espera, color previo, identificador textual y columna manual adicional; cerrar una orden y luego reabrir. | Nota sigue al registro; Y se conserva en control al pasar a Cumplimiento. Formatos y datos manuales verificables. Color, leyenda, conteos y dos únicas hojas operativas correctos. |
+| P15 · Fidelidad | Mover fila con nota en W y texto en Y de Espera, color previo, identificador textual y columna manual adicional; cerrar una orden y luego reabrir. | Nota sigue al registro; Y se conserva en control al pasar a Cumplimiento. Formatos y datos manuales verificables. Color, leyenda y conteos correctos. El operativo trae las dos hojas de estado y Resumen. H, R y W muestran DD-MM-AAAA tras el traslado. |
 | P16 · Contenido de control | Base con listado de órdenes y catálogo, campos manuales con acentos y textos largos; propuesta automática contradice dato manual. | Se conservan las 20 columnas, textos y cupos. Propuesta y valor manual son identificables. Los enlaces o referencias llevan al registro final correcto. |
 | P17 · Dos meses | Usar operativo y control de la primera entrega en el segundo mes. Reordenar dos filas a mano, crear versión de catálogo y repetir una captura. | Revalidación por claves, pervivencia de notas, catálogo seleccionado y datos manuales; sin duplicar órdenes o altas. Mismos insumos y corte reproducen decisiones aunque cambien nombres o marcas de tiempo de la entrega. |
-| P18 · Fallos y cierre | Sin corte confirmado, archivo abierto, destino existente, fallo entre escrituras y cancelación. Reintentar. | Ningún par parcial aparece como entrega. Ningún original se modifica. Tras el reintento hay dos Excel legibles de la misma corrida y sus totales cuadran. |
+| P18 · Fallos y cierre | Sin corte válido (o sin confirmar en modo Excel), archivo abierto, destino existente, fallo entre escrituras y cancelación. Reintentar. | Ningún par parcial aparece como entrega. Ningún original se modifica. Tras el reintento hay dos Excel legibles de la misma corrida y sus totales cuadran. |
 
 **Cuadres automáticos.** Para cada hoja verificar `final = base + altas + traslados entrantes − traslados salientes`. El total de ambas hojas solo aumenta por altas aceptadas. Cada cambio aplicado debe tener valor previo, valor final y evidencia; cada cierre por cercanía debe tener alerta. El número de filas con `SI` en Q debe concordar con el total operativo indicado en Resumen. Contar por separado personas, ingresos y órdenes. Un NNA con dos ingresos resalta dos filas y una orden puede corresponder a ambas.
 

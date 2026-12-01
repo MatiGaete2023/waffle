@@ -16,6 +16,12 @@ Una entrada por encargo, de diez líneas como máximo, la más reciente arriba:
 
 No se copian salidas completas ni listas de mutaciones: la prueba afirma sus conteos y la CI del commit es la evidencia.
 
+## 2026-12-01 · Prototipo de Informe de Residencia
+
+- Se incorpora la aplicación Windows en `residencia/`, el flujo de GitHub Actions y la guía para pruebas.
+- Corte del paquete, equivalencias y códigos del catálogo, RUT ausentes, fechas, Resumen y mensajes de revisión.
+- La [bitácora de Residencia](../residencia/EJECUCION_20261201.md) registra la procedencia y los casos pendientes con el usuario.
+
 ## 2026-12-01 · Documentación del proyecto Residencia
 
 - La rama `Residencia` incorpora el [plan de implementación](../residencia/Plan_ejecucion_Informe_Residencia.md), el análisis de las herramientas previas y la evaluación del paquete Waffle.
@@ -542,3 +548,22 @@ E-R3 · Meta 4: contraste ampliado (`92ab9c1`, CI Windows verde, run 45656558813
 - Cambio: turno por plantilla en búsqueda→Excel y un reintento; códigos de error con `motivo`; versión de extensión por rango (2.12.0); Lite admite la Integral; «Solo documentos Lite», «Leer bitácoras» y «Reutilizar bitácoras» (6–48 h, revierte «lecturas frescas»); D2–D5.
 - Pruebas locales: `probar_app.sh todo` 151 + 166 + 4; `flow-meta4` y `flow-anonimo` en verde; verificadores aplicables en verde.
 - Pendiente: confirmar la CI; A7.3 `BLOQUEADO` hasta probar la captura en Chrome; `quick-xml` 0.42 fuera; SITFA real. Informe: `informes/CIERRE_DESCARGADOR_20261201.md`.
+
+## 2026-12-01 · Residencia: T01, T02 y núcleo de T03 (`ABIERTO`)
+
+- Cambio: proyecto independiente `residencia/` con datos ficticios del §8, ensayo de Excel COM e importador `CSMP_CAPTURE`.
+- Pruebas locales: 19 aprobadas (5 datos, 13 importador, 1 Excel 16.0, ensayo en 9 s). Clippy: 1 aviso en el generador.
+- Bloqueado: comparar `fcacff7` con `d2c245e` (carpeta sin git). Plantilla y columnas supuestas.
+- Pendiente: commit y CI, revisión del sénior, T04–T10. Detalle: `docs/residencia/EJECUCION_20261201.md`.
+
+## 2026-12-01 · Residencia: prototipo para pruebas de usuario (`ABIERTO`)
+
+- Cambio: T04–T09 en `residencia/` (cotejo, reglas Q/V/W/H/I, operativo con Excel, control, interfaz) y ejecutable en `residencia/dist/`.
+- Pruebas locales: 77 aprobadas, incluidas las de Excel; 300 filas se exportan en 48 s. Clippy: 6 avisos.
+- Bloqueado: comparación con el circuito anterior y revisiones sin git ni `Codex(1).zip`.
+- Pendiente: plantilla y paquetes reales, regla del corte, CI, revisión independiente. Detalle: `docs/residencia/EJECUCION_20261201.md`.
+
+## 2026-12-01 · Residencia: corte tomado de la fecha del paquete
+
+- Decisión del usuario: modifica D10; con paquetes el corte no se edita (la captura más reciente). La aplicación usa datos personales en local.
+- Pruebas locales: 79 aprobadas, incluidas las de Excel. Estado `ABIERTO`.

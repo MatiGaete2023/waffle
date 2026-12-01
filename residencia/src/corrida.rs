@@ -1,0 +1,1102 @@
+//! Orquestación: importar → confirmar corte → evaluar → revisar → exportar (plan §6.1).
+//! `evaluar` es puro respecto de los insumos: cambiar el corte, las fuentes o una decisión obliga a recalcular.
+
+use crate::catalogo::Catalogo;
+use crate::cotejo::{self, Enlace, IdFila, Identidad};
+use crate::decision::{Accion, Decision, Resultado};
+use crate::entrada::control::{self, CampoSinDestino, ControlPrevio, EntradaInventario, Identificadores, VinculoPrevio};
+use crate::entrada::plantilla::{self, Auxiliar, Base, Columna, Estado, FilaBase, Hoja};
+use crate::entrada::waffle::{self, ClaveIngreso, Cobertura, Importacion, Pregunta};
+use crate::entrada::{legado, Registro};
+use crate::evidencia::{self, Causa};
+use crate::reglas::{ambulatoria, bitacora, edad, orden};
+use crate::texto::{self, normalizar};
+use crate::valor::Valor;
+use chrono::NaiveDate;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, Default)]
+pub struct Fuentes {
+    pub base: PathBuf,
+    pub capturas: Vec<PathBuf>,
+    /// Carpeta de exportaciones META4 o consolidado Excel (modo alternativo a los paquetes).
+    pub legado: Option<PathBuf>,
+    pub control_previo: Option<PathBuf>,
+}
+
+pub struct Insumos {
+    pub fuentes: Fuentes,
+    pub base: Base,
+    pub importacion: Importacion,
+    pub legado: Option<legado::Consolidado>,
+    pub previo: Option<ControlPrevio>,
+    /// SHA-256 de la base tal como se cargó.
+    pub huella_base: String,
+}
+
+/// Vínculo confirmado por el operador (plan §6.2): requiere antecedente y autoría.
+#[derive(Clone, Debug)]
+pub struct Vinculo {
+    pub registro: String,
+    pub fila: IdFila,
+    pub autor: String,
+    pub antecedente: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origen {
+    Base,
+    Control,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Operador {
+    pub vinculos: Vec<Vinculo>,
+    /// Causas en las que el operador confirmó que hay un único NNA.
+    pub unicos: BTreeSet<Causa>,
+    /// Versión de las hojas auxiliares cuando la base y el control difieren.
+    pub auxiliares: Option<Origen>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Color {
+    /// Orden de búsqueda vigente (rojo claro, prioritario).
+    Orden,
+    /// Solo en el informe (amarillo).
+    SoloInforme,
+}
+
+#[derive(Clone, Debug)]
+pub struct FilaSalida {
+    pub origen: Option<IdFila>,
+    pub estado: Estado,
+    /// Fila final en la hoja de destino.
+    pub fila: u32,
+    pub etiqueta: String,
+    pub clave: Option<ClaveIngreso>,
+    /// Valores finales de las columnas reconocidas de la hoja de destino.
+    pub valores: BTreeMap<Columna, Valor>,
+    /// Celdas que cambian respecto de la fila de origen (o todas, en un alta).
+    pub cambios: BTreeMap<Columna, Valor>,
+    /// Campos recuperados del control anterior: (índice de columna, valor).
+    pub restaurados: Vec<(usize, Valor)>,
+    pub color: Option<Color>,
+    pub motivos_color: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Alerta {
+    pub codigo: &'static str,
+    pub mensaje: String,
+    pub destino: Option<IdFila>,
+    pub referencia: String,
+    pub causa: Option<Causa>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Cotejo {
+    pub tipo: &'static str,
+    pub detalle: String,
+    pub origen: Option<IdFila>,
+    pub destino: Option<IdFila>,
+}
+
+/// Registro fuente sin enlace automático, con sus filas candidatas.
+#[derive(Clone, Debug)]
+pub struct Pendiente {
+    pub registro: String,
+    pub etiqueta: String,
+    pub motivo: String,
+    pub candidatas: Vec<IdFila>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Recuento {
+    pub estado: Estado,
+    pub base: usize,
+    pub altas: usize,
+    pub entrantes: usize,
+    pub salientes: usize,
+    pub finales: usize,
+}
+
+/// Hallazgo automático sobre una orden, para el control.
+#[derive(Clone, Debug)]
+pub struct Hallazgo {
+    pub causa: Causa,
+    pub rit: String,
+    pub persona: String,
+    pub nombre: String,
+    pub orden: String,
+    pub estado: String,
+    pub cierre: String,
+    pub detalle: String,
+    pub fuentes: String,
+}
+
+pub struct Corrida {
+    pub corte: NaiveDate,
+    pub filas: Vec<FilaSalida>,
+    pub decisiones: Vec<Decision>,
+    pub alertas: Vec<Alerta>,
+    pub cotejos: Vec<Cotejo>,
+    pub pendientes: Vec<Pendiente>,
+    pub recuentos: Vec<Recuento>,
+    pub hallazgos: Vec<Hallazgo>,
+    pub inventario: Vec<EntradaInventario>,
+    pub vinculos: Vec<(VinculoPrevio, IdFila)>,
+    pub sin_destino: Vec<CampoSinDestino>,
+    pub ordenes: Option<(Auxiliar, Origen)>,
+    pub catalogo: Option<(Auxiliar, Origen)>,
+    /// Consultas de cada paquete (o archivos del circuito anterior) para la hoja Cobertura.
+    pub cobertura: Vec<Vec<String>>,
+    pub fuentes: Vec<String>,
+}
+
+fn nombre_archivo(ruta: &std::path::Path) -> String {
+    ruta.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| ruta.display().to_string())
+}
+
+pub fn cargar(f: &Fuentes) -> Result<Insumos, String> {
+    if !f.capturas.is_empty() && f.legado.is_some() {
+        return Err("Elige una sola clase de fuente: paquetes de Waffle o exportaciones Excel.".into());
+    }
+    if f.capturas.is_empty() && f.legado.is_none() {
+        return Err("Agrega al menos un paquete de Waffle o una exportación Excel.".into());
+    }
+    let bytes = std::fs::read(&f.base).map_err(|e| format!("No se pudo leer la base (¿está abierta en otro programa?): {e}"))?;
+    let huella_base = format!("{:x}", Sha256::digest(&bytes));
+    let base = plantilla::leer(&f.base)?;
+    let mut entradas = Vec::new();
+    for ruta in &f.capturas {
+        let datos = flow_rust::captura::leer_archivo(ruta).map_err(|e| format!("{}: {e}", nombre_archivo(ruta)))?;
+        let mut nombre = nombre_archivo(ruta);
+        while entradas.iter().any(|(n, d): &(String, Vec<u8>)| *n == nombre && *d != datos) {
+            nombre.push_str(" (otro)");
+        }
+        entradas.push((nombre, datos));
+    }
+    let importacion = waffle::importar(&entradas);
+    if !importacion.rechazadas.is_empty() {
+        let lista = importacion.rechazadas.iter().map(|r| format!("{}: {}", r.nombre, r.motivo)).collect::<Vec<_>>();
+        return Err(format!("Hay archivos que no se pueden usar. Retíralos y vuelve a cargar.\n{}", lista.join("\n")));
+    }
+    let legado = match &f.legado {
+        Some(r) if r.is_dir() => Some(legado::consolidar(r).map_err(|e| e.join("\n"))?),
+        Some(r) => Some(legado::leer_consolidado(r)?),
+        None => None,
+    };
+    let previo = f.control_previo.as_deref().map(control::leer).transpose()?;
+    Ok(Insumos { fuentes: f.clone(), base, importacion, legado, previo, huella_base })
+}
+
+// ── Registros fuente ────────────────────────────────────────────────────────
+
+fn registros_waffle(i: &Importacion) -> Vec<Registro> {
+    i.ingresos()
+        .into_iter()
+        .map(|g| {
+            let mut datos: BTreeMap<String, Valor> = g
+                .datos
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(k, v)| {
+                    let valor = match v {
+                        Value::Null => Valor::Vacio,
+                        Value::String(s) if s.is_empty() => Valor::Vacio,
+                        Value::String(s) => Valor::Texto(s.clone()),
+                        otro => Valor::Texto(otro.to_string()),
+                    };
+                    (normalizar(k), valor)
+                })
+                .collect();
+            for (k, v) in [("RIT", &g.rit), ("TRIBUNAL", &g.tribunal)] {
+                if datos.get(k).is_none_or(Valor::es_vacio) && !v.is_empty() {
+                    datos.insert(k.into(), Valor::Texto(v.clone()));
+                }
+            }
+            Registro {
+                estado: if g.estado == "ESPERA" { Estado::Espera } else { Estado::Cumplimiento },
+                clave: g.identidad_verificada.then_some(g.clave),
+                persona: g.persona,
+                datos,
+                origen: g
+                    .procedencias
+                    .iter()
+                    .map(|p| format!("{} · {} · {} {}", p.archivo, p.consulta, p.tabla, p.fila))
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+fn texto_clave(k: &ClaveIngreso) -> String {
+    format!("{}/{}/{}/{}", k.sistema, k.tribunal, k.causa, k.ingreso)
+}
+
+fn id_registro(r: &Registro) -> String {
+    match &r.clave {
+        Some(k) => texto_clave(k),
+        None => r.origen.first().cloned().unwrap_or_default(),
+    }
+}
+
+fn es_fae(r: &Registro) -> bool {
+    normalizar(&r.derivacion()).strip_prefix("FAE ").is_some_and(|x| !x.is_empty())
+}
+
+fn identidad_registro(r: &Registro, catalogo: &Catalogo) -> Identidad {
+    let derivacion = r.derivacion();
+    Identidad {
+        nombre: texto::nombre(&r.nombre()),
+        rut: texto::rut_utilizable(&r.rut()),
+        tribunal: texto::tribunal(&r.tribunal()),
+        rit: normalizar(&r.rit()),
+        residencia: texto::residencia(catalogo.resolver(&derivacion).map_or(derivacion.as_str(), |x| &x.nombre)),
+        clave: r.clave.as_ref().map(texto_clave),
+    }
+}
+
+fn identidad_fila(h: &Hoja, f: &FilaBase, catalogo: &Catalogo) -> Identidad {
+    let residencia = f.texto(h, Columna::Residencia);
+    Identidad {
+        nombre: texto::nombre(&f.texto(h, Columna::Nombre)),
+        rut: texto::rut_utilizable(&f.texto(h, Columna::Rut)),
+        tribunal: texto::tribunal(&f.texto(h, Columna::Tribunal)),
+        rit: normalizar(&f.texto(h, Columna::Rit)),
+        residencia: texto::residencia(catalogo.resolver(&residencia).map_or(residencia.as_str(), |x| &x.nombre)),
+        clave: None,
+    }
+}
+
+fn identificadores(nombre: &str, rut: &str, rit: &str, residencia: &str) -> Identificadores {
+    Identificadores { nombre: nombre.into(), rut: rut.into(), rit: rit.into(), residencia: residencia.into() }
+}
+
+fn mismos(a: &Identificadores, b: &Identificadores) -> bool {
+    let n = |x: &Identificadores| (texto::nombre(&x.nombre), texto::rut(&x.rut), normalizar(&x.rit), texto::residencia(&x.residencia));
+    n(a) == n(b)
+}
+
+/// Columnas de origen que corresponden a cada columna de destino: mismo significado o mismo título.
+pub fn mapa_columnas(origen: &Hoja, destino: &Hoja) -> Vec<(usize, usize)> {
+    let mut usadas = BTreeSet::new();
+    let mut mapa = Vec::new();
+    for (&c, &d) in &destino.columnas {
+        if let Some(&o) = origen.columnas.get(&c) {
+            mapa.push((o, d));
+            usadas.insert(o);
+        }
+    }
+    for (d, titulo) in destino.titulos.iter().enumerate() {
+        if titulo.is_empty() || mapa.iter().any(|(_, x)| *x == d) {
+            continue;
+        }
+        let hallada = origen
+            .titulos
+            .iter()
+            .enumerate()
+            .find(|(o, t)| !usadas.contains(o) && normalizar(t) == normalizar(titulo));
+        if let Some((o, _)) = hallada {
+            mapa.push((o, d));
+            usadas.insert(o);
+        }
+    }
+    mapa.sort_by_key(|(_, d)| *d);
+    mapa
+}
+
+fn auxiliar(
+    base: Option<&Auxiliar>,
+    previo: Option<&Auxiliar>,
+    elegido: Option<Origen>,
+    nombre: &str,
+) -> Result<Option<(Auxiliar, Origen)>, String> {
+    let contenido = |a: &Auxiliar| -> Vec<Vec<String>> {
+        a.filas
+            .iter()
+            .map(|f| {
+                let mut v: Vec<String> = f.iter().map(Valor::texto).collect();
+                while v.last().is_some_and(String::is_empty) {
+                    v.pop();
+                }
+                v
+            })
+            .filter(|f| !f.is_empty())
+            .collect()
+    };
+    Ok(match (base, previo) {
+        (Some(b), Some(p)) if contenido(b) != contenido(p) => match elegido {
+            Some(Origen::Base) => Some((b.clone(), Origen::Base)),
+            Some(Origen::Control) => Some((p.clone(), Origen::Control)),
+            None => {
+                return Err(format!(
+                    "La hoja «{nombre}» difiere entre la base y el control anterior. Elige cuál versión conservar."
+                ))
+            }
+        },
+        (Some(b), _) => Some((b.clone(), Origen::Base)),
+        (None, Some(p)) => Some((p.clone(), Origen::Control)),
+        (None, None) => None,
+    })
+}
+
+// ── Evaluación ──────────────────────────────────────────────────────────────
+
+struct Plan {
+    estado: Estado,
+    origen: Option<IdFila>,
+    registro: Option<usize>,
+    orden: (u8, String),
+}
+
+pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Result<Corrida, String> {
+    let base = &insumos.base;
+    let previo = insumos.previo.as_ref();
+    let ordenes = auxiliar(base.ordenes.as_ref(), previo.and_then(|p| p.ordenes.as_ref()), operador.auxiliares, "NNA con Orden de Busqueda")?;
+    let catalogo_aux = auxiliar(base.catalogo.as_ref(), previo.and_then(|p| p.catalogo.as_ref()), operador.auxiliares, "RES-CUPOS-M.EDAD-EMB. PEND")?;
+    let catalogo = Catalogo::nuevo(catalogo_aux.as_ref().map(|(a, _)| a), base);
+    let paquetes = insumos.legado.is_none();
+    let mut c = Corrida {
+        corte,
+        filas: Vec::new(),
+        decisiones: Vec::new(),
+        alertas: Vec::new(),
+        cotejos: Vec::new(),
+        pendientes: Vec::new(),
+        recuentos: Vec::new(),
+        hallazgos: Vec::new(),
+        inventario: Vec::new(),
+        vinculos: Vec::new(),
+        sin_destino: Vec::new(),
+        ordenes,
+        catalogo: catalogo_aux,
+        cobertura: Vec::new(),
+        fuentes: Vec::new(),
+    };
+    let alerta = |c: &mut Corrida, codigo: &'static str, mensaje: String, destino: Option<IdFila>, referencia: &str| {
+        c.alertas.push(Alerta { codigo, mensaje, destino, referencia: referencia.into(), causa: None });
+    };
+    if c.ordenes.is_none() || c.catalogo.is_none() {
+        alerta(&mut c, "FALTAN_AUXILIARES", "Falta el listado de órdenes o el catálogo de cupos. Agrega el control anterior o la última base que los contiene antes de exportar.".into(), None, "");
+    }
+    for hoja in &base.hojas {
+        let faltan = hoja.faltantes();
+        if !faltan.is_empty() {
+            let lista = faltan.iter().map(|x| x.titulo()).collect::<Vec<_>>().join(", ");
+            alerta(&mut c, "COLUMNA_AUSENTE", format!("La hoja {} no tiene columnas reconocibles para: {lista}. No se escriben.", hoja.nombre), None, &hoja.nombre);
+        }
+    }
+
+    if let Some(huella) = previo.and_then(|p| p.resumen.get("Huella SHA-256 del operativo")) {
+        if *huella != insumos.huella_base {
+            alerta(&mut c, "OPERATIVO_EDITADO", "La base no es idéntica al operativo emitido con ese control: se revalidan los vínculos por los datos de cada fila.".into(), None, "");
+        }
+    }
+
+    // 1. Registros fuente, exclusiones y conflictos.
+    let todos: Vec<Registro> = match &insumos.legado {
+        Some(l) => l.registros().cloned().collect(),
+        None => registros_waffle(&insumos.importacion),
+    };
+    let mut excluidos: BTreeSet<usize> = BTreeSet::new();
+    if let Some(l) = &insumos.legado {
+        // Los pares repetidos se cuentan antes de excluir FAE (comportamiento anterior).
+        let repetidos: BTreeSet<(String, String)> =
+            l.duplicados.iter().map(|r| (texto::rut_utilizable(&r.rut()), texto::nombre(&r.nombre()))).collect();
+        for (i, r) in todos.iter().enumerate() {
+            let par = (texto::rut_utilizable(&r.rut()), texto::nombre(&r.nombre()));
+            if es_fae(r) {
+                excluidos.insert(i);
+                c.cotejos.push(Cotejo { tipo: "FAE EXCLUIDO", detalle: format!("{} · {}", r.etiqueta(), r.origen.join("; ")), origen: None, destino: None });
+            } else if !par.0.is_empty() && repetidos.contains(&par) {
+                excluidos.insert(i);
+                c.cotejos.push(Cotejo { tipo: "DUPLICADO OMITIDO", detalle: format!("{} · {}", r.etiqueta(), r.origen.join("; ")), origen: None, destino: None });
+                alerta(&mut c, "DUPLICADO", format!("RUT y nombre repetidos en las fuentes; no se actualiza: {}.", r.etiqueta()), None, &r.nombre());
+            }
+        }
+    } else {
+        let mut por_clave: BTreeMap<&ClaveIngreso, Vec<usize>> = BTreeMap::new();
+        for (i, r) in todos.iter().enumerate() {
+            if es_fae(r) {
+                excluidos.insert(i);
+                c.cotejos.push(Cotejo { tipo: "FAE EXCLUIDO", detalle: format!("{} · {}", r.etiqueta(), r.origen.join("; ")), origen: None, destino: None });
+            } else if let Some(k) = &r.clave {
+                por_clave.entry(k).or_default().push(i);
+            }
+        }
+        for grupo in por_clave.values().filter(|g| g.len() > 1) {
+            let estados: BTreeSet<Estado> = grupo.iter().map(|&i| todos[i].estado).collect();
+            let (codigo, que) = if estados.len() > 1 {
+                ("ESTADOS_INCOMPATIBLES", "figura en Espera y en Cumplimiento al mismo corte")
+            } else {
+                ("INGRESO_DISCORDANTE", "llegó con datos distintos entre fuentes")
+            };
+            let r = &todos[grupo[0]];
+            let origen = grupo.iter().flat_map(|&i| todos[i].origen.clone()).collect::<Vec<_>>().join("; ");
+            alerta(&mut c, codigo, format!("El ingreso {que}; se conserva la base: {} · {origen}.", r.etiqueta()), None, &r.nombre());
+            excluidos.extend(grupo.iter().copied());
+        }
+    }
+
+    // 2. Correspondencia con la base.
+    let hoja_de = |e: Estado| base.hojas.iter().find(|h| h.estado == e).expect("la base tiene ambas hojas");
+    let filas: Vec<(IdFila, Identidad)> = base
+        .hojas
+        .iter()
+        .flat_map(|h| h.filas.iter().map(|f| ((h.estado, f.numero), identidad_fila(h, f, &catalogo))))
+        .collect();
+    let activos: Vec<usize> = (0..todos.len()).filter(|i| !excluidos.contains(i)).collect();
+    let identidades: Vec<Identidad> = activos.iter().map(|&i| identidad_registro(&todos[i], &catalogo)).collect();
+    let originales = |id: IdFila| {
+        let h = hoja_de(id.0);
+        h.filas.iter().find(|f| f.numero == id.1).map(|f| {
+            identificadores(&f.texto(h, Columna::Nombre), &f.texto(h, Columna::Rut), &f.texto(h, Columna::Rit), &f.texto(h, Columna::Residencia))
+        })
+    };
+    let mut fijos: BTreeMap<usize, Enlace> = BTreeMap::new();
+    let mut tomadas: BTreeSet<IdFila> = BTreeSet::new();
+    for v in &operador.vinculos {
+        if v.autor.trim().is_empty() || v.antecedente.trim().is_empty() {
+            return Err("Para confirmar un vínculo indica quién lo decide y el antecedente revisado.".into());
+        }
+        let j = activos
+            .iter()
+            .position(|&i| id_registro(&todos[i]) == v.registro)
+            .ok_or("El registro del vínculo ya no está entre las fuentes.")?;
+        if originales(v.fila).is_none() || !tomadas.insert(v.fila) || fijos.insert(j, Enlace::Manual(v.fila)).is_some() {
+            return Err("El vínculo apunta a una fila inexistente o ya usada.".into());
+        }
+        c.cotejos.push(Cotejo {
+            tipo: "VÍNCULO CONFIRMADO",
+            detalle: format!("{} · decidido por {} · antecedente: {}", todos[activos[j]].etiqueta(), v.autor.trim(), v.antecedente.trim()),
+            origen: Some(v.fila),
+            destino: None,
+        });
+    }
+    if let Some(p) = previo {
+        for (j, &i) in activos.iter().enumerate() {
+            let Some(k) = &todos[i].clave else { continue };
+            if fijos.contains_key(&j) {
+                continue;
+            }
+            // El número de fila no basta: se revalida por los campos identificadores.
+            for v in p.vinculos.iter().filter(|v| v.clave == *k) {
+                let halladas: Vec<IdFila> = filas
+                    .iter()
+                    .map(|(id, _)| *id)
+                    .filter(|id| !tomadas.contains(id) && originales(*id).is_some_and(|o| mismos(&o, &v.ids)))
+                    .collect();
+                let [unica] = halladas[..] else { continue };
+                // Una contradicción de causa con la fuente actual impide reutilizar el vínculo.
+                let rit = normalizar(&todos[i].rit());
+                if !rit.is_empty() && !v.ids.rit.is_empty() && rit != normalizar(&v.ids.rit) {
+                    continue;
+                }
+                tomadas.insert(unica);
+                fijos.insert(j, Enlace::Previo(unica));
+                break;
+            }
+        }
+    }
+    let enlaces = cotejo::cotejar(&filas, &identidades, &fijos);
+
+    // 3. Qué filas habrá y dónde.
+    let mut asignado: BTreeMap<IdFila, usize> = BTreeMap::new();
+    let mut altas: Vec<usize> = Vec::new();
+    for (j, enlace) in enlaces.iter().enumerate() {
+        let i = activos[j];
+        let r = &todos[i];
+        if let Some(id) = enlace.fila() {
+            asignado.insert(id, i);
+            let (tipo, extra) = match enlace {
+                Enlace::Ortografico(_, s) => ("ORTOGRÁFICO", format!(" · similitud {:.1} %", s * 100.0)),
+                Enlace::Previo(_) => ("VÍNCULO ANTERIOR", String::new()),
+                Enlace::Manual(_) => ("VÍNCULO MANUAL", String::new()),
+                _ => ("EXACTO", String::new()),
+            };
+            let destino = Some((r.estado, 0));
+            c.cotejos.push(Cotejo { tipo, detalle: format!("{}{extra} · {}", r.etiqueta(), r.origen.join("; ")), origen: Some(id), destino });
+            continue;
+        }
+        match enlace {
+            Enlace::Ambiguo(candidatas, motivo) => {
+                let lista = candidatas.iter().map(|(e, n)| format!("{} fila {n}", e.titulo())).collect::<Vec<_>>().join(", ");
+                alerta(&mut c, "COTEJO_AMBIGUO", format!("{}: {motivo}. Candidatas: {lista}.", r.etiqueta()), candidatas.first().copied(), &r.nombre());
+                c.pendientes.push(Pendiente { registro: id_registro(r), etiqueta: r.etiqueta(), motivo: motivo.clone(), candidatas: candidatas.clone() });
+            }
+            _ => {
+                if (paquetes && r.clave.is_none()) || identidades[j].nombre.is_empty() || (identidades[j].rut.is_empty() && identidades[j].rit.is_empty()) {
+                    alerta(&mut c, "IDENTIDAD_INSUFICIENTE", format!("No se agrega: identidad insuficiente en {} · {}.", r.etiqueta(), r.origen.join("; ")), None, &r.nombre());
+                } else if catalogo.resolver(&r.derivacion()).is_none() {
+                    alerta(&mut c, "RESIDENCIA_SIN_EQUIVALENCIA", format!("No se agrega {}: la derivación «{}» no tiene una residencia equivalente única.", r.nombre(), r.derivacion()), None, &r.nombre());
+                } else {
+                    altas.push(i);
+                }
+            }
+        }
+    }
+    let mut planes: Vec<Plan> = Vec::new();
+    for h in &base.hojas {
+        for f in &h.filas {
+            let id = (h.estado, f.numero);
+            let registro = asignado.get(&id).copied();
+            let estado = registro.map_or(h.estado, |i| todos[i].estado);
+            // Conservadas en su orden, luego trasladadas por origen y al final las altas.
+            let grupo = if estado == h.estado { 0 } else { 1 };
+            planes.push(Plan { estado, origen: Some(id), registro, orden: (grupo, format!("{:?} {:010}", h.estado, f.numero)) });
+        }
+    }
+    for &i in &altas {
+        let r = &todos[i];
+        let orden = format!("{}|{}|{}|{}", texto::tribunal(&r.tribunal()), texto::rut(&r.rut()), normalizar(&r.derivacion()), id_registro(r));
+        planes.push(Plan { estado: r.estado, origen: None, registro: Some(i), orden: (2, orden) });
+    }
+    planes.sort_by(|a, b| (a.estado, &a.orden).cmp(&(b.estado, &b.orden)));
+
+    // 4. Antecedentes al corte.
+    let imp = &insumos.importacion;
+    let personas = evidencia::personas(imp);
+    let claves: Vec<ClaveIngreso> = todos.iter().filter_map(|r| r.clave.clone()).collect();
+    let bitacoras = evidencia::bitacoras(imp, &claves, corte);
+    let mut analisis: BTreeMap<Causa, Option<(orden::Contexto, orden::Analisis)>> = BTreeMap::new();
+    let mut grafias: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
+    for h in &base.hojas {
+        for f in &h.filas {
+            let t = f.texto(h, Columna::Tribunal);
+            *grafias.entry(texto::tribunal(&t)).or_default().entry(t).or_default() += 1;
+        }
+    }
+
+    // 5. Construcción de cada fila final.
+    let mut sin_columna_ficha = false;
+    let mut contadores: BTreeMap<Estado, u32> = BTreeMap::new();
+    for h in &base.hojas {
+        let salen = planes.iter().filter(|p| p.origen.is_some_and(|o| o.0 == h.estado) && p.estado != h.estado).count() as u32;
+        contadores.insert(h.estado, h.ultima_fila() - salen);
+    }
+    let mut numeros: BTreeMap<Estado, u32> = BTreeMap::new();
+    for plan in &planes {
+        let destino = hoja_de(plan.estado);
+        let numero = match plan.origen {
+            Some((e, n)) if e == plan.estado => {
+                // Baja tantas filas como salgan por encima.
+                let arriba = planes.iter().filter(|p| p.origen.is_some_and(|o| o.0 == e && o.1 < n) && p.estado != e).count();
+                n - arriba as u32
+            }
+            _ => {
+                let siguiente = contadores.entry(plan.estado).or_default();
+                *siguiente += 1;
+                *siguiente
+            }
+        };
+        let id_final = (plan.estado, numero);
+        let correlativo = numeros.entry(plan.estado).or_default();
+        *correlativo += 1;
+        let registro = plan.registro.map(|i| &todos[i]);
+        let mut valores: BTreeMap<Columna, Valor> = BTreeMap::new();
+        let mut restaurados = Vec::new();
+        let fila_origen = plan.origen.and_then(|(e, n)| {
+            let h = hoja_de(e);
+            h.filas.iter().find(|f| f.numero == n).map(|f| (h, f))
+        });
+        if let Some((origen, f)) = fila_origen {
+            let mapa = mapa_columnas(origen, destino);
+            for (&col, &d) in &destino.columnas {
+                let valor = mapa.iter().find(|(_, x)| *x == d).and_then(|(o, _)| f.celdas.get(*o)).cloned().unwrap_or_default();
+                valores.insert(col, valor);
+            }
+            if origen.estado != destino.estado {
+                let ids = originales((origen.estado, f.numero)).unwrap_or_default();
+                for (o, valor) in f.celdas.iter().enumerate().filter(|(_, v)| !v.es_vacio()) {
+                    if !mapa.iter().any(|(x, _)| *x == o) {
+                        let columna = origen.titulos.get(o).filter(|t| !t.is_empty()).cloned().unwrap_or_else(|| plantilla::letra_columna(o));
+                        c.sin_destino.push(CampoSinDestino { ids: ids.clone(), hoja_origen: origen.nombre.clone(), columna, valor: valor.clone() });
+                    }
+                }
+                // Lo guardado en entregas anteriores vuelve cuando la hoja de destino tiene su columna.
+                if let Some(p) = previo {
+                    for campo in p.sin_destino.iter().filter(|x| mismos(&x.ids, &ids)) {
+                        let columna = destino.titulos.iter().position(|t| normalizar(t) == normalizar(&campo.columna));
+                        if let Some(d) = columna.filter(|d| !mapa.iter().any(|(_, x)| x == d)) {
+                            restaurados.push((d, campo.valor.clone()));
+                            if let Some((&col, _)) = destino.columnas.iter().find(|(_, x)| **x == d) {
+                                valores.insert(col, campo.valor.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            valores = destino.columnas.keys().map(|&k| (k, Valor::Vacio)).collect();
+        }
+        let es_alta = plan.origen.is_none();
+        let referencia = match (registro, &fila_origen) {
+            (_, Some((h, f))) => format!("{} · {}", f.texto(h, Columna::Nombre), f.texto(h, Columna::Rit)),
+            (Some(r), None) => format!("{} · {}", r.nombre(), r.rit()),
+            _ => String::new(),
+        };
+        let etiqueta = match &fila_origen {
+            Some((h, f)) => f
+                .celdas
+                .iter()
+                .map(Valor::texto)
+                .chain([f.texto(h, Columna::Nombre)])
+                .filter(|t| !t.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · "),
+            None => referencia.clone(),
+        };
+        let mut cambios: BTreeMap<Columna, Valor> = BTreeMap::new();
+        let clave = registro.and_then(|r| r.clave.clone());
+        let causa: Option<Causa> = clave.as_ref().map(|k| (k.sistema.clone(), k.tribunal.clone(), k.causa.clone()));
+        let decidir = |c: &mut Corrida, campo: &str, r: Resultado| {
+            for a in &r.alertas {
+                let codigo = match campo {
+                    "Q" => "REVISAR_Q",
+                    "V" => "REVISAR_V",
+                    "W" => "REVISAR_W",
+                    "H" | "I" => "REVISAR_EDAD",
+                    _ => "REVISAR_DATO",
+                };
+                c.alertas.push(Alerta { codigo, mensaje: a.clone(), destino: Some(id_final), referencia: referencia.clone(), causa: causa.clone() });
+            }
+            c.decisiones.push(Decision { origen: plan.origen, destino: id_final, referencia: referencia.clone(), clave: clave.clone(), campo: campo.into(), resultado: r });
+        };
+        if let Some(r) = registro {
+            let origen = r.origen.clone();
+            if es_alta {
+                let datos = alta(r, destino, &catalogo, &grafias);
+                if datos.1 {
+                    alerta(&mut c, "VALOR_POR_DEFECTO", format!("Alta de {}: jurisdicción o ubicación por defecto «CONCEPCION».", r.nombre()), Some(id_final), &referencia);
+                }
+                for (col, valor) in datos.0 {
+                    if destino.columnas.contains_key(&col) {
+                        valores.insert(col, valor.clone());
+                        cambios.insert(col, valor);
+                    }
+                }
+                let mut alta = Resultado::escribir(&Valor::Vacio, Valor::Texto("ALTA".into()), "Alta", "Identidad suficiente, estado residencial y derivación resuelta por catálogo.");
+                alta.fuentes = origen.clone();
+                decidir(&mut c, "ALTA", alta);
+            } else if plan.origen.is_some_and(|o| o.0 != plan.estado) {
+                let desde = plan.origen.map_or("", |o| o.0.titulo());
+                let mut t = Resultado::escribir(&Valor::Texto(desde.into()), Valor::Texto(plan.estado.titulo().into()), "Traslado", "El estado acreditado por la fuente cambió.");
+                t.fuentes = origen.clone();
+                decidir(&mut c, "TRASLADO", t);
+            }
+            let tiene = |col: Columna| destino.columnas.contains_key(&col);
+            let actual = |v: &BTreeMap<Columna, Valor>, col: Columna| v.get(&col).cloned().unwrap_or_default();
+            let mut aplicar = |c: &mut Corrida, valores: &mut BTreeMap<Columna, Valor>, col: Columna, campo: &str, r: Resultado| {
+                if r.cambia() {
+                    valores.insert(col, r.aplicado.clone());
+                    cambios.insert(col, r.aplicado.clone());
+                }
+                decidir(c, campo, r);
+            };
+            // H e I
+            let nacimiento: Vec<Valor> = r.dato(&["FEC. NACIMIENTO", "FECHA NACIMIENTO", "FECHA DE NACIMIENTO"]).cloned().into_iter().collect();
+            if tiene(Columna::Nacimiento) || tiene(Columna::Edad) {
+                // En un alta H se parte vacío; en una fila existente, con la base.
+                let base_h = if es_alta { Valor::Vacio } else { actual(&valores, Columna::Nacimiento) };
+                let base_i = if es_alta { Valor::Vacio } else { actual(&valores, Columna::Edad) };
+                let informada = r.texto(&["EDAD"]);
+                let (h, i) = edad::evaluar(&edad::Entrada { corte, fuente: &nacimiento, base_nacimiento: &base_h, base_edad: &base_i, edad_informada: &informada });
+                if tiene(Columna::Nacimiento) {
+                    aplicar(&mut c, &mut valores, Columna::Nacimiento, "H", h.con_fuentes(origen.clone()));
+                }
+                if tiene(Columna::Edad) {
+                    aplicar(&mut c, &mut valores, Columna::Edad, "I", i.con_fuentes(origen.clone()));
+                }
+            }
+            // R · ficha individual
+            if tiene(Columna::FichaIndividual) {
+                let previa = if es_alta { Valor::Vacio } else { actual(&valores, Columna::FichaIndividual) };
+                const REGLA: &str = "R · ficha individual";
+                let columna = r.dato(&["FEC. ACT. F. INDIVIDUAL", "FECHA FICHA INDIVIDUAL"]);
+                let resultado = match columna {
+                    None => {
+                        sin_columna_ficha = true;
+                        Resultado::conservar(&previa, REGLA, "La fuente no trae la columna de ficha individual.")
+                    }
+                    Some(v) => match v.fecha() {
+                        Some(d) => Resultado::escribir(&previa, Valor::Fecha(d), REGLA, "Fecha de ficha individual de la fuente."),
+                        None => {
+                            if !texto::es_marcador(&v.texto()) {
+                                alerta(&mut c, "FICHA_NO_INTERPRETABLE", format!("Ficha no interpretable de {}: «{}».", r.nombre(), v.texto()), Some(id_final), &referencia);
+                            }
+                            // `NO POSEE` es la regla de la ruta anterior y de las altas.
+                            if !paquetes || es_alta {
+                                Resultado::escribir(&previa, Valor::Texto("NO POSEE".into()), REGLA, "La fuente trae la columna sin una fecha interpretable.")
+                            } else {
+                                Resultado::conservar(&previa, REGLA, "El paquete trae la ficha sin fecha interpretable; se conserva.")
+                            }
+                        }
+                    },
+                };
+                aplicar(&mut c, &mut valores, Columna::FichaIndividual, "R", resultado.con_fuentes(origen.clone()));
+            }
+            // Q
+            if tiene(Columna::Orden) {
+                let previa = if es_alta { Valor::Vacio } else { actual(&valores, Columna::Orden) };
+                let resultado = match &causa {
+                    Some(k) => {
+                        let entrada = analisis.entry(k.clone()).or_insert_with(|| {
+                            let inventario = inventario_previo(previo, k, corte);
+                            let historia = evidencia::historia(imp, k, corte)?;
+                            let gente = personas.get(k).cloned().unwrap_or_default();
+                            let unica = (operador.unicos.contains(k) && gente.len() == 1).then(|| gente[0].id.clone());
+                            let ctx = orden::Contexto { corte, historia, personas: gente, unica_confirmada: unica, inventario };
+                            let a = orden::analizar(&ctx);
+                            Some((ctx, a))
+                        });
+                        match entrada {
+                            Some((ctx, a)) => orden::resolver(ctx, a, &r.persona, &previa, es_alta),
+                            None => sin_fuente_q(&previa, "Ninguna fuente trae la historia de la causa."),
+                        }
+                    }
+                    None => sin_fuente_q(&previa, "La fuente no permite identificar la causa y la persona."),
+                };
+                aplicar(&mut c, &mut valores, Columna::Orden, "Q", resultado);
+            }
+            // V
+            if tiene(Columna::Ambulatoria) {
+                let previa = if es_alta { Valor::Vacio } else { actual(&valores, Columna::Ambulatoria) };
+                let historico = clave.as_ref().filter(|_| !r.persona.is_empty()).and_then(|k| {
+                    evidencia::historico(imp, &(k.sistema.clone(), k.tribunal.clone(), r.persona.clone()), corte)
+                });
+                let ficha = r.dato(&["FEC. ACT. F. AMBULATORIA"]).and_then(Valor::fecha);
+                let programa = r.derivacion();
+                let resultado = ambulatoria::evaluar(&ambulatoria::Entrada { base: &previa, es_alta, ficha_ambulatoria: ficha, historico: historico.as_ref(), programa_actual: &programa });
+                let resultado = if resultado.fuentes.is_empty() { resultado.con_fuentes(origen.clone()) } else { resultado };
+                aplicar(&mut c, &mut valores, Columna::Ambulatoria, "V", resultado);
+            }
+            // W
+            if tiene(Columna::Revision) {
+                let previa = if es_alta { Valor::Vacio } else { actual(&valores, Columna::Revision) };
+                let resultado = match &clave {
+                    Some(k) => {
+                        let vacia = evidencia::Bitacora::default();
+                        let b = bitacoras.get(k).unwrap_or(&vacia);
+                        let otros: Vec<bitacora::Intervencion> = todos
+                            .iter()
+                            .filter(|o| o.persona == r.persona && o.clave.as_ref().is_some_and(|x| x != k && x.sistema == k.sistema && x.tribunal == k.tribunal))
+                            .filter_map(|o| bitacoras.get(o.clave.as_ref()?))
+                            .flat_map(|b| b.intervenciones.clone())
+                            .collect();
+                        bitacora::evaluar(&bitacora::Entrada { corte, base: &previa, propias: &b.intervenciones, otros_ingresos: &otros, completa: b.completa, inciertas: b.inciertas, con_fuente: b.con_fuente })
+                    }
+                    None => sin_fuente(&previa, "W · última intervención acreditada del Centro", "La fuente no trae bitácora de un ingreso identificado."),
+                };
+                aplicar(&mut c, &mut valores, Columna::Revision, "W", resultado);
+            }
+            if let Some(k) = &r.clave {
+                let ids = identificadores(
+                    &actual(&valores, Columna::Nombre).texto(),
+                    &actual(&valores, Columna::Rut).texto(),
+                    &actual(&valores, Columna::Rit).texto(),
+                    &actual(&valores, Columna::Residencia).texto(),
+                );
+                c.vinculos.push((VinculoPrevio { clave: k.clone(), ids }, id_final));
+            }
+        }
+        if !es_alta {
+            let residencia = valores.get(&Columna::Residencia).map(Valor::texto).unwrap_or_default();
+            let cupo = catalogo.resolver(&residencia).filter(|r| !r.codigo.is_empty());
+            for campo in [Columna::Nombre, Columna::Rut, Columna::Codigo] {
+                let Some(previo) = valores.get(&campo) else { continue };
+                let anterior = previo.texto();
+                let (nuevo, regla, fuente) = match campo {
+                    Columna::Nombre => (texto::sin_parentesis(&anterior), "Retirar las anotaciones entre paréntesis del nombre", referencia.clone()),
+                    Columna::Rut if texto::es_marcador(&anterior) || anterior.chars().all(|c| c == '0' || !c.is_alphanumeric()) => {
+                        ("0-0".into(), "Representar el RUT ausente como 0-0", referencia.clone())
+                    }
+                    Columna::Codigo => {
+                        let Some(r) = cupo else { continue };
+                        (r.codigo.clone(), "Usar el código del catálogo de cupos", format!("RES-CUPOS-M.EDAD-EMB. PEND · {}", r.nombre))
+                    }
+                    _ => continue,
+                };
+                if !nuevo.is_empty() && nuevo != anterior.trim() {
+                    let valor = Valor::Texto(nuevo);
+                    let resultado = Resultado::escribir(previo, valor.clone(), campo.titulo(), regla).con_fuentes(vec![fuente]);
+                    decidir(&mut c, campo.titulo(), resultado);
+                    cambios.insert(campo, valor.clone());
+                    valores.insert(campo, valor);
+                }
+            }
+        }
+        // Correlativo por hoja.
+        if destino.columnas.contains_key(&Columna::Numero) {
+            let nuevo = Valor::Numero(f64::from(*correlativo));
+            if valores.get(&Columna::Numero).map(Valor::texto) != Some(nuevo.texto()) {
+                cambios.insert(Columna::Numero, nuevo.clone());
+                valores.insert(Columna::Numero, nuevo);
+            }
+        }
+        // Presencia y color.
+        let mut color = None;
+        let mut motivos_color = Vec::new();
+        if let (None, Some((h, f))) = (plan.registro, &fila_origen) {
+            let identidad = identidad_fila(h, f, &catalogo);
+            let presente = identidades.iter().any(|x| {
+                if identidad.rut.is_empty() {
+                    x.nombre == identidad.nombre && x.tribunal == identidad.tribunal
+                } else {
+                    x.rut == identidad.rut
+                }
+            }) || excluidos.iter().filter(|&&i| !es_fae(&todos[i])).any(|&i| {
+                let x = identidad_registro(&todos[i], &catalogo);
+                if identidad.rut.is_empty() { x.nombre == identidad.nombre && x.tribunal == identidad.tribunal } else { x.rut == identidad.rut }
+            });
+            let id = Some((h.estado, f.numero));
+            if presente {
+                c.cotejos.push(Cotejo { tipo: "PRESENTE SIN ENLACE", detalle: format!("{referencia}: aparece en las fuentes pero no se pudo enlazar; se conserva."), origen: id, destino: Some(id_final) });
+            } else if !paquetes || comparable(imp, &identidad.tribunal, corte) {
+                color = Some(Color::SoloInforme);
+                motivos_color.push("SOLO EN INFORME".to_owned());
+                c.cotejos.push(Cotejo { tipo: "SOLO EN INFORME", detalle: format!("{referencia}: no aparece en el listado comparable. No acredita egreso."), origen: id, destino: Some(id_final) });
+            } else {
+                c.cotejos.push(Cotejo { tipo: "NO COMPARABLE", detalle: format!("{referencia}: sin listados completos de Espera y Cumplimiento para su tribunal al corte."), origen: id, destino: Some(id_final) });
+            }
+        }
+        if valores.get(&Columna::Orden).is_some_and(|v| v.texto().trim().eq_ignore_ascii_case("SI")) {
+            let acreditado = c.decisiones.iter().any(|d| d.destino == id_final && d.campo == "Q" && d.resultado.propuesto.texto() == "SI" && d.resultado.accion != Accion::Revisar);
+            if !acreditado && plan.registro.is_none() {
+                alerta(&mut c, "SI_HEREDADO", "SI heredado pendiente de verificación: el SI viene de la planilla y esta fila no se pudo vincular a ningún registro de las fuentes de este mes. Se conserva el SI. Qué hacer: confirma en la causa si la orden sigue vigente; si ya no lo está, corrige Q a mano.".into(), Some(id_final), &referencia);
+            }
+            motivos_color.insert(0, if acreditado { "ORDEN VIGENTE" } else { "SI HEREDADO PENDIENTE DE VERIFICACIÓN" }.to_owned());
+            color = Some(Color::Orden);
+        }
+        c.filas.push(FilaSalida { origen: plan.origen, estado: plan.estado, fila: numero, etiqueta, clave, valores, cambios, restaurados, color, motivos_color });
+    }
+    if sin_columna_ficha {
+        alerta(&mut c, "FUENTE_SIN_COLUMNA", "Alguna fuente no trae la fecha de ficha individual: en esas filas se conserva R.".into(), None, "");
+    }
+    // Lo guardado antes y no restaurado sigue en el control.
+    if let Some(p) = previo {
+        for campo in &p.sin_destino {
+            let restaurado = c.filas.iter().any(|f| {
+                f.restaurados.iter().any(|(d, v)| {
+                    *v == campo.valor && base.hojas.iter().any(|h| h.estado == f.estado && h.titulos.get(*d).is_some_and(|t| normalizar(t) == normalizar(&campo.columna)))
+                })
+            });
+            if !restaurado && !c.sin_destino.contains(campo) {
+                c.sin_destino.push(campo.clone());
+            }
+        }
+    }
+
+    // 6. Hallazgos de órdenes e inventario.
+    for (causa, entrada) in &analisis {
+        let Some((ctx, a)) = entrada else { continue };
+        let nombre = |id: Option<&str>| ctx.personas.iter().find(|p| Some(p.id.as_str()) == id).map(|p| p.nombre.clone()).unwrap_or_default();
+        let rit = todos.iter().find(|r| r.clave.as_ref().is_some_and(|k| (&k.sistema, &k.tribunal, &k.causa) == (&causa.0, &causa.1, &causa.2))).map(|r| r.rit()).unwrap_or_default();
+        let cita = |t: &orden::Tramite| format!("{} {} folio {}", t.fecha.format("%d-%m-%Y"), t.descripcion, t.folio);
+        for o in &a.ordenes {
+            let (estado, cierre, detalle, extra) = match &o.estado {
+                orden::Estado::Abierta => ("ABIERTA", String::new(), String::new(), None),
+                orden::Estado::Cerrada { cierre, fundamento } => ("CERRADA", cita(cierre), fundamento.clone(), Some(&cierre.fuente)),
+                orden::Estado::Propuesta { cierre } => ("CIERRE PROPUESTO (cercanía)", cita(cierre), "No modifica Q.".into(), Some(&cierre.fuente)),
+                orden::Estado::Conflicto { motivo } => ("CONFLICTO", String::new(), motivo.clone(), None),
+            };
+            c.hallazgos.push(Hallazgo {
+                causa: causa.clone(),
+                rit: rit.clone(),
+                persona: o.persona.clone().unwrap_or_default(),
+                nombre: nombre(o.persona.as_deref()),
+                orden: cita(&o.orden),
+                estado: estado.into(),
+                cierre,
+                detalle,
+                fuentes: [Some(&o.orden.fuente), extra].into_iter().flatten().cloned().collect::<Vec<_>>().join("; "),
+            });
+        }
+        // Solo es inventario verificado si la cobertura descarta otras órdenes y todo está atribuido y sin conflicto.
+        let limpio = a.suficiente
+            && a.ordenes.iter().all(|o| o.persona.is_some() && !matches!(o.estado, orden::Estado::Conflicto { .. } | orden::Estado::Propuesta { .. }))
+            && !a.alertas.iter().any(|x| x.contains("contradice") || x.contains("folio que no identifica"));
+        if limpio {
+            for p in &ctx.personas {
+                let abiertas: Vec<&orden::Analizada> = a.ordenes.iter().filter(|o| o.persona.as_deref() == Some(&p.id) && matches!(o.estado, orden::Estado::Abierta)).collect();
+                let entrada = |orden: Option<orden::Tramite>| EntradaInventario { causa: causa.clone(), persona: p.id.clone(), fecha: corte, orden };
+                if abiertas.is_empty() {
+                    c.inventario.push(entrada(None));
+                } else {
+                    c.inventario.extend(abiertas.iter().map(|o| entrada(Some(o.orden.clone()))));
+                }
+            }
+        }
+    }
+    if let Some(p) = previo {
+        let renovadas: BTreeSet<Causa> = c.inventario.iter().map(|e| e.causa.clone()).collect();
+        c.inventario.extend(p.inventario.iter().filter(|e| !renovadas.contains(&e.causa)).cloned());
+    }
+    for h in &base.hojas {
+        let e = h.estado;
+        let base_n = h.filas.len();
+        let salientes = c.filas.iter().filter(|f| f.origen.is_some_and(|o| o.0 == e) && f.estado != e).count();
+        let entrantes = c.filas.iter().filter(|f| f.origen.is_some_and(|o| o.0 != e) && f.estado == e).count();
+        let altas = c.filas.iter().filter(|f| f.origen.is_none() && f.estado == e).count();
+        let finales = c.filas.iter().filter(|f| f.estado == e).count();
+        c.recuentos.push(Recuento { estado: e, base: base_n, altas, entrantes, salientes, finales });
+    }
+    for cotejo in &mut c.cotejos {
+        if let Some((_, 0)) = cotejo.destino {
+            cotejo.destino = c.filas.iter().find(|f| f.origen == cotejo.origen).map(|f| (f.estado, f.fila));
+        }
+    }
+    describir_fuentes(insumos, &mut c);
+    Ok(c)
+}
+
+/// Q sin historia: un SI heredado se conserva y se explica.
+fn sin_fuente_q(previa: &Valor, motivo: &str) -> Resultado {
+    let r = sin_fuente(previa, "Q · orden de búsqueda", motivo);
+    if previa.texto().trim().eq_ignore_ascii_case("SI") {
+        r.con_alerta(format!("SI heredado pendiente de verificación: el SI viene de la planilla o del listado manual, y {motivo} Se conserva el SI. Qué hacer: confirma en la causa si la orden sigue vigente; si ya no lo está, corrige Q a mano."))
+    } else {
+        r
+    }
+}
+
+fn sin_fuente(previa: &Valor, regla: &str, motivo: &str) -> Resultado {
+    Resultado::conservar(previa, regla, motivo)
+}
+
+fn inventario_previo(previo: Option<&ControlPrevio>, causa: &Causa, corte: NaiveDate) -> Option<orden::Inventario> {
+    let entradas: Vec<&EntradaInventario> =
+        previo?.inventario.iter().filter(|e| e.causa == *causa && e.fecha <= corte).collect();
+    let fecha = entradas.iter().map(|e| e.fecha).max()?;
+    let abiertas = entradas
+        .iter()
+        .filter(|e| e.fecha == fecha)
+        .filter_map(|e| e.orden.clone().map(|o| (e.persona.clone(), o)))
+        .collect();
+    Some(orden::Inventario { fecha, abiertas })
+}
+
+/// Un listado es comparable si Espera y Cumplimiento de ese tribunal están completos al corte.
+fn comparable(imp: &Importacion, tribunal: &str, corte: NaiveDate) -> bool {
+    let codigos: BTreeSet<(String, String)> = imp
+        .fuentes
+        .iter()
+        .flat_map(|f| f.captura.filas("consultas"))
+        .filter(|q| q.get("screen") == "seguimiento" && texto::tribunal(q.get("court_name")) == tribunal)
+        .map(|q| (q.get("source_system").to_owned(), q.get("court_code").to_owned()))
+        .collect();
+    !codigos.is_empty()
+        && codigos.iter().all(|(sistema, codigo)| {
+            ["Espera", "Cumplimiento"].iter().all(|pestana| {
+                let pregunta = Pregunta::Listado { sistema: sistema.clone(), tribunal: codigo.clone(), pestana: (*pestana).into() };
+                imp.cobertura(&pregunta, corte).estado >= Cobertura::VaciaComprobada
+            })
+        })
+}
+
+/// Valores iniciales de un alta (plan §5.1, punto 5). Devuelve además si usó valores por defecto.
+fn alta(
+    r: &Registro,
+    hoja: &Hoja,
+    catalogo: &Catalogo,
+    grafias: &BTreeMap<String, BTreeMap<String, usize>>,
+) -> (Vec<(Columna, Valor)>, bool) {
+    use Columna::*;
+    let t = |s: String| if s.is_empty() { Valor::Vacio } else { Valor::Texto(s) };
+    let residencia = catalogo.resolver(&r.derivacion()).cloned().unwrap_or_default();
+    let tribunal = grafias
+        .get(&texto::tribunal(&r.tribunal()))
+        .and_then(|g| g.iter().max_by_key(|(nombre, n)| (**n, std::cmp::Reverse((*nombre).clone()))))
+        .map_or_else(|| r.tribunal(), |(nombre, _)| nombre.clone());
+    let por_defecto = residencia.jurisdiccion.is_empty();
+    let jurisdiccion = if residencia.jurisdiccion.is_empty() { "CONCEPCION".into() } else { residencia.jurisdiccion.clone() };
+    let ubicacion = if residencia.ubicacion.is_empty() { jurisdiccion.clone() } else { residencia.ubicacion.clone() };
+    let sexo = match normalizar(&r.texto(&["SEXO"])).as_str() {
+        "F" | "FEMENINO" | "MUJER" => "FEMENINO".into(),
+        "M" | "MASCULINO" | "HOMBRE" => "MASCULINO".into(),
+        _ => r.texto(&["SEXO"]).to_uppercase(),
+    };
+    let nacionalidad = r.texto(&["NACIONALIDAD / PAÍS", "NACIONALIDAD"]);
+    let nacionalidad = if texto::es_marcador(&nacionalidad) {
+        String::new()
+    } else {
+        nacionalidad.split('/').next().unwrap_or_default().trim().to_uppercase()
+    };
+    let ochenta = match normalizar(&r.texto(&["80 BIS"])).as_str() {
+        "S" | "SI" => "SI",
+        "N" | "NO" => "NO",
+        _ => "",
+    };
+    let curador = r.texto(&["CURADOR"]);
+    let curador = if texto::es_marcador(&curador) {
+        String::new()
+    } else if normalizar(&curador).contains("MI ABOGADO") {
+        "PROGRAMA MI ABOGADO".into()
+    } else {
+        curador
+    };
+    let datos = vec![
+        (Jurisdiccion, t(jurisdiccion)),
+        (Residencia, t(residencia.nombre)),
+        (Codigo, t(residencia.codigo)),
+        (TipoResidencia, t(residencia.tipo)),
+        (Ubicacion, t(ubicacion)),
+        (Tribunal, t(tribunal)),
+        (Nombre, t(texto::sin_parentesis(&r.nombre()))),
+        (Rut, t(if texto::rut_utilizable(&r.rut()).is_empty() { "0-0".into() } else { r.rut() })),
+        (Rit, t(r.rit())),
+        (Sexo, t(sexo)),
+        (Nacionalidad, t(nacionalidad)),
+        (Ochenta, t(ochenta.into())),
+        (Curador, t(curador)),
+    ];
+    (datos.into_iter().filter(|(c, v)| hoja.columnas.contains_key(c) && !v.es_vacio()).collect(), por_defecto)
+}
+
+fn describir_fuentes(insumos: &Insumos, c: &mut Corrida) {
+    let f = &insumos.fuentes;
+    c.fuentes.push(format!("Base: {}", nombre_archivo(&f.base)));
+    if let Some(r) = &f.control_previo {
+        c.fuentes.push(format!("Control anterior: {}", nombre_archivo(r)));
+    }
+    if let Some(l) = &insumos.legado {
+        c.fuentes.extend(l.archivos.iter().map(|a| format!("Excel: {a}")));
+    }
+    for fuente in &insumos.importacion.fuentes {
+        c.fuentes.push(format!("Paquete: {} · {} · SHA-256 {}", fuente.nombre, fuente.captura.manifiesto.schema_version, fuente.huella));
+        for q in fuente.captura.filas("consultas") {
+            c.cobertura.push(
+                [
+                    fuente.nombre.as_str(), q.get("query_id"), q.get("screen"), q.get("tab"), q.get("court_name"),
+                    q.get("modality_code"), q.get("coverage"), q.get("captured_at"), q.get("period_from"),
+                    q.get("period_to"), q.get("filters_json"), q.get("saved_pages"), q.get("expected_pages"), q.get("error"),
+                ]
+                .map(String::from)
+                .to_vec(),
+            );
+        }
+    }
+    for (repetido, conservado) in &insumos.importacion.repetidas {
+        c.fuentes.push(format!("Repetido: {repetido} (se usó {conservado})"));
+    }
+    for falta in insumos.importacion.faltantes(c.corte) {
+        let destino = c.filas.iter().find(|x| x.clave.as_ref() == Some(&falta.ingreso)).map(|x| (x.estado, x.fila, x.etiqueta.clone()));
+        c.cobertura.push(vec![
+            "FALTANTE".into(),
+            destino.as_ref().map_or_else(|| falta.ingreso.ingreso.clone(), |d| format!("{} fila {}", d.0.titulo(), d.1)),
+            format!("{:?}", falta.campo),
+            String::new(),
+            String::new(),
+            String::new(),
+            format!("{:?}", falta.cobertura),
+            String::new(),
+            String::new(),
+            String::new(),
+            falta.motivo,
+        ]);
+    }
+}
