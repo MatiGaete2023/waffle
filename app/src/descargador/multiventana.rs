@@ -146,6 +146,7 @@ impl Pestana for Arc<Puente> {
 
 pub(super) type Canal<'a> = (&'a (dyn lote::Conexion + Sync), Catalogo);
 
+#[cfg(test)]
 pub(super) fn repartir(plan: &PlanLote, n: usize) -> Vec<PlanLote> {
     let mut partes = vec![
         PlanLote {
@@ -272,15 +273,18 @@ pub(super) fn preparar<'a, P: Pestana>(
     Ok(canales)
 }
 
+#[cfg(test)]
 struct Fase {
     carpeta: Option<PathBuf>,
     resultado: Result<Vec<Value>, String>,
 }
+#[cfg(test)]
 enum Mensaje {
     Estado(String),
     Aviso(String),
 }
 
+#[cfg(test)]
 fn correr_fases(
     canales: &[Canal<'_>],
     planes: &[PlanLote],
@@ -456,6 +460,7 @@ fn incorporar(
     Ok(consulta)
 }
 
+#[cfg(test)]
 pub(super) fn ejecutar_preparado(
     canales: &[Canal<'_>],
     planes: &[PlanLote],

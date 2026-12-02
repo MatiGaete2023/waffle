@@ -647,6 +647,7 @@ fn guardar_copia(_: &Base, _: &Path, _: impl FnOnce(&Path, &Path) -> Value) -> R
 }
 
 #[cfg(not(target_os = "windows"))]
+#[allow(dead_code)]
 pub fn exportar(w: &Trabajo, _dir: &Path) -> Result<PathBuf, String> {
     base(w)?;
     Err("La copia preservada requiere Windows y Excel de escritorio.".into())

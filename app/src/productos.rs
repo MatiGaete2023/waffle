@@ -609,7 +609,7 @@ pub fn guardar_eml(b: &Borrador, dir: &Path) -> Result<PathBuf, String> {
     }
     out.push_str(&format!("--{boundary}--\r\n"));
     let path = nueva_ruta(dir, &b.asunto, "eml");
-    std::fs::write(&path, out).map_err(|e| e.to_string())?;
+    crate::util::guardar_atomico(&path, out.as_bytes()).map_err(|e| e.to_string())?;
     Ok(path)
 }
 
@@ -1226,8 +1226,19 @@ fn leer_zip_partes(paquete: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> 
 }
 
 fn extraer_attr(etiqueta: &str, attr: &str) -> Option<String> {
-    let pat = format!(r#"(?:^|\s){attr}="([^"]*)""#, attr = regex::escape(attr));
-    Regex::new(&pat).ok()?.captures(etiqueta).map(|c| c[1].to_string())
+    let bytes = etiqueta.as_bytes();
+    let ab = attr.as_bytes();
+    let mut i = 0;
+    while i + ab.len() + 2 <= bytes.len() {
+        let limite_izq = i == 0 || bytes[i - 1].is_ascii_whitespace();
+        if limite_izq && &bytes[i..i + ab.len()] == ab && bytes[i + ab.len()] == b'=' && bytes[i + ab.len() + 1] == b'"' {
+            let ini = i + ab.len() + 2;
+            let rel_fin = etiqueta[ini..].find('"')?;
+            return Some(etiqueta[ini..ini + rel_fin].to_string());
+        }
+        i += 1;
+    }
+    None
 }
 
 fn normalizar_ruta_zip(ruta: &str) -> String {
@@ -2326,12 +2337,13 @@ mod pruebas_word {
 
     #[test]
     fn usa_la_matriz_institucional_con_fecha_en_palabras_y_sin_variables_pendientes() {
+        let re_italic = regex::Regex::new(r"<w:i\s*/>").unwrap();
         for (trib, tipo) in [("LAJA", "PC_IE"), ("LAJA", "PC_INFO"), ("LAJA", "NOMENCL"), ("MULCHEN", "PC_IE"), ("MULCHEN", "PC_INFO"), ("TOME", "NOMENCL")] {
             let p = proyecto(trib, tipo, false);
             let xml = documento(&docx_desde_plantilla(&paquete_plantilla(trib, tipo).unwrap(), &p).unwrap());
             assert!(!xml.contains("{{"), "{trib} {tipo}");
             assert!(xml.contains("P-1-2099"), "{trib} {tipo}");
-            assert!(!regex::Regex::new(r"<w:i\s*/>").unwrap().is_match(&xml));
+            assert!(!re_italic.is_match(&xml));
         }
         let texto = texto_proyecto(&proyecto("MULCHEN", "PC_IE", false)).join("\n");
         assert!(texto.contains("catorce de septiembre de dos mil veintiséis"));
@@ -2479,6 +2491,8 @@ mod pruebas_word {
         let re_numpr = Regex::new(r"(?s)<w:numPr\b[^>]*>(.*?)</w:numPr>").unwrap();
         let re_nid = Regex::new(r#"<w:numId\b[^>]*\bw:val="([^"]+)""#).unwrap();
         let re_ilvl = Regex::new(r#"<w:ilvl\b[^>]*\bw:val="([^"]+)""#).unwrap();
+        let re_aid = Regex::new(r#"<w:abstractNumId\b[^>]*\bw:val="(\d+)""#).unwrap();
+        let re_num_fmt = Regex::new(r#"<w:numFmt\b[^>]*\bw:val="([^"]+)""#).unwrap();
         let mut out = Vec::new();
         let mut pendiente_salto = false;
         for m in rp.find_iter(&body) {
@@ -2504,8 +2518,7 @@ mod pruebas_word {
                                     regex::escape(nivel)
                                 );
                                 reinicia = Regex::new(&pat_ov).unwrap().is_match(&num_bloque);
-                                if let Some(aid) = Regex::new(r#"<w:abstractNumId\b[^>]*\bw:val="(\d+)""#)
-                                    .unwrap()
+                                if let Some(aid) = re_aid
                                     .captures(&num_bloque)
                                     .and_then(|c| c[1].parse::<u32>().ok())
                                 {
@@ -2515,8 +2528,7 @@ mod pruebas_word {
                                             regex::escape(nivel)
                                         );
                                         if let Some(cap_l) = Regex::new(&pat_lvl).unwrap().captures(&anum) {
-                                            num_fmt = Regex::new(r#"<w:numFmt\b[^>]*\bw:val="([^"]+)""#)
-                                                .unwrap()
+                                            num_fmt = re_num_fmt
                                                 .captures(&cap_l[1])
                                                 .map(|c| c[1].to_string());
                                         }
@@ -2868,13 +2880,15 @@ mod cotejo_correos {
     }
 
     fn configuracion(datos: &Value, caso: &Value) -> Config {
-        let mut cfg = Config::default();
-        cfg.contactos = datos["contactos"].as_object().unwrap().iter().map(|(k, v)| (k.clone(), texto(v))).collect();
+        let mut cfg = Config {
+            contactos: datos["contactos"].as_object().unwrap().iter().map(|(k, v)| (k.clone(), texto(v))).collect(),
+            firma: if caso["firma"].as_bool().unwrap() { texto(&datos["firma"]) } else { String::new() },
+            cc_adicional: if caso["cc_adicional"].as_bool().unwrap() { texto(&datos["cc_adicional"]) } else { String::new() },
+            ..Config::default()
+        };
         for (k, v) in datos["tribunales"].as_object().unwrap() {
             cfg.tribunales.get_mut(k).unwrap().para = texto(v);
         }
-        cfg.firma = if caso["firma"].as_bool().unwrap() { texto(&datos["firma"]) } else { String::new() };
-        cfg.cc_adicional = if caso["cc_adicional"].as_bool().unwrap() { texto(&datos["cc_adicional"]) } else { String::new() };
         cfg
     }
 

@@ -56,6 +56,9 @@ pub struct Descargador {
     conjunta: FlujoConjunto,
     piloto: piloto::Piloto,
     estaba_ejecutando: bool,
+    plan_cache_clave: Option<(Edicion, String, String, bool, SeleccionLote)>,
+    plan_cache: Option<Result<PlanLote, String>>,
+    ultimo_tope_puente: Option<usize>,
 }
 
 #[derive(Default)]
@@ -934,11 +937,16 @@ impl Contexto {
         });
         if !self.filas.is_empty() {
             ui.label(RichText::new(format!("{} filas revisadas en el lote", self.filas.len())).color(p.muted));
-            egui::ScrollArea::vertical().id_salt("avance de bitácoras").max_height(160.0).stick_to_bottom(true).show(ui, |ui| {
-                for (pagina, detalle) in &self.filas {
-                    ui.label(RichText::new(format!("Página {pagina} · {detalle}")).color(p.text));
-                }
-            });
+            let row_h = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
+            egui::ScrollArea::vertical()
+                .id_salt("avance de bitácoras")
+                .max_height(160.0)
+                .stick_to_bottom(true)
+                .show_rows(ui, row_h, self.filas.len(), |ui, rango| {
+                    for (pagina, detalle) in &self.filas[rango] {
+                        ui.label(RichText::new(format!("Página {pagina} · {detalle}")).color(p.text));
+                    }
+                });
         }
         for aviso in &self.avisos {
             ui.label(RichText::new(aviso).color(p.amber));
@@ -1288,17 +1296,18 @@ impl Ejecucion {
             }
         });
         if !self.filas.is_empty() {
+            let row_h = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
             egui::ScrollArea::vertical()
                 .id_salt("avance del lote")
                 .max_height(180.0)
-                .show(ui, |ui| {
-                    for fila in &self.filas {
+                .show_rows(ui, row_h, self.filas.len(), |ui, rango| {
+                    for fila in &self.filas[rango] {
                         let color = match fila.estado {
                             EstadoFila::EnCurso => p.text,
                             EstadoFila::Lista => p.green,
                             EstadoFila::Vacia => p.muted,
                         };
-                        ui.horizontal_wrapped(|ui| {
+                        ui.horizontal(|ui| {
                             ui.label(RichText::new(&fila.etiqueta).color(color));
                             ui.label(RichText::new(format!("· {}", fila.detalle)).color(p.muted));
                         });
@@ -1559,6 +1568,9 @@ impl Descargador {
         self.plan_pendiente = None;
         self.ejecucion.flujo.por_hoja = false;
         self.plan = None;
+        self.plan_cache_clave = None;
+        self.plan_cache = None;
+        self.ultimo_tope_puente = None;
     }
 
     /// El paquete que la persona pidió abrir en Trabajo desde «Crear paquete de este lote…».
@@ -1796,9 +1808,34 @@ impl Descargador {
                     if catalogo.pantalla != Pantalla::Carga || self.edicion == Edicion::Integral {
                         theme::card(p).show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            let actual = plan_desde_campos(catalogo, self.edicion, &mut self.lote, &self.lote_desde, &self.lote_hasta, self.todas_las_fechas);
+                            let clave_plan = (
+                                self.edicion,
+                                self.lote_desde.clone(),
+                                self.lote_hasta.clone(),
+                                self.todas_las_fechas,
+                                self.lote.clone(),
+                            );
+                            if self.plan_cache_clave.as_ref() != Some(&clave_plan) || self.plan_cache.is_none() {
+                                let calculado = plan_desde_campos(
+                                    catalogo,
+                                    self.edicion,
+                                    &mut self.lote,
+                                    &self.lote_desde,
+                                    &self.lote_hasta,
+                                    self.todas_las_fechas,
+                                );
+                                self.plan_cache = Some(calculado);
+                                self.plan_cache_clave = Some((
+                                    self.edicion,
+                                    self.lote_desde.clone(),
+                                    self.lote_hasta.clone(),
+                                    self.todas_las_fechas,
+                                    self.lote.clone(),
+                                ));
+                            }
+                            let actual = self.plan_cache.as_ref().unwrap();
                             let plan_visible = actual.as_ref().ok();
-                            if let Err(e) = &actual {
+                            if let Err(e) = actual {
                                 ui.label(RichText::new(e).color(p.amber));
                             }
                             let rango = rango_visible(catalogo.pantalla, &self.lote_desde, &self.lote_hasta, self.todas_las_fechas);
@@ -1843,7 +1880,15 @@ impl Descargador {
                                 if let Some(e) = self.ejecucion.contexto.guardar_preferencias() { ui.label(e); }
                             }
                             if !ejecutando {
-                                if let Some(puente) = &self.conexion.puente { puente.configurar_concurrencia(self.ejecucion.contexto.rapido.tope()); }
+                                if let Some(puente) = &self.conexion.puente {
+                                    let tope = self.ejecucion.contexto.rapido.tope();
+                                    if self.ultimo_tope_puente != Some(tope) {
+                                        puente.configurar_concurrencia(tope);
+                                        self.ultimo_tope_puente = Some(tope);
+                                    }
+                                } else {
+                                    self.ultimo_tope_puente = None;
+                                }
                             }
                             let opciones_paquete = flujo_paquete::Opciones {
                                 consolidado: self.ejecucion.contexto.consolidado,

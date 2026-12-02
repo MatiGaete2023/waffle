@@ -925,7 +925,7 @@ mod tests {
             let txt = std::fs::read_to_string(std::path::Path::new(&dir).join(format!("{archivo}.json"))).unwrap();
             let casos: Vec<serde_json::Value> = serde_json::from_str(&txt).unwrap();
             for c in casos {
-                let sin_historia = c["historia"].is_null() && c["bitacora"].as_array().map_or(true, |a| a.is_empty());
+                let sin_historia = c["historia"].is_null() && c["bitacora"].as_array().is_none_or(|a| a.is_empty());
                 if !sin_historia {
                     continue;
                 }

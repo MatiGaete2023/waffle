@@ -421,7 +421,7 @@ const AVISO_PENDIENTE: &str = "aviso.txt";
 
 pub fn guardar_aviso(carpeta: &Path, aviso: &str) -> io::Result<()> {
     std::fs::create_dir_all(carpeta)?;
-    std::fs::write(carpeta.join(AVISO_PENDIENTE), aviso)
+    crate::util::guardar_atomico(&carpeta.join(AVISO_PENDIENTE), aviso.as_bytes()).map_err(io::Error::other)
 }
 
 /// El aviso pendiente, una sola vez.

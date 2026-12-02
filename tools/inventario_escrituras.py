@@ -24,7 +24,7 @@ CLASIFICACION = {
     'trabajo.rs': (1, 'perfil', 'limpieza de sesiones antiguas propias en data_dir()/sesiones (RETENCION_DIAS, SESIONES_ANTERIORES)'),
     'descargador/preferencias.rs': (3, 'perfil', 'descargador_preferencias.json en LOCALAPPDATA/FlowRust, incluye historial local; temporal + rename'),
     'descargador/extension.rs': (3, 'perfil', 'archivos de la extensión Lite/Integral en LOCALAPPDATA/FlowRust/extension-<edición> (carpeta fija, actualizada en el lugar); solo escribe lo que cambió y quita los archivos que ya no son de la extensión'),
-    'actualizacion.rs': (17, 'perfil', 'E-I2/E-I3: copia atómica desde carpeta adicional (OneDrive) a LOCALAPPDATA/FlowRust/actualizaciones con verificación SHA-256; reemplazo del propio flow_rust.exe por el de la carpeta fija con su botón, guardando sesión; deja flow_rust.exe.anterior y restaura si falla; la actualización aplicada pasa a aplicadas/'),
+    'actualizacion.rs': (16, 'perfil', 'E-I2/E-I3: copia atómica desde carpeta adicional (OneDrive) a LOCALAPPDATA/FlowRust/actualizaciones con verificación SHA-256; aviso.txt vía util::guardar_atomico; reemplazo del propio flow_rust.exe por el de la carpeta fija con su botón, guardando sesión; deja flow_rust.exe.anterior y restaura si falla; la actualización aplicada pasa a aplicadas/'),
     'descargador/bitacoras.rs': (5, 'usuario', 'lote de bitácoras (E-Q4): subcarpeta nueva «Bitacoras <fecha>» en el destino elegido (create_dir falla si existe); bitacoras.json y diagnósticos anónimos por temporal + lote::renombrar_con_reintento; instantáneas con guardar_exclusivo (nunca sobrescribe)'),
     'descargador/historia.rs': (9, 'usuario', 'historia del lote de bitácoras (E-Q4c): carpeta historia/ del lote; historias.json y diagnostico_historia.json por temporal + rename; estructura_escritos.json y estructura_pestanas.json (E-X2) anónimas, esta por temporal + rename; copia de ventanas íntegras de un lote anterior (solo si el destino no existe); ventanas con guardar_exclusivo'),
     'descargador/historico.rs': (4, 'usuario', 'histórico del lote de bitácoras (E-Q4c): historico.json y estructura_historico.json anónima por temporal + rename dentro de la carpeta del lote; respaldo historico/historico-*.html con guardar_exclusivo'),
@@ -42,9 +42,9 @@ CLASIFICACION = {
     'personalizar.rs': (4, 'perfil', 'matrices Word importadas a data_dir()/plantillas (el original se respalda como .bak.docx; escritura por archivo temporal)'),
     'producto_excel.rs': (1, 'usuario', 'carpeta de productos de Ajustes; el libro se guarda en una ruta nueva (nueva_ruta nunca reemplaza un archivo)'),
     'estadisticas.rs': (2, 'usuario/perfil', 'resumen de constancias en la carpeta de productos con nombre nuevo; metricas.json solo con la opción activada, vía config::atomic_write'),
-    'outlook.rs': (5, 'temporal', 'borrador.json y la nómina en una carpeta temporal propia que se borra al terminar; Outlook solo recibe Save()'),
-    'productos.rs': (5, 'usuario/temporal', 'EML/XLSX/resoluciones en la carpeta de productos (nombres nuevos, carpeta Resoluciones_* nueva; Word por tribunal conserva matriz, índice y saltos); borrador Outlook vía temp_dir() que se limpia'),
-    'revision_ui.rs': (5, 'usuario', 'carpeta nueva de la revisión de bitácoras (create_dir falla si existe); ante error borra solo lo propio'),
+    'outlook.rs': (9, 'temporal', 'borrador.json/borradores.json y nóminas en carpeta temporal propia (individual y por lote COM) que se borra al terminar; Outlook solo recibe Save()'),
+    'productos.rs': (4, 'usuario/temporal', 'EML vía util::guardar_atomico, XLSX/resoluciones en la carpeta de productos (nombres nuevos, carpeta Resoluciones_* nueva; Word por tribunal conserva matriz, índice y saltos); borrador Outlook vía temp_dir() que se limpia'),
+    'revision_ui.rs': (4, 'usuario', 'carpeta nueva de la revisión de bitácoras (create_dir falla si existe); informe JSON vía util::guardar_atomico; ante error borra solo lo propio'),
 }
 
 

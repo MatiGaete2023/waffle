@@ -237,10 +237,8 @@ impl OperacionProductos {
             None => (0..self.borradores.len()).filter(|j| self.borradores[*j].incluir && self.borradores[*j].guardado.is_none()).collect(),
         };
         let outlook = self.cfg.destino_outlook;
-        let total = idx.len();
-        let mut recien_guardados: Vec<Borrador> = Vec::new();
-        for (paso, j) in idx.into_iter().enumerate() {
-            progreso.emitir(format!("Borrador {} de {total}", paso + 1));
+        let mut elegibles: Vec<(usize, String)> = Vec::new();
+        for j in idx {
             let huella = crate::preparados::huella_borrador(&self.borradores[j]);
             if let Some(w) = self.work.as_ref() {
                 if crate::preparados::borrador_obsoleto(w, &self.cfg, &self.borradores[j]) {
@@ -259,9 +257,23 @@ impl OperacionProductos {
                     continue;
                 }
             }
+            elegibles.push((j, huella));
+        }
+        let total = elegibles.len();
+        let resultados_outlook: Vec<Option<Result<crate::outlook::ReciboOutlook, crate::outlook::ErrorOutlook>>> = if outlook && total > 1 {
+            progreso.emitir(format!("Guardando {total} borradores en una sesión de Outlook…"));
+            let refs: Vec<&Borrador> = elegibles.iter().map(|(j, _)| &self.borradores[*j]).collect();
+            crate::outlook::guardar_outlook_lote(&refs, &self.cfg.cuenta_outlook).into_iter().map(Some).collect()
+        } else {
+            vec![None; total]
+        };
+        let mut recien_guardados: Vec<Borrador> = Vec::new();
+        for (paso, ((j, huella), res_lote)) in elegibles.into_iter().zip(resultados_outlook).enumerate() {
+            progreso.emitir(format!("Borrador {} de {total}", paso + 1));
             let mut guardado: Option<(String, bool)> = None;
             if outlook {
-                match crate::outlook::guardar_outlook(&self.borradores[j], &self.cfg.cuenta_outlook) {
+                let res = res_lote.unwrap_or_else(|| crate::outlook::guardar_outlook(&self.borradores[j], &self.cfg.cuenta_outlook));
+                match res {
                     Ok(_) => {
                         self.borradores[j].guardado = Some(PathBuf::from("Outlook: Borradores"));
                         guardado = Some(("Outlook: Borradores".into(), true));
@@ -443,6 +455,9 @@ pub struct App {
     avisos: Vec<(String, bool, Instant)>,
     pub screenshot: Option<Screenshot>,
     sucio: Option<Instant>,
+    sucio_fallos: u32,
+    sucio_proximo: Option<Instant>,
+    sucio_error: Option<String>,
     confirmar_reinicio: bool,
     revision_bitacoras: Option<crate::revision_ui::Dialogo>,
     sincronia: Option<DialogoSincronia>,
@@ -529,6 +544,9 @@ impl App {
             avisos: vec![],
             screenshot: screenshot.map(|path| Screenshot { path, frames: 0, pedido: false }),
             sucio: None,
+            sucio_fallos: 0,
+            sucio_proximo: None,
+            sucio_error: None,
             confirmar_reinicio: false,
             revision_bitacoras: None,
             sincronia: None,
@@ -709,6 +727,7 @@ impl App {
     fn marcar_sucio(&mut self) {
         self.revision += 1;
         self.sucio = Some(Instant::now());
+        self.sucio_proximo = None;
         self.huellas_cache.clear();
     }
 
@@ -1273,15 +1292,32 @@ impl App {
                 ctx.request_repaint_after(std::time::Duration::from_millis(200));
             }
         }
-        // Guardado automático de decisiones
+        // Guardado automático de decisiones (con backoff exponencial ante fallos de disco para evitar tormenta de avisos)
         if let Some(t) = self.sucio {
-            if t.elapsed().as_millis() > 800 && self.screenshot.is_none() {
+            let listo = self.sucio_proximo.map_or_else(
+                || t.elapsed().as_millis() > 800,
+                |prox| Instant::now() >= prox,
+            );
+            if listo && self.screenshot.is_none() {
                 if let Err(e) = self.guardar_sesion_actual() {
-                    self.aviso(format!("No se pudo guardar la sesión: {e}"), true);
-                    self.sucio = Some(Instant::now());
-                } else { self.sucio = None; }
-            } else {
-                ctx.request_repaint_after(std::time::Duration::from_millis(300));
+                    self.sucio_fallos = self.sucio_fallos.saturating_add(1);
+                    let mensaje = format!("No se pudo guardar la sesión: {e}");
+                    if self.sucio_fallos == 1 || self.sucio_error.as_deref() != Some(mensaje.as_str()) {
+                        self.aviso(mensaje.clone(), true);
+                    }
+                    const ESPERAS_S: [u64; 4] = [2, 10, 30, 60];
+                    let espera = ESPERAS_S[(self.sucio_fallos as usize - 1).min(ESPERAS_S.len() - 1)];
+                    self.sucio_proximo = Some(Instant::now() + std::time::Duration::from_secs(espera));
+                    self.sucio_error = Some(mensaje);
+                } else {
+                    self.sucio = None;
+                    self.sucio_fallos = 0;
+                    self.sucio_proximo = None;
+                    self.sucio_error = None;
+                }
+            } else if self.screenshot.is_none() {
+                let esperar_ms = if self.sucio_proximo.is_some() { 1000 } else { 300 };
+                ctx.request_repaint_after(std::time::Duration::from_millis(esperar_ms));
             }
         }
         self.aviso_actualizacion(ctx, &p);
@@ -1466,6 +1502,8 @@ impl App {
         let job_activo = self.producto_job.as_ref().map(|(j, _)| j.estado.clone());
         let buscando_act = self.actualizacion_rx.is_some();
         let sin_guardar = self.sucio.is_some() || self.cfg_sucia;
+        let error_guardar = self.sucio_error.clone();
+        let mut reintentar_guardar = false;
         let mut ir_ayuda = false;
         egui::TopBottomPanel::bottom("estado_global")
             .exact_height(28.0)
@@ -1479,7 +1517,12 @@ impl App {
                 ui.horizontal_centered(|ui| {
                     theme::status_pill(ui, if chrome_ok { p.green } else { p.gray }, chrome_lbl, p, dark);
                     ui.separator();
-                    if sin_guardar {
+                    if let Some(err) = error_guardar.as_deref() {
+                        ui.label(RichText::new("⚠ Error al guardar").size(12.0).color(p.red)).on_hover_text(err);
+                        if ui.small_button("Reintentar").clicked() {
+                            reintentar_guardar = true;
+                        }
+                    } else if sin_guardar {
                         ui.label(RichText::new("● Cambios sin guardar").size(12.0).color(p.amber));
                     } else {
                         ui.label(RichText::new("✓ Guardado").size(12.0).color(p.green));
@@ -1500,6 +1543,11 @@ impl App {
                     });
                 });
             });
+        if reintentar_guardar {
+            self.sucio_proximo = Some(Instant::now());
+            self.sucio = Some(Instant::now());
+            ctx.request_repaint();
+        }
         if ir_ayuda && self.producto_job.is_none() && self.guardar_pendiente() {
             self.vista = Vista::Ajustes;
             self.ajustes_tab = 3;
@@ -1597,14 +1645,18 @@ impl App {
     /// Edición masiva de las filas marcadas (también las que el filtro oculta) y su «Deshacer».
     fn barra_masiva(&mut self, ui: &mut egui::Ui, p: &Pal) {
         use crate::trabajo::AccionMasiva;
-        let visibles: std::collections::BTreeSet<usize> = self.filtrados().into_iter().collect();
-        let Some(w) = self.work.as_ref() else { return };
-        let marcadas: Vec<usize> = w.registros.iter().enumerate().filter(|(_, r)| r.seleccionada).map(|(i, _)| i).collect();
-        if marcadas.is_empty() && w.historial.is_empty() {
+        let (marcadas, puede_deshacer) = match self.work.as_ref() {
+            Some(w) => {
+                let m: Vec<usize> = w.registros.iter().enumerate().filter(|(_, r)| r.seleccionada).map(|(i, _)| i).collect();
+                (m, !w.historial.is_empty())
+            }
+            None => return,
+        };
+        if marcadas.is_empty() && !puede_deshacer {
             return;
         }
+        let visibles: std::collections::BTreeSet<usize> = self.filtrados().into_iter().collect();
         let ocultas = marcadas.iter().filter(|i| !visibles.contains(i)).count();
-        let puede_deshacer = !w.historial.is_empty();
         let mut accion: Option<AccionMasiva> = None;
         let mut deshacer = false;
         ui.horizontal_wrapped(|ui| {
@@ -1760,10 +1812,9 @@ impl App {
                 }
             });
         }
-        let ordenes = self.ordenes.clone();
-        if !ordenes.is_empty() {
-            egui::CollapsingHeader::new(format!("Órdenes de búsqueda con avisos · {}", ordenes.len())).id_salt("ordenes de busqueda").show(ui, |ui| {
-                for o in &ordenes {
+        if !self.ordenes.is_empty() {
+            egui::CollapsingHeader::new(format!("Órdenes de búsqueda con avisos · {}", self.ordenes.len())).id_salt("ordenes de busqueda").show(ui, |ui| {
+                for o in &self.ordenes {
                     ui.label(RichText::new(format!("{} · {}", o.rit, o.nombre)).strong());
                     for a in &o.avisos {
                         ui.label(RichText::new(a).color(p.muted).size(12.5));

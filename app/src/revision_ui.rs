@@ -361,7 +361,7 @@ fn exportar(
                 Some(aviso)
             }
         };
-        std::fs::write(&informe, json).map_err(|err| err.to_string())?;
+        crate::util::guardar_atomico(&informe, &json).map_err(|err| err.to_string())?;
         Ok::<_, String>(aviso)
     })();
     match resultado {

@@ -285,7 +285,7 @@ pub struct Seleccion {
     pub hasta: Option<NaiveDate>,
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SeleccionLote {
     pub tribunales: Vec<String>,
     pub pestanas: Vec<String>,
