@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 pub const PLAZO: Duration = Duration::from_secs(75);
+/// Plazo para `search_and_download`: hasta 60 s búsqueda + 60 s Excel + 30 s transporte local.
+pub const PLAZO_COMPUESTO: Duration = Duration::from_secs(150);
 const PLAZO_CIERRE: Duration = Duration::from_secs(8);
 const ESPERA_SITFA_MS: u64 = 60_000;
 const MAX_NOMBRE: usize = 150;
@@ -121,7 +123,21 @@ impl Turnos {
         colas.entry(clave.into()).or_default().push_back(numero);
         // `turno` existe desde ya: si se cancela la espera, su `Drop` lo saca de la cola.
         let turno = Turno { turnos: self, clave: clave.into(), numero };
-        while colas.get(clave).and_then(VecDeque::front) != Some(&numero) {
+        let listo = |colas: &BTreeMap<String, VecDeque<u64>>| -> bool {
+            if colas.get(clave).and_then(VecDeque::front) != Some(&numero) {
+                return false;
+            }
+            // Transición segura a TURNO_UNICO: nadie en `*` corre mientras haya colas por plantilla activas,
+            // y ninguna cola por plantilla avanza si `*` tiene un turno más antiguo esperando.
+            if clave == TURNO_UNICO {
+                colas.iter().all(|(k, q)| k == TURNO_UNICO || k == TURNO_CAPTURA || q.is_empty())
+            } else if clave != TURNO_CAPTURA {
+                colas.get(TURNO_UNICO).and_then(VecDeque::front).is_none_or(|&u| numero < u)
+            } else {
+                true
+            }
+        };
+        while !listo(&colas) {
             if cancelar.load(Ordering::SeqCst) {
                 drop(colas);
                 return Err(mensaje.into());
@@ -176,6 +192,8 @@ pub struct Opciones {
     /// Pantallazo PDF de las consultas sin registros.
     pub evidencia: bool,
     pub pausa: Duration,
+    /// Reintentos acotados con backoff ante fallas transitorias de red/SITFA (0 en pruebas unitarias base).
+    pub reintentos_red: u32,
 }
 
 impl Default for Opciones {
@@ -184,6 +202,7 @@ impl Default for Opciones {
             conservar_filtros: false,
             evidencia: true,
             pausa: Duration::ZERO,
+            reintentos_red: 0,
         }
     }
 }
@@ -558,7 +577,26 @@ pub fn guardar_exclusivo(ruta: &Path, datos: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Escritura atómica: temporal y reemplazo. `resumen.json` usa `resumen.tmp`; los manifiestos, `<nombre>.tmp`.
+/// Reintenta el renombrado atómico ante bloqueos breves de Windows Defender, OneDrive o el indexador (errores 5, 32, 33).
+pub(super) fn renombrar_con_reintento(origen: &Path, destino: &Path) -> std::io::Result<()> {
+    const ESPERAS_MS: [u64; 6] = [50, 100, 150, 250, 400, 600];
+    let mut intento = 0;
+    loop {
+        match fs::rename(origen, destino) {
+            Err(e)
+                if intento < ESPERAS_MS.len()
+                    && (matches!(e.kind(), ErrorKind::PermissionDenied | ErrorKind::WouldBlock)
+                        || matches!(e.raw_os_error(), Some(5 | 32 | 33))) =>
+            {
+                std::thread::sleep(Duration::from_millis(ESPERAS_MS[intento]));
+                intento += 1;
+            }
+            resultado => return resultado,
+        }
+    }
+}
+
+/// Escritura atómica: temporal y reemplazo con reintento en Windows. `resumen.json` usa `resumen.tmp`; los manifiestos, `<nombre>.tmp`.
 pub(super) fn escribir_json(carpeta: &Path, nombre: &str, valor: &Value) -> Result<(), String> {
     let temporal = match nombre.strip_suffix(".json").filter(|_| nombre == "resumen.json") {
         Some(raiz) => carpeta.join(format!("{raiz}.tmp")),
@@ -566,7 +604,7 @@ pub(super) fn escribir_json(carpeta: &Path, nombre: &str, valor: &Value) -> Resu
     };
     let datos = serde_json::to_string_pretty(valor).map_err(|_| "No se pudo preparar el resumen del lote.")?;
     fs::write(&temporal, datos)
-        .and_then(|_| fs::rename(&temporal, carpeta.join(nombre)))
+        .and_then(|_| renombrar_con_reintento(&temporal, &carpeta.join(nombre)))
         .map_err(|e| error_escritura(&e, &carpeta.join(nombre)))
 }
 
@@ -639,6 +677,17 @@ struct Lote<'a> {
     carpeta: PathBuf,
     /// Descargas repetidas de la consulta en curso porque el Excel no coincidía (solo con varias pestañas).
     reintentos_xls: Cell<u32>,
+    /// Reintentos acotados de red/SITFA realizados en la consulta en curso.
+    reintentos_red: Cell<u32>,
+}
+
+/// Errores transitorios de red, SITFA o descarte recuperable de pestaña que admiten reintento acotado.
+pub(super) fn es_error_transitorio(error: &str) -> bool {
+    matches!(
+        codigo_de_error(error),
+        Some("SITFA_TIMEOUT" | "XLS_HTTP" | "SITFA_HTTP" | "LOCAL_TIMEOUT" | "LOCAL_SIN_RESPUESTA" | "TAB_DISCARDED")
+    ) || error.contains("La extensión no respondió a tiempo")
+        || error.contains("No se pudo recibir la respuesta completa de la extensión")
 }
 
 /// Tiempos de una página: respuesta de SITFA a la búsqueda y espera del turno entre pestañas.
@@ -757,7 +806,8 @@ fn procesar_pagina_descargada(
 
 impl Lote<'_> {
     fn pedir(&self, comando: &str, payload: Value) -> Result<Value, String> {
-        self.conexion.llamar(comando, payload, PLAZO)
+        let plazo = if comando == "search_and_download" { PLAZO_COMPUESTO } else { PLAZO };
+        self.conexion.llamar(comando, payload, plazo)
     }
 
     fn manifiesto(&self, nombre: &str, caso: &(String, String), archivos: &[Value], total: usize, estado: &str) -> Result<(), String> {
@@ -811,9 +861,8 @@ impl Lote<'_> {
         Ok(Bajada { html, pagina: Some(pagina), datos: Some(datos), latencia, medida })
     }
 
-    /// Página con su turno: el turno cubre solo búsqueda→Excel, nunca la pausa, el cotejo ni la escritura.
-    /// Si con varias pestañas el Excel no coincide, se repite una vez antes de darlo por fallido.
-    fn bajar(
+    /// Un intento de página respetando el turno entre pestañas cuando existe.
+    fn bajar_con_turno(
         &self,
         pares: &Pares,
         consulta: &Consulta,
@@ -823,20 +872,55 @@ impl Lote<'_> {
         let Some(turnos) = self.conexion.turnos() else {
             return self.bajar_una(pares, consulta, previa);
         };
-        let intentar = || -> Result<Bajada, String> {
-            let clave = turnos.clave(consulta);
-            let inicio = Instant::now();
-            let turno = turnos.tomar(&clave, self.cancelar, cancelacion)?;
-            let espera = inicio.elapsed().as_millis() as u64;
-            let mut bajada = self.bajar_una(pares, consulta, previa)?;
-            if let Some(pagina) = &bajada.pagina {
-                turnos.aprender(&clave, &pagina.plantilla);
+        let clave = turnos.clave(consulta);
+        let inicio = Instant::now();
+        let turno = turnos.tomar(&clave, self.cancelar, cancelacion)?;
+        let espera = inicio.elapsed().as_millis() as u64;
+        let mut bajada = self.bajar_una(pares, consulta, previa)?;
+        if let Some(pagina) = &bajada.pagina {
+            turnos.aprender(&clave, &pagina.plantilla);
+        }
+        drop(turno);
+        bajada.medida.espera_turno_ms = espera;
+        Ok(bajada)
+    }
+
+    /// Página con su turno y reintentos acotados ante fallas transitorias de red/SITFA o Excel ajeno.
+    /// El turno cubre solo búsqueda→Excel, nunca la pausa, el backoff, el cotejo ni la escritura.
+    fn bajar(
+        &self,
+        pares: &Pares,
+        consulta: &Consulta,
+        previa: Option<(usize, &super::sitfa::Pagina)>,
+        cancelacion: &str,
+    ) -> Result<Bajada, String> {
+        let max_red = self.opciones.reintentos_red;
+        let mut espera_acumulada = 0u64;
+        let mut intento_red = 0u32;
+        let primera = loop {
+            let res = self.bajar_con_turno(pares, consulta, previa, cancelacion);
+            let error_transitorio = match &res {
+                Err(e) => es_error_transitorio(e),
+                Ok(b) => b.datos.as_ref().is_some_and(|d| d.as_ref().err().is_some_and(|e| es_error_transitorio(e))),
+            };
+            if error_transitorio && intento_red < max_red {
+                if let Ok(b) = &res {
+                    espera_acumulada += b.medida.espera_turno_ms;
+                }
+                intento_red += 1;
+                self.reintentos_red.set(self.reintentos_red.get() + 1);
+                // Backoff cancelable: 2 s, 4 s, 8 s… (sin sostener el turno mientras espera).
+                let espera = Duration::from_secs(1u64 << intento_red.min(4));
+                pausa(espera, self.cancelar, cancelacion)?;
+                continue;
             }
-            drop(turno);
-            bajada.medida.espera_turno_ms = espera;
-            Ok(bajada)
+            let mut b = res?;
+            b.medida.espera_turno_ms += espera_acumulada;
+            break b;
         };
-        let primera = intentar()?;
+        if self.conexion.turnos().is_none() {
+            return Ok(primera);
+        }
         let ajeno = match (&primera.pagina, &primera.datos) {
             (Some(pagina), Some(Ok(datos))) => Verificador::default()
                 .verificar(datos, pagina, consulta)
@@ -848,7 +932,7 @@ impl Lote<'_> {
             return Ok(primera);
         }
         self.reintentos_xls.set(self.reintentos_xls.get() + 1);
-        let mut segunda = intentar()?;
+        let mut segunda = self.bajar_con_turno(pares, consulta, previa, cancelacion)?;
         segunda.medida.espera_turno_ms += primera.medida.espera_turno_ms;
         Ok(segunda)
     }
@@ -1407,6 +1491,7 @@ pub fn ejecutar(
         cancelar,
         carpeta: carpeta.clone(),
         reintentos_xls: Cell::new(0),
+        reintentos_red: Cell::new(0),
     };
     let limite = limite_nombre(&carpeta);
     let bases: Vec<String> = plan
@@ -1482,6 +1567,7 @@ pub fn ejecutar(
             let fechas = if integral { plan.fechas } else { plan.fechas.filter(|_| !calendario(perfil.pantalla)) };
             en_curso = Some(i);
             lote.reintentos_xls.set(0);
+            lote.reintentos_red.set(0);
             let preparado = lote.pedir(
                 "prepare",
                 json!({
@@ -1618,6 +1704,9 @@ pub fn ejecutar(
             }
             if lote.reintentos_xls.get() > 0 {
                 info["reintentos_xls"] = json!(lote.reintentos_xls.get());
+            }
+            if lote.reintentos_red.get() > 0 {
+                info["reintentos_red"] = json!(lote.reintentos_red.get());
             }
             if let Some(e) = &evidencia {
                 info["evidencia"] = e.clone();
@@ -2472,4 +2561,84 @@ mod pruebas_lote_python {
         }
         let _ = fs::remove_dir_all(&destino);
     }
+
+    #[test]
+    fn lote_reintenta_error_transitorio_con_backoff() {
+        struct MockTransitorio {
+            base: MockMultipagina,
+            fallos_restantes: std::cell::Cell<u32>,
+        }
+        impl Conexion for MockTransitorio {
+            fn soporta_search_and_download(&self) -> bool {
+                true
+            }
+            fn llamar(&self, comando: &str, payload: Value, plazo: Duration) -> Result<Value, String> {
+                if comando == "search_and_download" && self.fallos_restantes.get() > 0 {
+                    self.fallos_restantes.set(self.fallos_restantes.get() - 1);
+                    return Err(crate::descargador::puente::mensaje_codigo("SITFA_TIMEOUT").unwrap().into());
+                }
+                self.base.llamar(comando, payload, plazo)
+            }
+        }
+        let catalogo = MockMultipagina::catalogo_seguimiento();
+        let plan = MockMultipagina::plan_cumplimiento(&catalogo);
+        let mock = MockTransitorio {
+            base: MockMultipagina::nuevo(true, 1),
+            fallos_restantes: std::cell::Cell::new(1),
+        };
+        let destino = std::env::temp_dir().join(format!("flow-retry-net-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&destino);
+        let mut carpeta = PathBuf::new();
+        let res = ejecutar(
+            &mock,
+            &catalogo,
+            Edicion::Integral,
+            &plan,
+            &destino,
+            &Opciones { evidencia: false, reintentos_red: 2, ..Default::default() },
+            &AtomicBool::new(false),
+            &mut |ev| {
+                if let Evento::Carpeta(c) = ev {
+                    carpeta = c;
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(res.len(), 1);
+        assert_eq!(mock.fallos_restantes.get(), 0);
+        let verif: Value = serde_json::from_slice(&fs::read(carpeta.join("verificacion 001.json")).unwrap()).unwrap();
+        assert_eq!(verif["estado"], "VALIDADA");
+        assert_eq!(verif["reintentos_red"], 1);
+        let _ = fs::remove_dir_all(&destino);
+    }
+
+    #[test]
+    fn turnos_transicion_a_unico_no_solapa() {
+        let turnos = std::sync::Arc::new(Turnos::default());
+        let cancelar = AtomicBool::new(false);
+        // Dos hilos toman claves distintas en paralelo; uno aprende clave única y el tercero debe esperar hasta que ambos liberen.
+        let g1 = turnos.tomar("clave_a", &cancelar, "cancelado").unwrap();
+        let g2 = turnos.tomar("clave_b", &cancelar, "cancelado").unwrap();
+        // Al aprender la clave con distinta plantilla, cambia a TURNO_UNICO ("*").
+        turnos.aprender("clave_a", "plantilla_x.xls");
+        turnos.aprender("clave_b", "plantilla_x.xls");
+        assert!(turnos.unico.load(Ordering::SeqCst));
+        let t_clon = turnos.clone();
+        let adquirido = std::sync::Arc::new(AtomicBool::new(false));
+        let adq_clon = adquirido.clone();
+        let hilo = std::thread::spawn(move || {
+            let cancelar_h = AtomicBool::new(false);
+            let _g = t_clon.tomar("*", &cancelar_h, "cancelado").unwrap();
+            adq_clon.store(true, Ordering::SeqCst);
+        });
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(!adquirido.load(Ordering::SeqCst), "TURNO_UNICO no debe entrar mientras haya claves previas ocupadas");
+        drop(g1);
+        std::thread::sleep(Duration::from_millis(40));
+        assert!(!adquirido.load(Ordering::SeqCst), "TURNO_UNICO debe esperar a que todas las claves previas se liberen");
+        drop(g2);
+        hilo.join().unwrap();
+        assert!(adquirido.load(Ordering::SeqCst));
+    }
 }
+

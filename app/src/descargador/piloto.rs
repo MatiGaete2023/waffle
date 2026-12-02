@@ -242,6 +242,7 @@ fn ejecutar_preparado(
         evidencia: false,
         conservar_filtros: false,
         pausa,
+        reintentos_red: 2,
     };
     let inicio = Instant::now();
     let turnos = lote::Turnos::default();

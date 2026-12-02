@@ -219,12 +219,12 @@ fn anotar(estado: &mut Value, evento: &str) {
     }
 }
 
-/// `write(control, state)`: JSON con temporada y renombrado (nunca deja un control a medias).
+/// `write(control, state)`: JSON con temporal y renombrado seguro (nunca deja un control a medias).
 fn escribir_control(ruta: &Path, estado: &Value) -> Result<(), String> {
     let temporal = ruta.with_extension("tmp");
     let datos = serde_json::to_vec_pretty(estado).map_err(|e| e.to_string())?;
     std::fs::write(&temporal, datos).map_err(|e| format!("No se pudo guardar el control del paquete: {e}"))?;
-    std::fs::rename(&temporal, ruta).map_err(|e| format!("No se pudo guardar el control del paquete: {e}"))
+    lote::renombrar_con_reintento(&temporal, ruta).map_err(|e| format!("No se pudo guardar el control del paquete: {e}"))
 }
 
 fn checkpoint(cancelar: &AtomicBool) -> Result<(), String> {
@@ -290,15 +290,28 @@ fn consultas_validadas(carpeta: Option<&PathBuf>, fechas: Option<(NaiveDate, Nai
 /// El alcance aplicado del listado debe coincidir con cada comprobante de consulta validada.
 /// `None` dentro de `Ok` prueba que no se aplicó filtro, pero no prueba por sí solo que fue solicitado así.
 pub fn rango_comprobado_lote(carpeta: &Path, resumen: &Value) -> Result<Option<(NaiveDate, NaiveDate)>, String> {
+    rango_comprobado_con(carpeta, resumen, false)
+}
+
+/// Comprueba el rango de ingresos de una carpeta parcial de Fase 1 (puede estar `INCOMPLETA` o `EN_CURSO`),
+/// exigiendo que toda consulta reutilizable (`VALIDADA`/`SIN_RESULTADOS`) acredite exactamente ese rango.
+fn rango_comprobado_parcial(carpeta: &Path, resumen: &Value) -> Result<Option<(NaiveDate, NaiveDate)>, String> {
+    rango_comprobado_con(carpeta, resumen, true)
+}
+
+fn rango_comprobado_con(carpeta: &Path, resumen: &Value, aceptar_parcial: bool) -> Result<Option<(NaiveDate, NaiveDate)>, String> {
     let invalido = || "Las consultas no acreditan el rango de ingresos solicitado.".to_string();
     let rango = |v: &Value, desde: &str, hasta: &str| -> Result<Option<(NaiveDate, NaiveDate)>, String> {
         if v.is_null() { Ok(None) } else { bitacoras::leer_rango(v, desde, hasta).map(Some) }
     };
-    if resumen["estado"] != "VALIDADA" { return Err(invalido()); }
+    if !aceptar_parcial && resumen["estado"] != "VALIDADA" { return Err(invalido()); }
     let esperado = rango(resumen.get("filtro_fecha").ok_or_else(invalido)?, "desde", "hasta")?;
     let consultas = resumen["consultas"].as_array().filter(|c| !c.is_empty()).ok_or_else(invalido)?;
     for consulta in consultas {
-        if !matches!(consulta["estado"].as_str(), Some("VALIDADA" | "SIN_RESULTADOS")) { return Err(invalido()); }
+        if !matches!(consulta["estado"].as_str(), Some("VALIDADA" | "SIN_RESULTADOS")) {
+            if aceptar_parcial { continue; }
+            return Err(invalido());
+        }
         let nombre = consulta["verificacion"].as_str().ok_or_else(invalido)?;
         if !matches!(Path::new(nombre).components().collect::<Vec<_>>().as_slice(), [std::path::Component::Normal(_)])
             || nombre.contains(['/', '\\', ':']) { return Err(invalido()); }
@@ -1005,21 +1018,114 @@ fn correr(
             if let Some(carpetas) = estado["carpetas"].as_object_mut() {
                 carpetas.remove("consultas");
             }
-            let opciones_lote = OpcionesLote { conservar_filtros: false, evidencia: op.pdf_vacias, pausa: op.rapido.pausa_lote(op.pausa) };
-            let mut carpeta = None;
-            let mut relé = |evento: EventoLote| match evento {
-                EventoLote::Carpeta(c) => carpeta = Some(c),
-                EventoLote::Aviso(a) => emitir(Evento::Aviso(a)),
-                EventoLote::Estado(t) => emitir(Evento::Estado(t)),
-                EventoLote::Consulta { indice, total, etiqueta } => {
-                    emitir(Evento::Estado(format!("Consultando {indice} de {total}: {etiqueta}")))
-                }
-                EventoLote::Pagina { pagina, total, .. } => emitir(Evento::Estado(format!("Página {pagina} de {total}"))),
-                _ => {}
+            let clave_sel = |s: &Value| {
+                const CAMPOS: [&str; 10] = ["tribunal", "tab", "modality", "report", "screen", "state", "month", "year", "start", "end"];
+                serde_json::to_string(&CAMPOS.map(|c| s.get(c).cloned().unwrap_or(Value::Null))).unwrap_or_default()
             };
-            lote::ejecutar(conexion, catalogo, edicion, plan, &respaldo, &opciones_lote, cancelar, &mut relé)?;
-            let carpeta = carpeta.ok_or_else(|| NO_IDENTIFICO.to_string())?;
-            registrar_origen(&mut estado, &control, &respaldo, raiz, "consultas", &carpeta, emitir)?;
+            let respaldo_canonico = respaldo.canonicalize().unwrap_or_else(|_| respaldo.clone());
+            // Recuperación real de Fase 1: reutiliza consultas ya verificadas de intentos cortados.
+            let mut parciales_previas: Vec<paquete::Lote> = Vec::new();
+            let mut terminadas: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+            if retomando {
+                let mut rutas_parciales: Vec<PathBuf> = estado["carpetas_parciales_consultas"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(|s| raiz.join(relativa(s)))
+                    .collect();
+                if let Some(ant) = anterior.get("consultas") {
+                    if !rutas_parciales.contains(ant) {
+                        rutas_parciales.push(ant.clone());
+                    }
+                }
+                for p in rutas_parciales {
+                    let Ok(canon) = p.canonicalize() else { continue };
+                    if !canon.starts_with(&respaldo_canonico) || !canon.is_dir() {
+                        continue;
+                    }
+                    let Ok(cargado) = paquete::cargar_lote_con(&canon, true) else { continue };
+                    if rango_comprobado_parcial(&canon, &cargado.resumen).ok() != Some(plan.fechas) {
+                        continue;
+                    }
+                    let mut aporta = false;
+                    for (q, _) in &cargado.consultas {
+                        if matches!(q["estado"].as_str(), Some("VALIDADA" | "SIN_RESULTADOS"))
+                            && terminadas.insert(clave_sel(&q["seleccion"]))
+                        {
+                            aporta = true;
+                        }
+                    }
+                    if aporta {
+                        parciales_previas.push(cargado);
+                    }
+                }
+            }
+            let pendientes: Vec<crate::descargador::Perfil> = plan
+                .consultas
+                .iter()
+                .filter(|p| !terminadas.contains(&clave_sel(&lote::seleccion_edicion(p, edicion))))
+                .cloned()
+                .collect();
+            let esperadas: Vec<Value> = plan.consultas.iter().map(|p| lote::seleccion_edicion(p, edicion)).collect();
+            let carpeta_final = if pendientes.is_empty() && !parciales_previas.is_empty() {
+                emitir(Evento::Estado("Todas las consultas ya estaban verificadas en respaldo: reuniendo…".into()));
+                crate::descargador::flujo_csmp::reunir_fase_con_fechas(&parciales_previas, &esperadas, plan.fechas, &respaldo)?
+            } else {
+                let plan_ejecutar = if parciales_previas.is_empty() {
+                    plan.clone()
+                } else {
+                    emitir(Evento::Estado(format!(
+                        "Reanudando consultas: {} ya verificadas, {} pendientes…",
+                        plan.consultas.len() - pendientes.len(),
+                        pendientes.len()
+                    )));
+                    PlanLote { consultas: pendientes, fechas: plan.fechas }
+                };
+                let opciones_lote = OpcionesLote {
+                    conservar_filtros: false,
+                    evidencia: op.pdf_vacias,
+                    pausa: op.rapido.pausa_lote(op.pausa),
+                    reintentos_red: 2,
+                };
+                let mut carpeta = None;
+                let mut relé = |evento: EventoLote| match evento {
+                    EventoLote::Carpeta(c) => {
+                        // Persistir la carpeta parcial de inmediato para poder retomar sin repetir lo descargado.
+                        if c.canonicalize().is_ok_and(|x| x.starts_with(&respaldo_canonico)) {
+                            let rel = relativa_a(raiz, &c);
+                            if !estado["carpetas_parciales_consultas"].is_array() {
+                                estado["carpetas_parciales_consultas"] = json!([]);
+                            }
+                            if let Some(arr) = estado["carpetas_parciales_consultas"].as_array_mut() {
+                                let v = json!(rel);
+                                if !arr.contains(&v) {
+                                    arr.push(v);
+                                    let _ = escribir_control(&control, &estado);
+                                }
+                            }
+                        }
+                        carpeta = Some(c);
+                    }
+                    EventoLote::Aviso(a) => emitir(Evento::Aviso(a)),
+                    EventoLote::Estado(t) => emitir(Evento::Estado(t)),
+                    EventoLote::Consulta { indice, total, etiqueta } => {
+                        emitir(Evento::Estado(format!("Consultando {indice} de {total}: {etiqueta}")))
+                    }
+                    EventoLote::Pagina { pagina, total, .. } => emitir(Evento::Estado(format!("Página {pagina} de {total}"))),
+                    _ => {}
+                };
+                lote::ejecutar(conexion, catalogo, edicion, &plan_ejecutar, &respaldo, &opciones_lote, cancelar, &mut relé)?;
+                let carpeta = carpeta.ok_or_else(|| NO_IDENTIFICO.to_string())?;
+                if parciales_previas.is_empty() {
+                    carpeta
+                } else {
+                    let mut lotes_reunir = parciales_previas;
+                    lotes_reunir.push(paquete::cargar_lote(&carpeta)?);
+                    crate::descargador::flujo_csmp::reunir_fase_con_fechas(&lotes_reunir, &esperadas, plan.fechas, &respaldo)?
+                }
+            };
+            registrar_origen(&mut estado, &control, &respaldo, raiz, "consultas", &carpeta_final, emitir)?;
         }
         let consultas = carpeta_del_estado(raiz, &estado, "consultas").ok_or_else(|| NO_IDENTIFICO.to_string())?;
         if !consultas_validadas(Some(&consultas), plan.fechas) {
@@ -1326,7 +1432,12 @@ fn informes(
             estado["fase"] = json!(nombre);
             escribir_control(control, estado)?;
             let plan = plan_calendario(&catalogo, alcance, mes, anio, edicion)?;
-            let opciones_lote = OpcionesLote { conservar_filtros: false, evidencia: opciones.pdf_vacias, pausa: opciones.rapido.pausa_lote(opciones.pausa) };
+            let opciones_lote = OpcionesLote {
+                conservar_filtros: false,
+                evidencia: opciones.pdf_vacias,
+                pausa: opciones.rapido.pausa_lote(opciones.pausa),
+                reintentos_red: 2,
+            };
             let mut carpeta = None;
             let mut relé = |evento: EventoLote| match evento {
                 EventoLote::Carpeta(c) => carpeta = Some(c),
@@ -2234,8 +2345,8 @@ pub(crate) mod pruebas {
         assert!(comparar_por_hoja(&por_hoja).iter().any(|d| d.contains("zip")), "alteración por hoja no detectada");
     }
 
-    /// E-Q10 Â· Un paquete por hoja contra `run_por_hoja`: fases globales, paquetes completos, una hoja que falla y la
-    /// cancelaciÃ³n en la segunda hoja con su retomar.
+    /// E-Q10 · Un paquete por hoja contra `run_por_hoja`: fases globales, paquetes completos, una hoja que falla y la
+    /// cancelación en la segunda hoja con su retomar.
     fn comparar_por_hoja(caso: &Value) -> Vec<String> {
         let nombre = caso["caso"].as_str().unwrap();
         let hojas: Vec<String> = caso["hojas"].as_array().unwrap().iter().map(|h| h.as_str().unwrap().to_string()).collect();
@@ -2275,14 +2386,14 @@ pub(crate) mod pruebas {
             _ => None,
         }).collect();
         if fases != caso["fases"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_string()).collect::<Vec<_>>() {
-            dif.push(format!("{nombre}.fases: Rust {fases:?} Â· Python {}", caso["fases"]));
+            dif.push(format!("{nombre}.fases: Rust {fases:?} · Python {}", caso["fases"]));
         }
         match (&resultado, caso["error"].as_str()) {
             (Ok(_), None) => {}
             (Err(e), Some(p)) if e == p => {}
-            (Err(e), Some(p)) => dif.push(format!("{nombre}: error distinto Â· Rust Â«{e}Â» Â· Python Â«{p}Â»")),
-            (Err(e), None) => dif.push(format!("{nombre}: Rust fallÃ³ (Â«{e}Â») y Python no")),
-            (Ok(_), Some(p)) => dif.push(format!("{nombre}: Python fallÃ³ (Â«{p}Â») y Rust no")),
+            (Err(e), Some(p)) => dif.push(format!("{nombre}: error distinto · Rust «{e}» · Python «{p}»")),
+            (Err(e), None) => dif.push(format!("{nombre}: Rust falló («{e}») y Python no")),
+            (Ok(_), Some(p)) => dif.push(format!("{nombre}: Python falló («{p}») y Rust no")),
         }
         if let Ok(resultados) = &resultado {
             let paquetes = caso["paquetes"].as_array().unwrap();
@@ -2292,19 +2403,19 @@ pub(crate) mod pruebas {
             for (r, p) in resultados.iter().zip(paquetes) {
                 let proceso = volcado_proceso(r.paquete.parent().unwrap());
                 if proceso != p["proceso"] {
-                    dif.push(format!("{nombre}.proceso: Rust {proceso} Â· Python {}", p["proceso"]));
+                    dif.push(format!("{nombre}.proceso: Rust {proceso} · Python {}", p["proceso"]));
                 }
                 if let Ok(z) = zip(r.paquete.parent().unwrap()) {
                     let (a, b) = normalizar_zip(&z, &p["zip"]);
                     if a != b {
-                        dif.push(format!("{nombre}.zip: Rust {a} Â· Python {b}"));
+                        dif.push(format!("{nombre}.zip: Rust {a} · Python {b}"));
                     }
                 } else {
                     dif.push(format!("{nombre}: el ZIP de Rust no se pudo leer"));
                 }
             }
         }
-        // La cancelaciÃ³n deja una carpeta cortada: se retoma y debe completarse igual que Python.
+        // La cancelación deja una carpeta cortada: se retoma y debe completarse igual que Python.
         if let Some(entrada) = caso.get("entrada").and_then(Value::as_object) {
                 let dir = base.join("entrada");
             reconstruir(&dir, &Value::Object(entrada.clone()));
@@ -2323,17 +2434,17 @@ pub(crate) mod pruebas {
                 (Ok(r), None) => {
                     let proceso = volcado_proceso(r.paquete.parent().unwrap());
                     if proceso != esperado["proceso"] {
-                        dif.push(format!("{nombre}.retomado.proceso: Rust {proceso} Â· Python {}", esperado["proceso"]));
+                        dif.push(format!("{nombre}.retomado.proceso: Rust {proceso} · Python {}", esperado["proceso"]));
                     }
                     if let Ok(z) = zip(r.paquete.parent().unwrap()) {
                         let (a, b) = normalizar_zip(&z, &esperado["zip"]);
                         if a != b {
-                            dif.push(format!("{nombre}.retomado.zip: Rust {a} Â· Python {b}"));
+                            dif.push(format!("{nombre}.retomado.zip: Rust {a} · Python {b}"));
                         }
                     }
                 }
                 (Err(e), Some(p)) if e == p => {}
-                (otro, p) => dif.push(format!("{nombre}.retomado: Rust {otro:?} Â· Python {p:?}")),
+                (otro, p) => dif.push(format!("{nombre}.retomado: Rust {otro:?} · Python {p:?}")),
             }
         }
         let _ = std::fs::remove_dir_all(&base);
@@ -2351,7 +2462,7 @@ pub(crate) mod pruebas {
             paquetes += caso["paquetes"].as_array().unwrap().len();
         }
         assert!(diferencias.is_empty(), "{}", diferencias.join("\n"));
-        assert_eq!((casos.len(), paquetes), (4, 6), "conteos del orÃ¡culo por hoja");
+        assert_eq!((casos.len(), paquetes), (4, 6), "conteos del oráculo por hoja");
         println!("oraculo por hoja: {} casos, {paquetes} paquetes", casos.len());
     }
 
@@ -2780,4 +2891,104 @@ mod pruebas_flujo {
         let _ = caso;
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn retomar_reutiliza_consultas_parciales_de_fase_1_sin_repetirlas() {
+        struct FallaEnSegundaConsulta {
+            base: super::pruebas::Doble,
+            busquedas: std::cell::Cell<usize>,
+            fallar_en: usize,
+        }
+        impl Conexion for FallaEnSegundaConsulta {
+            fn llamar(&self, comando: &str, payload: Value, plazo: Duration) -> Result<Value, String> {
+                if comando == "search" {
+                    let n = self.busquedas.get() + 1;
+                    self.busquedas.set(n);
+                    if self.fallar_en > 0 && n == self.fallar_en {
+                        return Err("Corte simulado en segunda consulta".into());
+                    }
+                }
+                self.base.llamar(comando, payload, plazo)
+            }
+        }
+        let base = std::env::temp_dir().join(format!("flow-flujo-retomar-f1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let catalogo: Catalogo = serde_json::from_value(super::pruebas::catalogo_json_publico("seguimiento")).unwrap();
+        let lote = SeleccionLote {
+            tribunales: vec!["901".into()],
+            pestanas: vec!["Cumplimiento".into(), "Espera".into()],
+            modalidades: vec!["2".into()],
+            informes: vec!["1".into()],
+            medidas: vec![TODAS_LAS_MEDIDAS.into()],
+            ..Default::default()
+        };
+        let plan = catalogo.planificar(Edicion::Integral, &lote).unwrap();
+        assert_eq!(plan.consultas.len(), 2);
+        let alcance = LoteBitacoras {
+            tribunales: vec!["901".into()],
+            modalidades: vec!["2".into()],
+            pestanas: vec!["Cumplimiento".into(), "Espera".into()],
+            fechas: None,
+        };
+        let cancelar = AtomicBool::new(false);
+        let opciones = Opciones { pausa: Duration::from_millis(1), bitacoras: false, ..Default::default() };
+        let primer_intento = FallaEnSegundaConsulta {
+            base: super::pruebas::Doble::nuevo(),
+            busquedas: std::cell::Cell::new(0),
+            fallar_en: 2,
+        };
+        let mut carpeta_paquete = None;
+        let err = ejecutar(
+            &primer_intento,
+            &catalogo,
+            Edicion::Integral,
+            &plan,
+            &alcance,
+            &base,
+            &opciones,
+            &cancelar,
+            &mut |e| {
+                if let Evento::Carpeta(c) = e {
+                    carpeta_paquete = Some(c);
+                }
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("Corte simulado"), "{err}");
+        let carpeta = carpeta_paquete.expect("carpeta del paquete");
+        let proceso_parcial: Value =
+            serde_json::from_slice(&std::fs::read(carpeta.join("respaldo").join(PROCESO)).unwrap()).unwrap();
+        assert!(
+            proceso_parcial["carpetas_parciales_consultas"].as_array().is_some_and(|a| !a.is_empty()),
+            "debe guardar la carpeta parcial de consultas para retomar Fase 1: {proceso_parcial}"
+        );
+
+        let segundo_intento = FallaEnSegundaConsulta {
+            base: super::pruebas::Doble::nuevo(),
+            busquedas: std::cell::Cell::new(0),
+            fallar_en: 0,
+        };
+        let res = retomar(
+            &segundo_intento,
+            &catalogo,
+            Edicion::Integral,
+            &carpeta,
+            &opciones,
+            &cancelar,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            segundo_intento.busquedas.get(),
+            1,
+            "al retomar solo debe descargar la 1 consulta faltante, sin repetir la ya verificada"
+        );
+        assert!(res.paquete.is_file());
+        let proceso_final: Value =
+            serde_json::from_slice(&std::fs::read(carpeta.join("respaldo").join(PROCESO)).unwrap()).unwrap();
+        assert_eq!(proceso_final["estado"], "COMPLETO");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
+

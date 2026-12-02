@@ -90,7 +90,11 @@ impl FlujoConjunto {
         self.mensajes.clear();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let opciones = lote::Opciones { pausa: Duration::from_secs_f64(preferencias::limitar_pausa(f64::from(pausa))), ..Default::default() };
+            let opciones = lote::Opciones {
+                pausa: Duration::from_secs_f64(preferencias::limitar_pausa(f64::from(pausa))),
+                reintentos_red: 2,
+                ..Default::default()
+            };
             let resultado = puente.verificar(Edicion::Integral).and_then(|_| flow_rust::descargador::flujo_csmp::ejecutar(conexion.as_ref(), &tribunales, &modalidades, &modo, &destino, fecha, dias, recuperar.as_deref(), &opciones, &cancelar, &mut |evento| {
                 let _ = envio.send(Ok(evento_conjunto(evento)));
                 ctx.request_repaint();
@@ -211,7 +215,7 @@ fn guardadas_contexto() -> Preferencias {
 enum MensajeFlujo {
     Evento(flujo_paquete::Evento),
     Termino(Result<flujo_paquete::Resultado, String>),
-    /// E-Q10: un paquete por hoja, en el orden de las pestaÃ±as.
+    /// E-Q10: un paquete por hoja, en el orden de las pestañas.
     TerminoPorHoja(Result<Vec<flujo_paquete::Resultado>, String>),
 }
 
@@ -219,7 +223,7 @@ enum MensajeFlujo {
 #[derive(Default)]
 struct Flujo {
     informes: bool,
-    /// E-Q10: Â«Un paquete por hojaÂ».
+    /// E-Q10: «Un paquete por hoja».
     por_hoja: bool,
     recepcion: Option<mpsc::Receiver<MensajeFlujo>>,
     cancelar: Option<Arc<AtomicBool>>,
@@ -228,7 +232,7 @@ struct Flujo {
     avisos: Vec<String>,
     error: Option<String>,
     resultado: Option<Value>,
-    /// Un resultado por hoja cuando se pide Â«Un paquete por hojaÂ».
+    /// Un resultado por hoja cuando se pide «Un paquete por hoja».
     resultados: Vec<Value>,
     abrir_en_trabajo: Option<PathBuf>,
 }
@@ -262,7 +266,13 @@ impl Flujo {
                     flujo_paquete::Evento::Origen { .. } => {}
                     flujo_paquete::Evento::Estado(texto) => self.avance.push(texto),
                     flujo_paquete::Evento::Avance(nombre, valor) => {
-                        let texto = |k: &str| valor[k].as_str().unwrap_or("").to_string();
+                        let texto = |k: &str| {
+                            valor
+                                .get(k)
+                                .filter(|v| !v.is_null())
+                                .map(texto_valor)
+                                .unwrap_or_default()
+                        };
                         match nombre.as_str() {
                             "query" => self.avance.push(format!(
                                 "Consulta {} de {} · {}",
@@ -342,7 +352,7 @@ impl Flujo {
         });
     }
 
-    /// E-Q10 Â· Â«Un paquete por hojaÂ»: un `run` por pestaÃ±a, con su propio ZIP y `proceso.json`.
+    /// E-Q10 · «Un paquete por hoja»: un `run` por pestaña, con su propio ZIP y `proceso.json`.
     #[allow(clippy::too_many_arguments)]
     fn lanzar_por_hoja(
         &mut self,
@@ -1105,6 +1115,7 @@ impl Ejecucion {
             conservar_filtros: conservar,
             evidencia: self.evidencia,
             pausa: if edicion == Edicion::Integral { self.contexto.rapido.pausa_lote(pausa_base) } else { pausa_base },
+            reintentos_red: 2,
         };
         let mut guardar = Preferencias::cargar(&Preferencias::ruta());
         guardar.destino = self.destino.trim().to_owned();
@@ -2561,7 +2572,7 @@ mod pruebas_interfaz {
 
     /// E-Q9 · Con Seguimiento, «Paquete en una acción» es la acción principal: ofrece «Consultar y crear paquete» y
     /// «Retomar paquete…», muestra el error de la extensión y no deja hilos colgados.
-    /// E-Q10 Â· Con Â«Un paquete por hojaÂ» la secciÃ³n lista cada ZIP con Â«Abrir carpetaÂ» y Â«Abrir en TrabajoÂ».
+    /// E-Q10 · Con «Un paquete por hoja» la sección lista cada ZIP con «Abrir carpeta» y «Abrir en Trabajo».
     #[test]
     fn plan_vigente_sin_preparar_y_despues_de_editar() {
         let catalogo: Catalogo = serde_json::from_value(serde_json::json!({

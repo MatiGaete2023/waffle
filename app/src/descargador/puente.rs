@@ -37,11 +37,15 @@ const DATOS_MAXIMO: usize = 112 * 1024 * 1024;
 const MEMORIA_CUERPOS_MAXIMO: usize = 160 * 1024 * 1024;
 const CABECERAS_MAXIMO: usize = 16 * 1024;
 const PLAZO_CABECERAS: Duration = Duration::from_secs(5);
-const PLAZO_CUERPO: Duration = Duration::from_secs(30);
+const PLAZO_CUERPO: Duration = Duration::from_secs(60);
 const PLAZO_ESCRITURA: Duration = Duration::from_secs(10);
 const PLAZO_INACTIVO_KEEPALIVE: Duration = Duration::from_secs(10);
 const MAX_PETICIONES_CONEXION: usize = 64;
 const MAX_EN_VUELO: usize = 3;
+/// Margen tras vencer el plazo de una tarea antes de purgarla de `en_vuelo`.
+const GRACIA_PURGA_EN_VUELO: Duration = Duration::from_secs(15);
+/// Lecturas sanas consecutivas necesarias para recuperar la concurrencia tras degradación.
+const SANAS_PARA_RECUPERAR: usize = 10;
 
 fn tomar<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     // No se ejecuta código de usuario bajo estos locks; cada mutación es una operación de colección.
@@ -69,6 +73,7 @@ struct Pendiente {
 struct Despacho {
     configurado: usize,
     fallas: usize,
+    sanas_seguidas: usize,
     degradado: bool,
     en_vuelo: HashMap<String, (bool, Instant, Duration)>,
 }
@@ -80,17 +85,28 @@ impl Despacho {
     fn purgar_vencidas(&mut self) {
         let ahora = Instant::now();
         self.en_vuelo.retain(|_, (_, inicio, plazo)| {
-            ahora.saturating_duration_since(*inicio) <= *plazo + Duration::from_secs(90)
+            ahora.saturating_duration_since(*inicio) <= *plazo + GRACIA_PURGA_EN_VUELO
         });
     }
     fn tarea_en_plazo(&self) -> bool {
         self.en_vuelo.values().any(|(_, inicio, plazo)| inicio.elapsed() <= *plazo)
     }
     fn admite(&self, comando: &str) -> bool {
-        self.en_vuelo.is_empty() || (lectura_paralela(comando) && self.en_vuelo.values().all(|(p, _, _)| *p) && self.en_vuelo.len() < self.limite())
+        // `unlock` nunca debe quedar atrapado detrás de una tarea vencida.
+        comando == "unlock"
+            || self.en_vuelo.is_empty()
+            || (lectura_paralela(comando) && self.en_vuelo.values().all(|(p, _, _)| *p) && self.en_vuelo.len() < self.limite())
     }
     fn resultado(&mut self, sano: bool) {
-        if sano { self.fallas = 0; } else {
+        if sano {
+            self.fallas = 0;
+            self.sanas_seguidas = self.sanas_seguidas.saturating_add(1);
+            if self.degradado && self.sanas_seguidas >= SANAS_PARA_RECUPERAR {
+                self.degradado = false;
+                self.sanas_seguidas = 0;
+            }
+        } else {
+            self.sanas_seguidas = 0;
             self.fallas = self.fallas.saturating_add(1);
             if self.fallas >= 2 { self.degradado = true; }
         }
@@ -277,7 +293,7 @@ fn respuesta_http(
         write!(socket, "Cache-Control: no-store\r\nVary: Origin\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\n", cuerpo.len())?;
         if let Some(o) = origen { write!(socket, "Access-Control-Allow-Origin: {o}\r\n")?; }
         if preflight {
-            socket.write_all(b"Access-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, X-Sitfa-Code, X-Sitfa-Extension, X-Sitfa-Task\r\nAccess-Control-Allow-Private-Network: true\r\n")?;
+            socket.write_all(b"Access-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, X-Sitfa-Code, X-Sitfa-Extension, X-Sitfa-Task\r\nAccess-Control-Allow-Private-Network: true\r\nAccess-Control-Max-Age: 86400\r\n")?;
         }
         socket.write_all(b"\r\n")?;
         socket.write_all(cuerpo.as_bytes())?;
@@ -462,6 +478,12 @@ fn atender(estado: &Estado, peticion: &mut Peticion<'_>, mantener: bool) -> bool
     if peticion.metodo == "GET" {
         if peticion.cabeceras.contains_key("content-length") || peticion.cabeceras.contains_key("transfer-encoding") {
             return responder(peticion, 400, json!({"error": "INVALID_MESSAGE"}), false);
+        }
+        if ruta == "/ping" {
+            if tomar(&estado.origen).is_none() {
+                return responder(peticion, 409, json!({"error": "NOT_CONNECTED"}), mantener);
+            }
+            return responder(peticion, 200, json!({"ok": true}), mantener);
         }
         if ruta != "/next" || tomar(&estado.origen).is_none() { return responder(peticion, 404, json!({}), mantener); }
         let limite = Instant::now() + ESPERA_TAREA;
@@ -671,9 +693,9 @@ impl Puente {
             search_and_download: AtomicBool::new(false),
             extension: Mutex::new(None),
         });
-        // Tres peticiones de trabajo como máximo, más polls y control; número fijo de hilos.
+        // Peticiones de trabajo simultáneas, heartbeats `/ping`, preflights y sockets keep-alive: pool amplio acotado.
         let servidor = Arc::new(servidor);
-        for _ in 0..8 {
+        for _ in 0..24 {
             let (servidor, estado) = (servidor.clone(), estado.clone());
             std::thread::spawn(move || {
                 while !estado.cerrado.load(Ordering::SeqCst) {
@@ -935,6 +957,41 @@ mod tests {
         d.en_vuelo.insert("sintetica".into(), (true, Instant::now(), Duration::from_secs(30)));
         assert!(!d.admite("history_open"));
         d.resultado(true); assert_eq!(d.limite(), 1);
+        // Tras 10 lecturas sanas consecutivas (incluyendo la anterior), la concurrencia se recupera automáticamente.
+        for _ in 1..SANAS_PARA_RECUPERAR {
+            d.resultado(true);
+        }
+        assert_eq!(d.limite(), 3);
+        // `unlock` siempre pasa aunque haya una tarea vencida en vuelo.
+        d.en_vuelo.insert("colgada".into(), (false, Instant::now() - Duration::from_secs(120), Duration::from_secs(75)));
+        assert!(d.admite("unlock"));
+        d.purgar_vencidas();
+        assert!(!d.en_vuelo.contains_key("colgada"));
+        assert!(d.en_vuelo.contains_key("sintetica"));
+    }
+
+    #[test]
+    fn puente_responde_ping_y_cache_cors() {
+        let p = Puente::abrir().unwrap();
+        let origen = format!("chrome-extension://{}", "a".repeat(32));
+        // Preflight OPTIONS incluye Access-Control-Max-Age para evitar inundación de preflights.
+        let mut sock = TcpStream::connect((Ipv4Addr::LOCALHOST, p.puerto())).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(
+            sock,
+            "OPTIONS /next HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: {origen}\r\nConnection: close\r\n\r\n",
+            p.puerto()
+        ).unwrap();
+        let mut resp = String::new();
+        sock.read_to_string(&mut resp).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 204"));
+        assert!(resp.contains("Access-Control-Max-Age: 86400"));
+
+        // Antes de conectar, /ping devuelve 409 NOT_CONNECTED; después de conectar, 200 ok.
+        assert_eq!(pedir(&p, "GET", "/ping", &origen, &json!({})).0, 409);
+        assert_eq!(pedir(&p, "POST", "/connect", &origen, &json!({})).0, 200);
+        let (st, body) = pedir(&p, "GET", "/ping", &origen, &json!({}));
+        assert_eq!((st, body["ok"].as_bool()), (200, Some(true)));
     }
 
     #[test]

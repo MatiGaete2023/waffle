@@ -56,7 +56,32 @@ function failure(code){return Object.assign(new Error(code),{code});}
 // Motivos técnicos de la evidencia PDF: vocabulario fijo, sin datos de causas.
 const evidenceReasons=["estructura","sesion","cambio","pantalla","tiempo","pagina","acceso","permiso","pestaña","ventana","captura"];
 function safeCode(error,fallback){return Object.hasOwn(messages,error?.code)?error.code:fallback;}
-let puenteRust=false;
+let puenteRust=false,keepAlivePort=null,liberarLock=null,pingTimer=null;
+function iniciarKeepAlive() {
+  detenerKeepAlive();
+  try {
+    keepAlivePort=chrome.runtime.connect({name:"flow-keepalive"});
+    keepAlivePort.onDisconnect.addListener(()=>{keepAlivePort=null;});
+  } catch (_) {}
+  // Web Lock activo impide Tab Freezing en Chromium mientras el lote está en curso.
+  if (navigator.locks?.request) {
+    navigator.locks.request("flow_sitfa_keepalive_"+tabId,()=>new Promise(resolve=>{liberarLock=resolve;})).catch(()=>{});
+  }
+  pingTimer=setInterval(()=>{
+    if (!running) return;
+    try {keepAlivePort?.postMessage({ping:true});} catch (_) {}
+    if (puenteRust && endpoint && key) {
+      fetch(endpoint+"/ping",{method:"GET",cache:"no-store",
+        headers:{"X-Sitfa-Code":key,"X-Sitfa-Extension":chrome.runtime.id},
+        signal:AbortSignal.timeout(5000)}).catch(()=>{});
+    }
+  },8000);
+}
+function detenerKeepAlive() {
+  if (pingTimer!==null) {clearInterval(pingTimer);pingTimer=null;}
+  if (liberarLock) {try {liberarLock();} catch (_) {} liberarLock=null;}
+  if (keepAlivePort) {try {keepAlivePort.disconnect();} catch (_) {} keepAlivePort=null;}
+}
 async function bridge(path,body) {
   let response;
   try {
@@ -64,7 +89,7 @@ async function bridge(path,body) {
       headers:{"X-Sitfa-Code":key,"X-Sitfa-Extension":chrome.runtime.id,
         ...(body===undefined?{}:{"Content-Type":"application/json"}),
         ...(puenteRust&&path==="/complete"&&body?.id?{"X-Sitfa-Task":body.id}:{})},
-      ...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(70000)});
+      ...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(path==="/complete"?90000:70000)});
   } catch (error) {throw failure(error?.name==="TimeoutError"?"LOCAL_TIMEOUT":"LOCAL_UNREACHABLE");}
   let data;
   try {data=await response.json();} catch (_) {throw failure("LOCAL_PROTOCOL");}
@@ -256,6 +281,7 @@ async function nextTask() {
 }
 async function disconnect() {
   running=false;
+  detenerKeepAlive();
   if (frameId!==null) {try {await execute("unlock");} catch (_) {}}
   try {await chrome.tabs.update(tabId,{autoDiscardable:true});} catch (_) {}
   await protegerConexion(false);
@@ -276,14 +302,20 @@ byId("connect").addEventListener("click",async()=>{
     running=true;connecting=false;byId("code").value="";
     await protegerConexion(true);
     try {await chrome.tabs.update(tabId,{autoDiscardable:false});} catch (_) {}
+    iniciarKeepAlive();
     byId("connect").disabled=true;byId("disconnect").disabled=false;
     status("Conectado. Vuelve al Descargador: las opciones se cargan solas. Mantén abierta esta pestaña.");
     // El puente es la autoridad del despacho. Con Flow Python (sin `parallel`) permanece secuencial.
-    const activos=new Set();let tope=1,fallas=0,degradado=false,fallo=null;
+    const activos=new Set();let tope=1,fallas=0,sanas=0,degradado=false,fallo=null;
     const completar=async task=>{
       let result;
-      try {result={id:task.id,ok:true,result:await execute(task.command,task.payload)};fallas=0;}
+      try {
+        result={id:task.id,ok:true,result:await execute(task.command,task.payload)};
+        fallas=0;
+        if (++sanas>=10) {degradado=false;sanas=0;}
+      }
       catch (error) {
+        sanas=0;
         if(++fallas>=2)degradado=true;
         const code=safeCode(error,"SITFA_TASK");
         const motivo=evidenceReasons.includes(error?.motivo)?error.motivo:undefined;
@@ -294,6 +326,7 @@ byId("connect").addEventListener("click",async()=>{
       catch(error){
         if(error?.code==="TASK_EXPIRED")return;
         if(["PAYLOAD_TOO_LARGE","LOCAL_TIMEOUT"].includes(error?.code)){
+          sanas=0;
           if(++fallas>=2)degradado=true;
           status(messages[error.code]);
           // Entrega el diagnóstico pequeño al mismo solicitante; no repite la lectura SITFA.

@@ -21,18 +21,62 @@ function failure(code){return Object.assign(new Error(code),{code});}
 // Motivos técnicos de la evidencia PDF: vocabulario fijo, sin datos de causas.
 const evidenceReasons=["estructura","sesion","cambio","pantalla","tiempo","pagina","acceso","permiso","pestaña","ventana","captura"];
 function safeCode(error,fallback){return Object.hasOwn(messages,error?.code)?error.code:fallback;}
+let puenteRust=false,keepAlivePort=null,liberarLock=null,pingTimer=null;
+function iniciarKeepAlive() {
+  detenerKeepAlive();
+  try {
+    keepAlivePort=chrome.runtime.connect({name:"flow-keepalive"});
+    keepAlivePort.onDisconnect.addListener(()=>{keepAlivePort=null;});
+  } catch (_) {}
+  if (navigator.locks?.request) {
+    navigator.locks.request("flow_lite_keepalive_"+tabId,()=>new Promise(resolve=>{liberarLock=resolve;})).catch(()=>{});
+  }
+  pingTimer=setInterval(()=>{
+    if (!running) return;
+    try {keepAlivePort?.postMessage({ping:true});} catch (_) {}
+    if (puenteRust && endpoint && key) {
+      fetch(endpoint+"/ping",{method:"GET",cache:"no-store",
+        headers:{"X-Sitfa-Code":key,"X-Sitfa-Extension":chrome.runtime.id},
+        signal:AbortSignal.timeout(5000)}).catch(()=>{});
+    }
+  },8000);
+}
+function detenerKeepAlive() {
+  if (pingTimer!==null) {clearInterval(pingTimer);pingTimer=null;}
+  if (liberarLock) {try {liberarLock();} catch (_) {} liberarLock=null;}
+  if (keepAlivePort) {try {keepAlivePort.disconnect();} catch (_) {} keepAlivePort=null;}
+}
+async function protegerConexion(proteger) {
+  try {const propia=await chrome.tabs.getCurrent();if(propia?.id)await chrome.tabs.update(propia.id,{autoDiscardable:!proteger});}
+  catch (_) {}
+}
 async function bridge(path,body) {
   let response;
   try {
     response=await fetch(endpoint+path,{method:body===undefined?"GET":"POST",cache:"no-store",
       headers:{"X-Sitfa-Code":key,"X-Sitfa-Extension":chrome.runtime.id,
-        ...(body===undefined?{}:{"Content-Type":"application/json"})},
-      ...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(70000)});
+        ...(body===undefined?{}:{"Content-Type":"application/json"}),
+        ...(puenteRust&&path==="/complete"&&body?.id?{"X-Sitfa-Task":body.id}:{})},
+      ...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(path==="/complete"?90000:70000)});
   } catch (error) {throw failure(error?.name==="TimeoutError"?"LOCAL_TIMEOUT":"LOCAL_UNREACHABLE");}
   let data;
   try {data=await response.json();} catch (_) {throw failure("LOCAL_PROTOCOL");}
-  if (!response.ok) throw failure(["CONNECTION_CODE","EXTENSION_ORIGIN","EXTENSION_CHANGED","TASK_EXPIRED"].includes(data?.error)?data.error:"LOCAL_PROTOCOL");
+  if (!response.ok) throw failure(["CONNECTION_CODE","EXTENSION_ORIGIN","EXTENSION_CHANGED","TASK_EXPIRED","PAYLOAD_TOO_LARGE","LOCAL_TIMEOUT"].includes(data?.error)?data.error:"LOCAL_PROTOCOL");
   return data;
+}
+async function nextTask() {
+  const hasta=Date.now()+60000;
+  for(let aviso=false;;) {
+    try {
+      const task=await bridge("/next");
+      if(aviso)status("Conectado. Se recuperó el enlace con SITFA Lite. Mantén abierta esta pestaña.");
+      return task;
+    } catch (error) {
+      if(!running||!["LOCAL_UNREACHABLE","LOCAL_TIMEOUT"].includes(error?.code)||Date.now()>=hasta)throw error;
+      aviso=true;status("Se interrumpió el enlace con SITFA Lite. Reintentando…");
+      await new Promise(resolve=>setTimeout(resolve,1000));
+    }
+  }
 }
 async function inject(command,payload={}) {
   let results;
@@ -56,8 +100,7 @@ async function execute(command,payload={}) {
     return res;
   }
   if(command==="unlock") {
-    try {return await inject(command,payload);}
-    finally {try {await chrome.tabs.update(tabId,{autoDiscardable:true});} catch (_) {}}
+    return inject(command,payload);
   }
   if(command==="evidence_capture") {
     let changed=false,stage="pestaña";
@@ -112,8 +155,10 @@ async function execute(command,payload={}) {
 }
 async function disconnect() {
   running=false;
+  detenerKeepAlive();
   if (frameId!==null) {try {await execute("unlock");} catch (_) {}}
   try {await chrome.tabs.update(tabId,{autoDiscardable:true});} catch (_) {}
+  await protegerConexion(false);
   key=null;endpoint=null;frameId=null;connecting=false;
   byId("connect").disabled=false;byId("disconnect").disabled=true;byId("code").disabled=false;
 }
@@ -127,12 +172,15 @@ byId("connect").addEventListener("click",async()=>{
   status("Comprobando el enlace con SITFA Lite…");
   try {
     // Validar el enlace local no depende de que Seguimiento ya esté abierto.
-    await bridge("/connect",{});
+    const enlace=await bridge("/connect",{});puenteRust=Number.isInteger(enlace?.parallel);
     running=true;connecting=false;byId("code").value="";
+    await protegerConexion(true);
+    try {await chrome.tabs.update(tabId,{autoDiscardable:false});} catch (_) {}
+    iniciarKeepAlive();
     byId("connect").disabled=true;byId("disconnect").disabled=false;
     status("Conectado. Vuelve a SITFA Lite y pulsa Cargar opciones. Mantén abierta esta pestaña.");
     while (running) {
-      const task=await bridge("/next");
+      const task=await nextTask();
       if (!running) break;
       if (task.idle) continue;
       busy=true;byId("disconnect").disabled=true;

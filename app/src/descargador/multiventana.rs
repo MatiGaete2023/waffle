@@ -73,8 +73,7 @@ impl lote::Conexion for Conexion {
             .collect();
         match preparar(&puentes, solicitud, ESPERA_RECONEXION, emitir) {
             Ok(canales) if canales.len() > 1 => {
-                let planes = repartir(solicitud.plan, canales.len());
-                Some(ejecutar_preparado(&canales, &planes, solicitud, emitir))
+                Some(ejecutar_dinamico(&canales, solicitud, emitir))
             }
             Ok(_) => {
                 emitir(lote::Evento::Aviso(
@@ -590,15 +589,7 @@ pub(super) fn ejecutar_preparado(
     }
     lote::escribir_json(&raiz, "resumen.json", &resumen)?;
     if validada && !integral {
-        // La carpeta queda con la forma de una descarga Lite; todo lo verificado ya se copió a la raíz.
-        for i in 1..=canales.len() {
-            let parte = raiz.join(format!("Pestana-{i}"));
-            if let Err(e) = std::fs::remove_dir_all(&parte) {
-                if parte.exists() {
-                    emitir(lote::Evento::Aviso(format!("No se pudo quitar la carpeta de trabajo de la pestaña {i}: {e}")));
-                }
-            }
-        }
+        limpiar_partes_lite(&raiz, canales.len(), emitir);
     }
     if !validada {
         return Err(format!(
@@ -629,6 +620,322 @@ pub(super) fn ejecutar_preparado(
             consulta: etiqueta,
             estado,
         });
+    }
+    let sumar = |campo| {
+        completas
+            .iter()
+            .filter_map(|q| q[campo].as_u64())
+            .sum::<u64>() as usize
+    };
+    emitir(lote::Evento::Fin(lote::Fin {
+        carpeta: raiz,
+        consultas: completas.len(),
+        archivos: sumar("paginas"),
+        pdfs,
+        vacias: completas
+            .iter()
+            .filter(|q| q["estado"] == "SIN_RESULTADOS")
+            .count(),
+        registros: sumar("registros"),
+    }));
+    Ok(completas)
+}
+
+fn limpiar_partes_lite(raiz: &Path, n: usize, emitir: &mut dyn FnMut(lote::Evento)) {
+    // La carpeta queda con la forma de una descarga Lite; todo lo verificado ya se copió a la raíz.
+    for i in 1..=n {
+        let parte = raiz.join(format!("Pestana-{i}"));
+        if let Err(e) = std::fs::remove_dir_all(&parte) {
+            if parte.exists() {
+                emitir(lote::Evento::Aviso(format!(
+                    "No se pudo quitar la carpeta de trabajo de la pestaña {i}: {e}"
+                )));
+            }
+        }
+    }
+}
+
+/// Ejecución multipestaña con cola dinámica (*work-stealing*): cada pestaña toma la siguiente consulta libre.
+/// Si una pestaña falla definitivamente en medio de un lote grande, devuelve su consulta pendiente a la cola
+/// (hasta un traslado) para que las pestañas sanas completen el 100 % del lote sin detenerlo.
+pub(super) fn ejecutar_dinamico(
+    canales: &[Canal<'_>],
+    solicitud: &lote::Solicitud<'_>,
+    emitir: &mut dyn FnMut(lote::Evento),
+) -> Result<Vec<Value>, String> {
+    use std::collections::VecDeque;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Mutex;
+
+    if solicitud.cancelar.load(Ordering::SeqCst) {
+        return Err("Descarga cancelada.".into());
+    }
+    let integral = solicitud.edicion == Edicion::Integral;
+    let planificadas = lote::selecciones_plan(solicitud.plan, solicitud.catalogo, solicitud.edicion);
+    let posiciones: BTreeMap<_, _> = planificadas
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (clave(s), i))
+        .collect();
+    if posiciones.len() != planificadas.len() {
+        return Err("El plan tiene consultas repetidas.".into());
+    }
+    let total_plan = posiciones.len();
+    let raiz = lote::carpeta_nueva(solicitud.destino)?;
+    let mut resumen = if integral {
+        json!({
+            "version_contrato": 1, "estado": "EN_CURSO", "fecha_hora": lote::ahora(),
+            "plan": planificadas, "consultas": [], "consultas_esperadas": total_plan,
+            "consultas_completadas": 0, "otros_filtros": "todos los registros",
+            "filtro_fecha": solicitud.plan.fechas.map(|(a, b)| json!({"desde": lote::fecha_sitfa(a), "hasta": lote::fecha_sitfa(b)})),
+            "pestanas_conectadas": canales.len(),
+        })
+    } else {
+        lote::resumen_lite("EN_CURSO", solicitud.plan, &planificadas, &[], false)
+    };
+    lote::escribir_json(&raiz, "resumen.json", &resumen)?;
+    emitir(lote::Evento::Carpeta(raiz.clone()));
+    emitir(lote::Evento::Plan(total_plan));
+    emitir(lote::Evento::Estado(format!(
+        "Cola dinámica activa en {} pestañas ({total_plan} consultas)…",
+        canales.len()
+    )));
+
+    struct ItemCola {
+        pos: usize,
+        perfil: Perfil,
+        traslados: u8,
+    }
+    enum MsgDinamico {
+        Evento(lote::Evento),
+        LoteHecho { pos: usize, carpeta: PathBuf, tab: usize },
+        ErrorDefinitivo { tab: usize, error: String },
+    }
+
+    let cola: Mutex<VecDeque<ItemCola>> = Mutex::new(
+        solicitud
+            .plan
+            .consultas
+            .iter()
+            .enumerate()
+            .map(|(pos, perfil)| ItemCola { pos, perfil: perfil.clone(), traslados: 0 })
+            .collect(),
+    );
+    let trabajadores_vivos = AtomicUsize::new(canales.len());
+    let turnos = lote::Turnos::default();
+    let (tx, rx) = mpsc::channel::<MsgDinamico>();
+
+    let mut carpetas_hechas: Vec<(usize, PathBuf, usize)> = Vec::new();
+    let mut errores: Vec<String> = Vec::new();
+
+    std::thread::scope(|grupo| {
+        let turnos = &turnos;
+        let cola = &cola;
+        let vivos = &trabajadores_vivos;
+        let raiz_ref = &raiz;
+        let trabajos: Vec<_> = canales
+            .iter()
+            .enumerate()
+            .map(|(i, canal)| {
+                let tx = tx.clone();
+                grupo.spawn(move || {
+                    escalonar(i, solicitud.cancelar);
+                    let conexion = ConTurno { interior: canal.0, turnos };
+                    let mut primera_en_tab = true;
+                    loop {
+                        if solicitud.cancelar.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let item = cola.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+                        let Some(item) = item else { break };
+                        if !primera_en_tab && !solicitud.opciones.pausa.is_zero() {
+                            if lote::pausa(solicitud.opciones.pausa, solicitud.cancelar, "Descarga cancelada.").is_err() {
+                                break;
+                            }
+                        }
+                        primera_en_tab = false;
+                        let mini_plan = PlanLote {
+                            consultas: vec![item.perfil.clone()],
+                            fechas: solicitud.plan.fechas,
+                        };
+                        let destino_item = raiz_ref
+                            .join(format!("Pestana-{}", i + 1))
+                            .join(format!("q-{:03}", item.pos + 1));
+                        let mut carpeta_item = None;
+                        let pos_global = item.pos + 1;
+                        let mut rele = |ev: lote::Evento| match ev {
+                            lote::Evento::Carpeta(c) => carpeta_item = Some(c),
+                            lote::Evento::Consulta { etiqueta, .. } => {
+                                let _ = tx.send(MsgDinamico::Evento(lote::Evento::Consulta {
+                                    indice: pos_global,
+                                    total: total_plan,
+                                    etiqueta: format!("[P{}] {etiqueta}", i + 1),
+                                }));
+                            }
+                            lote::Evento::Pagina { consulta, pagina, total } => {
+                                let _ = tx.send(MsgDinamico::Evento(lote::Evento::Pagina { consulta, pagina, total }));
+                            }
+                            lote::Evento::Vacia { consulta } => {
+                                let _ = tx.send(MsgDinamico::Evento(lote::Evento::Vacia { consulta }));
+                            }
+                            lote::Evento::Evidencia { archivo } => {
+                                let _ = tx.send(MsgDinamico::Evento(lote::Evento::Evidencia { archivo }));
+                            }
+                            lote::Evento::ConsultaLista { consulta, estado } => {
+                                let _ = tx.send(MsgDinamico::Evento(lote::Evento::ConsultaLista { consulta, estado }));
+                            }
+                            lote::Evento::Aviso(t) => {
+                                let _ = tx.send(MsgDinamico::Evento(lote::Evento::Aviso(format!("Pestaña {} · {t}", i + 1))));
+                            }
+                            _ => {}
+                        };
+                        let res = lote::ejecutar(
+                            &conexion,
+                            &canal.1,
+                            solicitud.edicion,
+                            &mini_plan,
+                            &destino_item,
+                            solicitud.opciones,
+                            solicitud.cancelar,
+                            &mut rele,
+                        );
+                        match res {
+                            Ok(_) => {
+                                if let Some(c) = carpeta_item {
+                                    let _ = tx.send(MsgDinamico::LoteHecho { pos: item.pos, carpeta: c, tab: i });
+                                }
+                            }
+                            Err(e) => {
+                                let restantes_vivos = vivos.fetch_sub(1, Ordering::SeqCst).saturating_sub(1);
+                                if !solicitud.cancelar.load(Ordering::SeqCst)
+                                    && item.traslados < 1
+                                    && restantes_vivos > 0
+                                {
+                                    cola.lock().unwrap_or_else(|e| e.into_inner()).push_back(ItemCola {
+                                        pos: item.pos,
+                                        perfil: item.perfil,
+                                        traslados: item.traslados + 1,
+                                    });
+                                    let _ = tx.send(MsgDinamico::Evento(lote::Evento::Aviso(format!(
+                                        "Pestaña {} detenida ({e}). Sus consultas pendientes pasan automáticamente a las demás pestañas.",
+                                        i + 1
+                                    ))));
+                                    return;
+                                }
+                                if let Some(c) = carpeta_item {
+                                    let _ = tx.send(MsgDinamico::LoteHecho { pos: item.pos, carpeta: c, tab: i });
+                                }
+                                let _ = tx.send(MsgDinamico::ErrorDefinitivo { tab: i, error: e });
+                                return;
+                            }
+                        }
+                    }
+                    vivos.fetch_sub(1, Ordering::SeqCst);
+                })
+            })
+            .collect();
+        drop(tx);
+        for msg in rx {
+            match msg {
+                MsgDinamico::Evento(e) => emitir(e),
+                MsgDinamico::LoteHecho { pos, carpeta, tab } => carpetas_hechas.push((pos, carpeta, tab)),
+                MsgDinamico::ErrorDefinitivo { tab, error } => {
+                    errores.push(format!("Pestaña {} · {error}", tab + 1));
+                }
+            }
+        }
+        for t in trabajos {
+            if t.join().is_err() {
+                errores.push("Se interrumpió el trabajo en una pestaña.".into());
+            }
+        }
+    });
+
+    let mut piezas: BTreeMap<usize, Pieza> = BTreeMap::new();
+    let mut origenes = Vec::new();
+    let (mut latencia_total, mut espera_total) = (0u64, 0u64);
+    let mut diagnosticos = Vec::new();
+
+    for (pos_esp, carpeta, tab) in &carpetas_hechas {
+        let datos = match paquete::cargar_lote_con(carpeta, true) {
+            Ok(lote) => lote,
+            Err(e) => {
+                errores.push(format!("Pestaña {} · {e}", tab + 1));
+                continue;
+            }
+        };
+        let origen = origenes.len();
+        for (q, control) in &datos.consultas {
+            let k = clave(&q["seleccion"]);
+            let Some(&pos) = posiciones.get(&k).filter(|&&p| p == *pos_esp) else {
+                errores.push(format!("Pestaña {} devolvió una consulta fuera de alcance.", tab + 1));
+                continue;
+            };
+            if piezas.contains_key(&pos) {
+                if q["estado"] == "INCOMPLETA" {
+                    continue;
+                }
+                errores.push("Una consulta aparece en más de una fase.".into());
+                continue;
+            }
+            for medidas in std::iter::once(control).chain(control["archivos"].as_array().into_iter().flatten()) {
+                latencia_total += medidas["latencia_busqueda_ms"].as_u64().unwrap_or(0);
+                espera_total += medidas["espera_turno_ms"].as_u64().unwrap_or(0);
+            }
+            piezas.insert(pos, Pieza { origen, consulta: q.clone(), control: control.clone() });
+        }
+        let diag = carpeta.join("diagnostico_columnas_html_xls.json");
+        if let Ok(v) = paquete::leer_json(&diag) {
+            if let Some(items) = v["consultas"].as_array() {
+                diagnosticos.extend(items.iter().cloned());
+            }
+        }
+        origenes.push(datos);
+    }
+
+    let mut nombres = Nombres::nuevos(solicitud, &raiz);
+    let mut completas = Vec::new();
+    let mut pdfs = 0;
+    for (pos, pieza) in &piezas {
+        match incorporar(&raiz, &origenes[pieza.origen], *pos, pieza, &mut nombres) {
+            Ok(consulta) => {
+                resumen["plan"][*pos] = consulta["seleccion"].clone();
+                if pieza.consulta["estado"] != "INCOMPLETA" {
+                    pdfs += usize::from(pieza.control.get("evidencia").is_some_and(|e| !e.is_null()));
+                    completas.push(consulta);
+                }
+            }
+            Err(e) => errores.push(e),
+        }
+    }
+    if !diagnosticos.is_empty() {
+        let _ = lote::escribir_json(
+            &raiz,
+            "diagnostico_columnas_html_xls.json",
+            &json!({"version": 1, "pantalla": "seguimiento", "consultas": diagnosticos}),
+        );
+    }
+    let validada = errores.is_empty() && completas.len() == total_plan;
+    resumen["consultas_completadas"] = json!(completas.len());
+    resumen["consultas"] = json!(completas);
+    resumen["estado"] = json!(if validada { "VALIDADA" } else { "INCOMPLETA" });
+    if integral {
+        resumen["medidas"] = json!({
+            "latencia_busqueda_ms_total": latencia_total, "espera_turno_ms_total": espera_total,
+            "pestanas": canales.len(),
+        });
+    }
+    lote::escribir_json(&raiz, "resumen.json", &resumen)?;
+    if validada && !integral {
+        limpiar_partes_lite(&raiz, canales.len(), emitir);
+    }
+    if !validada {
+        return Err(format!(
+            "Descarga incompleta ({}/{} consultas). Los archivos verificados se conservan. {}",
+            completas.len(),
+            total_plan,
+            errores.join(" · ")
+        ));
     }
     let sumar = |campo| {
         completas
@@ -1383,6 +1690,87 @@ mod pruebas {
         .err()
         .unwrap();
         assert!(error.contains("pestaña 1 está desconectada"), "{error}");
+        let _ = std::fs::remove_dir_all(raiz);
+    }
+
+    #[test]
+    fn cola_dinamica_absorbe_consultas_de_pestana_caida() {
+        let catalogo = catalogo_amplio();
+        let seleccion = SeleccionLote {
+            tribunales: (901..913).map(|t| t.to_string()).collect(),
+            modalidades: vec!["1".into()],
+            pestanas: vec!["Espera".into()],
+            ..Default::default()
+        };
+        let plan = catalogo.planificar(Edicion::Integral, &seleccion).unwrap();
+        assert_eq!(plan.consultas.len(), 12);
+        let servidor = Arc::new(sitfa_ficticio::Servidor::default());
+        struct PestanaInestable {
+            interior: Pestanas,
+            fallar_despues: Option<usize>,
+            locks: std::sync::atomic::AtomicUsize,
+        }
+        impl lote::Conexion for PestanaInestable {
+            fn soporta_search_and_download(&self) -> bool {
+                self.interior.soporta_search_and_download()
+            }
+            fn llamar(&self, comando: &str, payload: Value, plazo: Duration) -> Result<Value, String> {
+                if comando == "lock" {
+                    let n = self.locks.fetch_add(1, Ordering::SeqCst);
+                    if self.fallar_despues.is_some_and(|lim| n >= lim) {
+                        return Err("La pestaña SITFA de esa conexión se cerró o se reemplazó.".into());
+                    }
+                }
+                self.interior.llamar(comando, payload, plazo)
+            }
+        }
+        let pestanas: Vec<_> = (0..3)
+            .map(|i| {
+                let mut sitio = sitfa_ficticio::SitfaFicticio::compartido("seguimiento", &[], servidor.clone(), i);
+                sitio.compuesto = true;
+                PestanaInestable {
+                    interior: Pestanas {
+                        sitio: Mutex::new(sitio),
+                        servidor: servidor.clone(),
+                        numero: i,
+                        compuesto: true,
+                        ordenes: Mutex::new(Vec::new()),
+                    },
+                    // La pestaña 2 se cae tras completar su primera consulta; las otras 2 absorben el resto.
+                    fallar_despues: (i == 1).then_some(1),
+                    locks: std::sync::atomic::AtomicUsize::new(0),
+                }
+            })
+            .collect();
+        let canales: Vec<Canal<'_>> = pestanas
+            .iter()
+            .map(|p| (p as &(dyn lote::Conexion + Sync), catalogo.clone()))
+            .collect();
+        let raiz = std::env::temp_dir().join(format!("flow-dinamico-{}", aleatorio()));
+        std::fs::create_dir_all(&raiz).unwrap();
+        let cancelar = AtomicBool::new(false);
+        let opciones = sin_pdf(0);
+        let solicitud = lote::Solicitud {
+            catalogo: &catalogo,
+            edicion: Edicion::Integral,
+            plan: &plan,
+            destino: &raiz,
+            opciones: &opciones,
+            cancelar: &cancelar,
+        };
+        let mut avisos = Vec::new();
+        let mut carpeta = None;
+        let resultado = ejecutar_dinamico(&canales, &solicitud, &mut |e| match e {
+            lote::Evento::Carpeta(c) => carpeta = Some(c),
+            lote::Evento::Aviso(a) => avisos.push(a),
+            _ => {}
+        })
+        .unwrap();
+        assert_eq!(resultado.len(), 12);
+        assert!(avisos.iter().any(|a| a.contains("pasan automáticamente a las demás pestañas")), "{avisos:?}");
+        let lote = paquete::cargar_lote(&carpeta.unwrap()).unwrap();
+        assert_eq!(lote.resumen["estado"], "VALIDADA");
+        assert_eq!(lote.consultas.len(), 12);
         let _ = std::fs::remove_dir_all(raiz);
     }
 }

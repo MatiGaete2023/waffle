@@ -5,3 +5,7 @@ chrome.action.onClicked.addListener(async tab => {
   }
   await chrome.tabs.create({url:chrome.runtime.getURL("conexion.html")+"?tab="+tab.id});
 });
+chrome.runtime.onConnect.addListener(port => {
+  if (port.name !== "flow-keepalive") return;
+  port.onMessage.addListener(() => { try { port.postMessage({ok:true}); } catch (_) {} });
+});

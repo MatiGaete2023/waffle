@@ -134,11 +134,12 @@ impl LoteBitacoras {
         }
         let mut plan = Vec::new();
         for t in &self.tribunales {
-            if !catalogo.tribunales.contains_key(t) {
+            let Some(tribunal_nombre) = catalogo.tribunales.get(t) else {
                 return Err("Tribunal fuera del catálogo.".into());
-            }
+            };
             for tab in &self.pestanas {
                 for m in &self.modalidades {
+                    let mod_nombre = MODALIDADES.iter().find(|(c, _)| c == m).map_or(m.as_str(), |(_, n)| *n);
                     plan.push(Perfil {
                         pantalla: Pantalla::Seguimiento,
                         tribunal: t.clone(),
@@ -147,7 +148,7 @@ impl LoteBitacoras {
                             modalidad: m.clone(),
                             reporte: (tab == "Informes").then(|| "1".to_string()),
                         },
-                        etiqueta: String::new(),
+                        etiqueta: format!("{tribunal_nombre} / {tab} / {mod_nombre}"),
                     });
                 }
             }
@@ -192,6 +193,7 @@ struct Sesion<'a> {
     carpeta: PathBuf,
     estado: Value,
     pendiente: usize,
+    ultimo_guardado: std::time::Instant,
     aperturas: usize,
     fallas_seguidas: usize,
     cancelar: &'a AtomicBool,
@@ -219,12 +221,16 @@ struct Sesion<'a> {
 /// Canal de avance del lote de bitácoras: nombre del evento de Python y su valor.
 pub type Avance<'a> = &'a dyn Fn(&str, Value);
 
+/// Intervalo mínimo entre guardados perezosos de `bitacoras.json` para evitar reescrituras O(N²) en lotes masivos.
+const INTERVALO_CHECKPOINT: Duration = Duration::from_secs(4);
+
 impl Sesion<'_> {
-    /// `_Lectura.persistir`: escritura atómica (`bitacoras.tmp` y reemplazo); con `perezosa`, cada `CHECKPOINT_CADA`.
+    /// `_Lectura.persistir`: escritura atómica (`bitacoras.tmp` y reemplazo con reintento); con `perezosa`,
+    /// exige al menos `CHECKPOINT_CADA` filas y `INTERVALO_CHECKPOINT` entre escrituras intermedias.
     fn persistir(&mut self, perezosa: bool) -> Result<(), String> {
         if perezosa {
             self.pendiente += 1;
-            if self.pendiente < CHECKPOINT_CADA {
+            if self.pendiente < CHECKPOINT_CADA || self.ultimo_guardado.elapsed() < INTERVALO_CHECKPOINT {
                 return Ok(());
             }
             self.pendiente = 0;
@@ -251,8 +257,10 @@ impl Sesion<'_> {
         let datos = serde_json::to_vec_pretty(&self.estado).map_err(|e| e.to_string())?;
         let temporal = self.carpeta.join("bitacoras.tmp");
         std::fs::write(&temporal, datos)
-            .and_then(|_| std::fs::rename(&temporal, self.carpeta.join(MANIFIESTO)))
-            .map_err(|e| format!("No se pudo guardar el manifiesto de bitácoras: {e}"))
+            .and_then(|_| lote::renombrar_con_reintento(&temporal, &self.carpeta.join(MANIFIESTO)))
+            .map_err(|e| format!("No se pudo guardar el manifiesto de bitácoras: {e}"))?;
+        self.ultimo_guardado = std::time::Instant::now();
+        Ok(())
     }
 
     fn detener_si_cancelada(&self) -> Result<(), Detencion> {
@@ -394,6 +402,7 @@ pub fn ejecutar_con_avance(
             "origen": {"version": "2.9.0", "commit": "desarrollo"},
         }),
         pendiente: 0,
+        ultimo_guardado: std::time::Instant::now(),
         aperturas: 0,
         fallas_seguidas: 0,
         cancelar,
@@ -507,14 +516,14 @@ pub fn ejecutar_con_avance(
         serde_json::to_vec_pretty(&diagnostico_anonimo(&s.estado))
             .map_err(|e| e.to_string())
             .and_then(|b| std::fs::write(&temporal, b).map_err(|e| e.to_string()))
-            .and_then(|()| std::fs::rename(&temporal, &ruta).map_err(|e| e.to_string()))
+            .and_then(|()| lote::renombrar_con_reintento(&temporal, &ruta).map_err(|e| e.to_string()))
             .and_then(|()| {
                 let ruta = s.carpeta.join("diagnostico_calendarios.json");
                 let temporal = s.carpeta.join("diagnostico_calendarios.tmp");
                 serde_json::to_vec_pretty(&diagnostico_calendarios(&s.estado))
                     .map_err(|e| e.to_string())
                     .and_then(|b| std::fs::write(&temporal, b).map_err(|e| e.to_string()))
-                    .and_then(|()| std::fs::rename(&temporal, &ruta).map_err(|e| e.to_string()))
+                    .and_then(|()| lote::renombrar_con_reintento(&temporal, &ruta).map_err(|e| e.to_string()))
             })
     });
     if bloqueado {
@@ -1608,7 +1617,7 @@ mod tests {
                 aperturas: 0, fallas_seguidas: 0, cancelar: &cancelar, control_pausa: Cell::new(PausaAdaptativa::nueva(Duration::ZERO, Rapido::default())), rapido,
                 prefetched: VecDeque::new(), previos: Vec::new(), antiguos: BTreeMap::new(), ajenas: BTreeMap::new(), base_ajenas: PathBuf::new(), calendarios: false, historico: false,
                 historicos: None, historicos_fallidos: 0, historico_suspendido: false, ahora: chrono::DateTime::parse_from_rfc3339(caso["ahora"].as_str().unwrap()).unwrap(), historia: None,
-                avance: &|_, _| {} };
+                avance: &|_, _| {}, ultimo_guardado: std::time::Instant::now() };
             assert!(abrir(&mut s, 0, &params[0], &params[1..]).is_ok());
             if rapido { assert_eq!(s.prefetched.len(), 1); assert_eq!(guion.pedidos.borrow().len(), 2); }
             assert!(abrir(&mut s, 1, &params[1], &[]).is_ok());
