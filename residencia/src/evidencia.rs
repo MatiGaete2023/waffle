@@ -1,9 +1,9 @@
 //! Antecedentes de las capturas al corte, con los filtros temporales de Waffle (`captura_trabajo.rs`).
 
-use crate::entrada::waffle::{ClaveIngreso, Cobertura, Importacion, Pregunta};
+use crate::entrada::waffle::{id_persona_verificada, ClaveIngreso, Cobertura, Importacion, Pregunta};
 use crate::reglas::ambulatoria::{Historico, Programa};
 use crate::reglas::bitacora::Intervencion;
-use crate::reglas::orden::{Historia, Persona, Tramite};
+use crate::reglas::orden::{self, Historia, Persona, Tramite};
 use chrono::NaiveDate;
 use flow_rust::captura::{revision::Revision, Fila};
 use serde_json::Value;
@@ -17,6 +17,7 @@ pub type ClavePersona = (String, String, String);
 #[derive(Default)]
 pub struct Bitacora {
     pub intervenciones: Vec<Intervencion>,
+    pub ordenes_bitacora: Vec<Tramite>,
     pub inciertas: usize,
     pub completa: bool,
     pub con_fuente: bool,
@@ -62,11 +63,15 @@ pub fn personas(i: &Importacion) -> BTreeMap<Causa, Vec<Persona>> {
     let mut salida: BTreeMap<Causa, BTreeSet<(String, String)>> = BTreeMap::new();
     for f in &i.fuentes {
         for r in f.captura.filas("registros") {
-            if r.get("identity_status") != "VERIFICADA" || r.get("person_id").is_empty() {
+            if r.get("identity_status") != "VERIFICADA" {
                 continue;
             }
-            let nombre = campo_raw(r.get("raw_json"), &["NOMBRE", "NOMBRE NNA"]);
-            salida.entry(causa_de(r)).or_default().insert((r.get("person_id").into(), nombre));
+            let id = id_persona_verificada(r);
+            if id.is_empty() {
+                continue;
+            }
+            let nombre = campo_raw(r.get("raw_json"), &["NOMBRE", "NOMBRE NNA", "NOMBRE DEL NNA"]);
+            salida.entry(causa_de(r)).or_default().insert((id, nombre));
         }
     }
     salida
@@ -95,8 +100,15 @@ pub fn historia(i: &Importacion, causa: &Causa, corte: NaiveDate) -> Option<Hist
                 motivos.push(format!("{nombre}: capturada después del corte; no se usa."));
                 continue;
             }
-            let extremo = |k: &str, columna: &str| dia(filtro["ventana"][k].as_str().unwrap_or(q.get(columna)));
-            let (desde, hasta) = (extremo("desde", "period_from"), extremo("hasta", "period_to"));
+            let extremo = |k: &str, columna: &str| {
+                let v = filtro["ventana"][k]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| q.get(columna));
+                dia(v)
+            };
+            let desde = extremo("desde", "period_from");
+            let hasta = extremo("hasta", "period_to").or_else(|| dia(q.get("captured_at")));
             if !matches!(q.get("coverage"), "COMPLETA" | "PARCIAL" | "VACIA_COMPROBADA") || desde.is_some_and(|d| corte < d) {
                 motivos.push(format!("{nombre}: lectura {} no utilizable al corte.", q.get("coverage")));
                 continue;
@@ -214,7 +226,9 @@ pub fn bitacoras(i: &Importacion, ingresos: &[ClaveIngreso], corte: NaiveDate) -
             let acreditada = e.get("identity_status") == "VERIFICADA"
                 && (revision.acredita_centro(e) || (e.get("origin") == "CENTRO" && e.get("origin_verified") == "true"));
             if acreditada {
-                b.intervenciones.push(Intervencion { fecha, fuente: format!("{} · bitacoras {}", f.nombre, e.get("event_id")) });
+                let fuente = format!("{} · bitacoras {}", f.nombre, e.get("event_id"));
+                b.ordenes_bitacora.extend(orden::extraer_de_bitacora(e.get("text"), fecha, &fuente));
+                b.intervenciones.push(Intervencion { fecha, fuente });
             } else if !(e.get("origin") == "OTRO" && e.get("origin_verified") == "true") {
                 b.inciertas += 1;
             }
@@ -233,6 +247,17 @@ pub fn bitacoras(i: &Importacion, ingresos: &[ClaveIngreso], corte: NaiveDate) -
             id.to_owned()
         };
         b.intervenciones.dedup_by(|a, z| a.fecha == z.fecha && identificador(a) == identificador(z));
+        b.ordenes_bitacora.sort_by(|a, z| {
+            let fa = a.folio.trim().parse::<u64>().ok();
+            let fz = z.folio.trim().parse::<u64>().ok();
+            (a.fecha, fa, &a.folio, orden::clave_desc(&a.descripcion))
+                .cmp(&(z.fecha, fz, &z.folio, orden::clave_desc(&z.descripcion)))
+        });
+        b.ordenes_bitacora.dedup_by(|a, z| {
+            a.fecha == z.fecha
+                && a.folio.trim() == z.folio.trim()
+                && orden::clave_desc(&a.descripcion) == orden::clave_desc(&z.descripcion)
+        });
         let respuesta = i.cobertura(&Pregunta::Bitacora(k.clone()), corte);
         b.completa = respuesta.estado >= Cobertura::VaciaComprobada && !advertidas.contains(k);
     }

@@ -588,6 +588,7 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
     let claves: Vec<ClaveIngreso> = todos.iter().filter_map(|r| r.clave.clone()).collect();
     let bitacoras = evidencia::bitacoras(imp, &claves, corte);
     let mut analisis: BTreeMap<Causa, Option<(orden::Contexto, orden::Analisis)>> = BTreeMap::new();
+    let mut analisis_bitacora: BTreeMap<(Causa, String), (orden::Contexto, orden::Analisis)> = BTreeMap::new();
     let mut grafias: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
     for h in &base.hojas {
         for f in &h.filas {
@@ -698,6 +699,7 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
             c.decisiones.push(Decision { origen: plan.origen, destino: id_final, referencia: referencia.clone(), clave: clave.clone(), campo: campo.into(), resultado: r });
         };
         let mut q_acreditado_si = false;
+        let mut q_por_bitacora = false;
         if let Some(r) = registro {
             let origen = r.origen.clone();
             if es_alta {
@@ -787,7 +789,44 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
                         });
                         match entrada {
                             Some((ctx, a)) => orden::resolver(ctx, a, &r.persona, &previa, es_alta),
-                            None => sin_fuente_q(&previa, "Ninguna fuente trae la historia de la causa."),
+                            None => {
+                                let mut tr_bit: Vec<orden::Tramite> = Vec::new();
+                                for ing in &todos {
+                                    if let Some(ki) = &ing.clave {
+                                        if (&ki.sistema, &ki.tribunal, &ki.causa) == (&k.0, &k.1, &k.2)
+                                            && (ing.persona == r.persona || r.persona.is_empty())
+                                        {
+                                            if let Some(b) = bitacoras.get(ki) {
+                                                tr_bit.extend(b.ordenes_bitacora.iter().cloned());
+                                            }
+                                        }
+                                    }
+                                }
+                                tr_bit.sort_by(|a, z| {
+                                    let fa = a.folio.trim().parse::<u64>().ok();
+                                    let fz = z.folio.trim().parse::<u64>().ok();
+                                    (a.fecha, fa, &a.folio, orden::clave_desc(&a.descripcion))
+                                        .cmp(&(z.fecha, fz, &z.folio, orden::clave_desc(&z.descripcion)))
+                                });
+                                tr_bit.dedup_by(|a, z| {
+                                    a.fecha == z.fecha
+                                        && a.folio.trim() == z.folio.trim()
+                                        && orden::clave_desc(&a.descripcion) == orden::clave_desc(&z.descripcion)
+                                });
+                                if tr_bit.is_empty() {
+                                    sin_fuente_q(&previa, "Ninguna fuente trae la historia de la causa.")
+                                } else {
+                                    let persona_id = if r.persona.is_empty() {
+                                        clave.as_ref().map(|x| format!("ing-{}", x.ingreso)).unwrap_or_else(|| "nna".into())
+                                    } else {
+                                        r.persona.clone()
+                                    };
+                                    let (ctx_b, a_b, res_b) = orden::resolver_desde_bitacora(corte, &persona_id, &r.nombre(), &tr_bit, &previa, es_alta);
+                                    analisis_bitacora.entry((k.clone(), persona_id)).or_insert((ctx_b, a_b));
+                                    q_por_bitacora = true;
+                                    res_b
+                                }
+                            }
                         }
                     }
                     None => sin_fuente_q(&previa, "La fuente no permite identificar la causa y la persona."),
@@ -906,7 +945,9 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
             motivos_color.insert(0, if q_acreditado_si { "ORDEN VIGENTE" } else { "SI HEREDADO PENDIENTE DE VERIFICACIÓN" }.to_owned());
             reglas_alerta.insert(
                 0,
-                if q_acreditado_si {
+                if q_acreditado_si && q_por_bitacora {
+                    "Rojo · Q=SI (Orden de búsqueda vigente según bitácora del Centro)"
+                } else if q_acreditado_si {
                     "Rojo · Q=SI (Orden de búsqueda vigente acreditada al corte)"
                 } else {
                     "Rojo · Q=SI heredado (pendiente de verificación en causa)"
@@ -983,6 +1024,30 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
             }
         }
     }
+    for ((causa, _), (ctx, a)) in &analisis_bitacora {
+        let rit = todos.iter().find(|r| r.clave.as_ref().is_some_and(|k| (&k.sistema, &k.tribunal, &k.causa) == (&causa.0, &causa.1, &causa.2))).map(|r| r.rit()).unwrap_or_default();
+        let nom = ctx.personas.first().map(|p| p.nombre.clone()).unwrap_or_default();
+        let cita = |t: &orden::Tramite| format!("{} {} folio {}", t.fecha.format("%d-%m-%Y"), t.descripcion, t.folio);
+        for o in &a.ordenes {
+            let (estado, cierre, detalle, extra) = match &o.estado {
+                orden::Estado::Abierta => ("ABIERTA", String::new(), "Bitácora acreditada del Centro.".into(), None),
+                orden::Estado::Cerrada { cierre, fundamento } => ("CERRADA", cita(cierre), format!("Bitácora del Centro: {fundamento}"), Some(&cierre.fuente)),
+                orden::Estado::Propuesta { cierre } => ("CIERRE PROPUESTO (cercanía)", cita(cierre), "No modifica Q.".into(), Some(&cierre.fuente)),
+                orden::Estado::Conflicto { motivo } => ("CONFLICTO", String::new(), motivo.clone(), None),
+            };
+            c.hallazgos.push(Hallazgo {
+                causa: causa.clone(),
+                rit: rit.clone(),
+                persona: o.persona.clone().unwrap_or_default(),
+                nombre: nom.clone(),
+                orden: cita(&o.orden),
+                estado: estado.into(),
+                cierre,
+                detalle,
+                fuentes: [Some(&o.orden.fuente), extra].into_iter().flatten().cloned().collect::<Vec<_>>().join("; "),
+            });
+        }
+    }
     if let Some(p) = previo {
         let renovadas: BTreeSet<Causa> = c.inventario.iter().map(|e| e.causa.clone()).collect();
         c.inventario.extend(p.inventario.iter().filter(|e| !renovadas.contains(&e.causa)).cloned());
@@ -996,7 +1061,7 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
                 }
             }
         }
-        c.ordenes = Some((crate::ordenes_hoja::actualizar(&aux, &c.filas, &por_ingreso, &analisis, &catalogo, corte), origen));
+        c.ordenes = Some((crate::ordenes_hoja::actualizar(&aux, &c.filas, &por_ingreso, &analisis, &analisis_bitacora, &catalogo, corte), origen));
     }
     for h in &base.hojas {
         let e = h.estado;

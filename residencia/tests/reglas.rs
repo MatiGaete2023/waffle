@@ -67,31 +67,33 @@ fn p05_orden_atribuida_en_causa_compartida_marca_si_solo_a_quien_corresponde() {
 }
 
 #[test]
-fn p05_orden_al_unico_nna_confirmado_y_no_al_unico_visible() {
-    let h = historia(false, vec![tr("2026-10-15", "10", ORDEN, "")]);
-    let sin_confirmar = q_con(h.clone(), "A", "NO", |c| c.personas = personas(1));
-    es(&sin_confirmar, Accion::Revisar, "NO");
-    assert!(!sin_confirmar.alertas.is_empty());
-    let confirmado = q_con(h, "A", "NO", |c| {
-        c.personas = personas(1);
-        c.unica_confirmada = Some("A".into());
-    });
-    es(&confirmado, Accion::Escribir, "SI");
+fn p05_orden_al_unico_nna_visible_atribuye_automaticamente_y_compartida_sin_mencion_revisa() {
+    let h = historia(false, vec![tr("2026-10-15", "10", ORDEN, "Sin referencia.")]);
+    let unico_visible = q_con(h.clone(), "A", "NO", |c| c.personas = personas(1));
+    es(&unico_visible, Accion::Escribir, "SI");
+    let compartida = q(h, "A", "NO");
+    es(&compartida, Accion::Revisar, "NO");
+    assert!(!compartida.alertas.is_empty());
 }
 
 #[test]
-fn p05_orden_generica_o_de_vigencia_incierta_conserva_y_alerta() {
+fn p05_orden_generica_en_compartida_revisa_y_vigencia_parcial_marca_si_con_alerta() {
     let generica = q(historia(false, vec![tr("2026-10-15", "10", ORDEN, "")]), "A", "");
     es(&generica, Accion::Revisar, "");
-    // Ventana que no llega al corte, o lectura parcial: la vigencia no se puede determinar.
+    // Ventana que no llega al corte, lectura parcial u orden de contexto anterior: marca SI con alerta de cobertura.
     let mut corta = historia(false, vec![tr("2026-10-15", "10", ORDEN, DE_A)]);
     corta.hasta = Some(d("2026-10-20"));
-    es(&q(corta.clone(), "A", "NO"), Accion::Revisar, "NO");
+    let r_corta = q(corta.clone(), "A", "NO");
+    es(&r_corta, Accion::Escribir, "SI");
+    assert!(r_corta.alertas.iter().any(|a| a.contains("precaución")), "{:?}", r_corta.alertas);
     corta.hasta = Some(d(CORTE));
     corta.completa = false;
-    es(&q(corta, "A", "NO"), Accion::Revisar, "NO");
-    // Orden anterior a la ventana leída: no se sabe qué pasó en el intervalo.
-    es(&q(historia(false, vec![tr("2025-12-01", "3", ORDEN, DE_A)]), "A", "NO"), Accion::Revisar, "NO");
+    let r_parcial = q(corta, "A", "NO");
+    es(&r_parcial, Accion::Escribir, "SI");
+    assert!(r_parcial.alertas.iter().any(|a| a.contains("precaución")), "{:?}", r_parcial.alertas);
+    let r_contexto = q(historia(false, vec![tr("2025-12-01", "3", ORDEN, DE_A)]), "A", "NO");
+    es(&r_contexto, Accion::Escribir, "SI");
+    assert!(r_contexto.alertas.iter().any(|a| a.contains("precaución")), "{:?}", r_contexto.alertas);
 }
 
 #[test]
@@ -229,7 +231,7 @@ fn v(h: Option<Historico>, base: &str, actual: &str) -> Resultado {
 
 #[test]
 fn p09_cada_sigla_inicial_completa_acredita_si() {
-    for sigla in ["AFT", "PRM", "PRI", "PDC", "PEE", "PPF"] {
+    for sigla in ["AFT", "PRM", "PRI", "PDC", "PEE", "PPF", "PIE"] {
         for nombre in [format!("{sigla} Ejemplo"), format!("{sigla}-PF Ejemplo"), sigla.to_lowercase() + " ejemplo"] {
             es(&v(Some(historico(vec![programa(&nombre, "--", "SIN INFORMACIÓN")])), "NO", "Residencia X"), Accion::Escribir, "SI");
         }
@@ -242,7 +244,9 @@ fn p09_cada_sigla_inicial_completa_acredita_si() {
 fn p09_las_demas_variantes_conservan_el_previo() {
     for p in [
         programa("PRMA Ejemplo", "--", "SIN INFORMACIÓN"),
+        programa("PIEA Ejemplo", "--", "SIN INFORMACIÓN"),
         programa("Centro PRM Ejemplo", "--", "SIN INFORMACIÓN"),
+        programa("Centro PIE Ejemplo", "--", "SIN INFORMACIÓN"),
         programa("PRM Actual", "--", "SIN INFORMACIÓN"),
         programa("PRM Ejemplo", "01-10-2026", "SIN INFORMACIÓN"),
         programa("PRM Ejemplo", "", "SIN INFORMACIÓN"),
@@ -413,4 +417,68 @@ fn pide_cuenta_se_vincula_a_la_orden_sin_cerrarla_y_tolera_parentesis_y_si_con_t
     assert_eq!(res.aplicado.texto(), "Sí");
     ctx.unica_confirmada = Some("A".into());
     let _ = ctx;
+}
+
+#[test]
+fn orden_variantes_desc_tramite_se_reconocen() {
+    let abiertas = historia(
+        true,
+        vec![
+            tr("2026-10-01", "10", "Reitera orden de búsqueda", DE_A),
+            tr("2026-10-05", "12", "Orden de búsqueda y entrega inmediata", DE_A),
+            tr("2026-10-10", "15", "Pide cuenta de búsqueda", "folio 12"),
+        ],
+    );
+    es(&q(abiertas, "A", "NO"), Accion::Escribir, "SI");
+
+    let cerrada = historia(
+        true,
+        vec![
+            tr("2026-10-01", "10", "Orden de búsqueda y entrega inmediata", DE_A),
+            tr("2026-10-20", "14", "Deja sin efecto orden de búsqueda", "folio 10"),
+        ],
+    );
+    es(&q(cerrada, "A", "SI"), Accion::Escribir, "NO");
+}
+
+#[test]
+fn bitacora_fallback_abre_y_cierra_orden_sin_historia() {
+    let fecha_nota = d("2026-11-23");
+    let tr_cerrada = orden::extraer_de_bitacora(
+        "Se hace presente en resolución de fecha 30 de octubre de 2026 (folio 1470), se decretó orden de búsqueda. Posteriormente, en resolución de fecha 10 de noviembre de 2026 (folio 1476), se dejó sin efecto la búsqueda.",
+        fecha_nota,
+        "b.zip · diary-1",
+    );
+    assert_eq!(tr_cerrada.len(), 2);
+    let (_, a_cerrada, r_cerrada) = orden::resolver_desde_bitacora(d("2026-12-01"), "p1", "Persona Uno", &tr_cerrada, &t("SI"), false);
+    assert_eq!((r_cerrada.accion, r_cerrada.aplicado.texto().as_str()), (Accion::Escribir, "NO"));
+    assert_eq!(a_cerrada.ordenes.len(), 1);
+    assert!(matches!(a_cerrada.ordenes[0].estado, Estado::Cerrada { .. }));
+
+    let tr_abierta = orden::extraer_de_bitacora(
+        "Se hace presente que en resolución de fecha 4 de noviembre de 2026 (folio 309), se decretó orden de búsqueda.",
+        fecha_nota,
+        "b.zip · diary-2",
+    );
+    assert_eq!(tr_abierta.len(), 1);
+    let (_, a_abierta, r_abierta) = orden::resolver_desde_bitacora(d("2026-12-01"), "p2", "Persona Dos", &tr_abierta, &t("NO"), false);
+    assert_eq!((r_abierta.accion, r_abierta.aplicado.texto().as_str()), (Accion::Escribir, "SI"));
+    assert_eq!(a_abierta.ordenes[0].orden.fecha, d("2026-11-04"));
+
+    let tr_solo_cierre = orden::extraer_de_bitacora(
+        "Se hace presente que en resolución de fecha 9 de octubre de 2026 (folio 231), se prorroga la medida hasta el 19 de diciembre de 2026. Asimismo, se hace presente que a folio 231, se deja sin efecto búsqueda.",
+        d("2026-10-29"),
+        "b.zip · diary-3",
+    );
+    assert_eq!(tr_solo_cierre.len(), 1);
+    assert_eq!(tr_solo_cierre[0].fecha, d("2026-10-09"));
+    assert_eq!(tr_solo_cierre[0].folio, "231");
+    let (_, a_cierre_no, r_cierre_no) = orden::resolver_desde_bitacora(d("2026-12-01"), "p3", "Persona Tres", &tr_solo_cierre, &t("NO"), false);
+    assert_eq!((r_cierre_no.accion, r_cierre_no.aplicado.texto().as_str()), (Accion::Conservar, "NO"));
+    assert!(a_cierre_no.alertas.is_empty(), "{:?}", a_cierre_no.alertas);
+    let (_, _, r_cierre_si) = orden::resolver_desde_bitacora(d("2026-12-01"), "p3", "Persona Tres", &tr_solo_cierre, &t("SI"), false);
+    assert_eq!((r_cierre_si.accion, r_cierre_si.aplicado.texto().as_str()), (Accion::Escribir, "NO"));
+
+    let negacion = orden::extraer_de_bitacora("El NNA no registra orden de búsqueda vigente.", fecha_nota, "b.zip · diary-4");
+    assert!(negacion.is_empty());
 }

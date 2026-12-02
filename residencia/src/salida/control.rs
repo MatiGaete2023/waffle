@@ -87,10 +87,9 @@ fn fila_manual(c: &Corrida, nombre: &str, rit: &str) -> String {
         .take(10)
         .position(|f| {
             f.iter().any(|v| {
-                matches!(
-                    normalizar(&v.texto()).as_str(),
-                    "NOMBRE NNA" | "NOMBRE" | "RUT NNA" | "RUT"
-                )
+                let s = normalizar(&v.texto());
+                matches!(s.as_str(), "NOMBRE NNA" | "NOMBRE" | "NOMBRE DEL NNA" | "RUT NNA" | "RUT")
+                    || (s.contains("NOMBRE") && s.contains("NNA") && !s.contains("RESIDENCIA"))
             })
         })
         .unwrap_or(0);
@@ -99,11 +98,17 @@ fn fila_manual(c: &Corrida, nombre: &str, rit: &str) -> String {
         .get(enc_idx)
         .map(|f| f.iter().map(|v| normalizar(&v.texto())).collect())
         .unwrap_or_default();
-    let col = |candidatos: &[&str]| titulos.iter().position(|t| candidatos.contains(&t.as_str()));
-    let c_nom = col(&["NOMBRE NNA", "NOMBRE", "NOMBRE DEL NNA"]);
-    let c_rut = col(&["RUT NNA", "RUT", "RUT DEL NNA"]);
-    let c_ritp = col(&["RIT P", "RIT CAUSA P"]);
-    let c_ritx = col(&["RIT X", "RIT CAUSA X"]);
+    let c_nom = titulos.iter().position(|t| {
+        matches!(t.as_str(), "NOMBRE NNA" | "NOMBRE" | "NOMBRE DEL NNA" | "NOMBRE COMPLETO" | "NOMBRE COMPLETO NNA")
+            || (t.contains("NOMBRE") && t.contains("NNA") && !t.contains("RESIDENCIA"))
+    });
+    let c_rut = titulos.iter().position(|t| matches!(t.as_str(), "RUT NNA" | "RUT" | "RUT DEL NNA"));
+    let c_ritp = titulos
+        .iter()
+        .position(|t| matches!(t.as_str(), "RIT P" | "RIT CAUSA P") || (t.contains("RIT") && t.contains("CAUSAS P")));
+    let c_ritx = titulos
+        .iter()
+        .position(|t| matches!(t.as_str(), "RIT X" | "RIT CAUSA X") || (t.contains("RIT") && t.contains("CAUSAS X")));
     ordenes
         .filas
         .iter()

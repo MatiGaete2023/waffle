@@ -2,7 +2,7 @@
 
 use crate::catalogo::Catalogo;
 use crate::corrida::FilaSalida;
-use crate::entrada::plantilla::{Auxiliar, Columna};
+use crate::entrada::plantilla::{Auxiliar, Columna, Estado};
 use crate::entrada::waffle::ClaveIngreso;
 use crate::evidencia::Causa;
 use crate::reglas::orden;
@@ -18,48 +18,64 @@ enum ColOrden {
     Tribunal,
     Nombre,
     Rut,
+    Nacionalidad,
     Edad,
     Sexo,
+    Nacimiento,
+    Curador,
     RitP,
     RitX,
     Residencia,
+    EmplazamientoResidencia,
     Codigo,
     FechaInicial,
     FechaReiteracion,
     QuienDiligencia,
+    NumeroPideCuenta,
     PideCuenta,
     FechaPideCuenta,
     Causal,
+    EstadoRus,
     Estado,
     FechaTermino,
     Observaciones,
 }
 
 impl ColOrden {
-    fn reconocer(titulo: &str) -> Option<Self> {
+    pub(crate) fn reconocer(titulo: &str) -> Option<Self> {
         let n = normalizar(titulo);
         let s = n.as_str();
-        Some(match s {
-            "N" | "NRO" | "NUMERO" | "NUM" | "N CORRELATIVO" => Self::Numero,
-            "JURISDICCION" => Self::Jurisdiccion,
-            "TRIBUNAL" | "TRIBUNAL COMPETENTE" => Self::Tribunal,
-            "NOMBRE NNA" | "NOMBRE" | "NOMBRE DEL NNA" | "NOMBRE COMPLETO" | "NOMBRE COMPLETO NNA" => Self::Nombre,
-            "RUT NNA" | "RUT" | "RUT DEL NNA" => Self::Rut,
-            "EDAD" | "EDAD NNA" => Self::Edad,
-            "SEXO" => Self::Sexo,
-            "RIT P" | "RIT CAUSA P" => Self::RitP,
-            "RIT X" | "RIT CAUSA X" => Self::RitX,
-            "NOMBRE RESIDENCIA" | "RESIDENCIA" => Self::Residencia,
-            "CODIGO MEJOR NINEZ" | "CODIGO" => Self::Codigo,
-            "FECHA INICIAL" => Self::FechaInicial,
-            "FECHA REITERACION" => Self::FechaReiteracion,
-            "QUIEN DILIGENCIA" => Self::QuienDiligencia,
-            "PIDE CUENTA" => Self::PideCuenta,
-            "FECHA PIDE CUENTA" => Self::FechaPideCuenta,
-            "CAUSAL" => Self::Causal,
-            "ESTADO" => Self::Estado,
-            "FECHA TERMINO" => Self::FechaTermino,
-            "OBSERVACIONES" => Self::Observaciones,
+        Some(match () {
+            _ if s.contains("EMPLAZAMIENTO") && s.contains("RESIDENCIA") => Self::EmplazamientoResidencia,
+            _ if s.contains("NUMERO") && s.contains("PIDE CUENTA") => Self::NumeroPideCuenta,
+            _ if matches!(s, "N" | "NRO" | "NUMERO" | "NUM" | "N CORRELATIVO") => Self::Numero,
+            _ if s == "JURISDICCION" => Self::Jurisdiccion,
+            _ if matches!(s, "TRIBUNAL" | "TRIBUNAL COMPETENTE") || (s.contains("JUZGADO") && s.contains("ORDEN")) => Self::Tribunal,
+            _ if matches!(s, "NOMBRE RESIDENCIA" | "RESIDENCIA") || (s.contains("NOMBRE") && s.contains("RESIDENCIA")) => Self::Residencia,
+            _ if matches!(s, "NOMBRE NNA" | "NOMBRE" | "NOMBRE DEL NNA" | "NOMBRE COMPLETO" | "NOMBRE COMPLETO NNA")
+                || (s.contains("NOMBRE") && s.contains("NNA") && !s.contains("RESIDENCIA")) =>
+            {
+                Self::Nombre
+            }
+            _ if matches!(s, "RUT NNA" | "RUT" | "RUT DEL NNA") => Self::Rut,
+            _ if s.contains("NACIONALIDAD") => Self::Nacionalidad,
+            _ if matches!(s, "EDAD" | "EDAD NNA") || s.contains("EDAD DEL SUJETO") => Self::Edad,
+            _ if s == "SEXO" || (s.contains("SEXO") && s.contains("NNA")) => Self::Sexo,
+            _ if s.contains("NACIMIENTO") => Self::Nacimiento,
+            _ if s.contains("CURADOR") => Self::Curador,
+            _ if matches!(s, "RIT P" | "RIT CAUSA P") || (s.contains("RIT") && s.contains("CAUSAS P")) => Self::RitP,
+            _ if matches!(s, "RIT X" | "RIT CAUSA X") || (s.contains("RIT") && s.contains("CAUSAS X")) => Self::RitX,
+            _ if matches!(s, "CODIGO MEJOR NINEZ" | "CODIGO") => Self::Codigo,
+            _ if s == "FECHA INICIAL" || (s.contains("FECHA") && s.contains("PRIMERA VEZ")) => Self::FechaInicial,
+            _ if s == "FECHA REITERACION" || (s.contains("FECHA") && (s.contains("MANTIENE") || s.contains("REITERA"))) => Self::FechaReiteracion,
+            _ if s == "QUIEN DILIGENCIA" || s.contains("QUIEN DILIGENCIA") => Self::QuienDiligencia,
+            _ if s == "PIDE CUENTA" => Self::PideCuenta,
+            _ if s == "FECHA PIDE CUENTA" => Self::FechaPideCuenta,
+            _ if s == "CAUSAL" || (s.contains("CAUSAL") && s.contains("ORDEN")) => Self::Causal,
+            _ if s.contains("ESTADO") && s.contains("RUS") => Self::EstadoRus,
+            _ if s == "ESTADO" => Self::Estado,
+            _ if s == "FECHA TERMINO" => Self::FechaTermino,
+            _ if s == "OBSERVACIONES" => Self::Observaciones,
             _ => return None,
         })
     }
@@ -71,15 +87,20 @@ struct ResumenOrden {
     tribunal: String,
     nombre: String,
     rut: String,
+    nacionalidad: String,
+    nacimiento: Option<NaiveDate>,
     edad: Option<f64>,
     sexo: String,
+    curador: String,
     rit_p: String,
     rit_x: String,
-    /// Residencias asociadas al NNA en el operativo: (nombre, código).
-    residencias: Vec<(String, String)>,
+    /// Residencias asociadas al NNA en el operativo: (nombre, código, emplazamiento/ubicación).
+    residencias: Vec<(String, String, String)>,
     fecha_inicial: Option<NaiveDate>,
     fecha_reiteracion: Option<NaiveDate>,
     pide_cuenta: Option<NaiveDate>,
+    pide_cuenta_count: usize,
+    estado_rus: String,
     estado: String,
     fecha_termino: Option<NaiveDate>,
     agregar_si_falta: bool,
@@ -120,6 +141,7 @@ pub fn actualizar(
     filas: &[FilaSalida],
     por_ingreso: &BTreeMap<ClaveIngreso, String>,
     analisis: &BTreeMap<Causa, Option<(orden::Contexto, orden::Analisis)>>,
+    analisis_bitacora: &BTreeMap<(Causa, String), (orden::Contexto, orden::Analisis)>,
     catalogo: &Catalogo,
     corte: NaiveDate,
 ) -> Auxiliar {
@@ -181,6 +203,13 @@ pub fn actualizar(
                     .collect()
             })
             .unwrap_or_default();
+        if ordenes_nna.is_empty() {
+            if let Some(c) = &causa {
+                if let Some((_, a)) = analisis_bitacora.get(&(c.clone(), persona.clone())) {
+                    ordenes_nna = a.ordenes.iter().collect();
+                }
+            }
+        }
         if !tiene_si && ordenes_nna.is_empty() {
             continue;
         }
@@ -205,15 +234,25 @@ pub fn actualizar(
                 rit_x = ax;
             }
         }
-        let residencias: Vec<(String, String)> = grupo
+        let residencias: Vec<(String, String, String)> = grupo
             .iter()
-            .map(|f| (texto_col(f, Columna::Residencia), texto_col(f, Columna::Codigo)))
-            .filter(|(r, _)| !r.is_empty())
+            .map(|f| (texto_col(f, Columna::Residencia), texto_col(f, Columna::Codigo), texto_col(f, Columna::Ubicacion)))
+            .filter(|(r, _, _)| !r.is_empty())
             .collect();
+        let mut estados_rus: Vec<&'static str> = grupo
+            .iter()
+            .map(|f| match f.estado {
+                Estado::Cumplimiento => "CUMPLIMIENTO",
+                Estado::Espera => "ESPERA",
+            })
+            .collect();
+        estados_rus.dedup();
+        let estado_rus = estados_rus.join(" / ");
 
         let fecha_inicial = ordenes_nna.first().map(|o| o.orden.fecha);
         let fecha_reiteracion = (ordenes_nna.len() > 1).then(|| ordenes_nna.last().map(|o| o.orden.fecha)).flatten();
         let pide_cuenta = ordenes_nna.iter().flat_map(|o| o.pide_cuenta.iter().map(|t| t.fecha)).max();
+        let pide_cuenta_count: usize = ordenes_nna.iter().map(|o| o.pide_cuenta.len()).sum();
         let tiene_abierta = ordenes_nna.iter().any(|o| matches!(o.estado, orden::Estado::Abierta));
         let tiene_duda = ordenes_nna
             .iter()
@@ -244,19 +283,29 @@ pub fn actualizar(
         let agregar_si_falta = tiene_si || !todas_cerradas;
         let rut = texto_col(primera, Columna::Rut);
         let rut = if texto::rut_utilizable(&rut).is_empty() { "0-0".to_owned() } else { rut };
+        let nacimiento = primera
+            .valores
+            .get(&Columna::Nacimiento)
+            .and_then(Valor::fecha)
+            .or_else(|| texto::fecha(&texto_col(primera, Columna::Nacimiento)));
         resumenes.push(ResumenOrden {
             jurisdiccion: texto_col(primera, Columna::Jurisdiccion),
             tribunal: texto_col(primera, Columna::Tribunal),
             nombre: texto::sin_parentesis(&texto_col(primera, Columna::Nombre)),
             rut,
+            nacionalidad: texto_col(primera, Columna::Nacionalidad),
+            nacimiento,
             edad: edad_al_corte(primera, corte),
             sexo: texto_col(primera, Columna::Sexo),
+            curador: texto_col(primera, Columna::Curador),
             rit_p,
             rit_x,
             residencias,
             fecha_inicial,
             fecha_reiteracion,
             pide_cuenta,
+            pide_cuenta_count,
+            estado_rus,
             estado,
             fecha_termino,
             agregar_si_falta,
@@ -354,15 +403,21 @@ pub fn actualizar(
             let elegida = res
                 .residencias
                 .iter()
-                .find(|(r, _)| catalogo.clave_canonica(r) == catalogo.clave_canonica(&res_actual))
+                .find(|(r, _, _)| catalogo.clave_canonica(r) == catalogo.clave_canonica(&res_actual))
                 .or_else(|| res.residencias.first());
-            if let Some((nom_residencia, cod_residencia)) = elegida {
+            if let Some((nom_residencia, cod_residencia, emplazamiento)) = elegida {
                 if res.residencias.len() == 1 || es_vacio(fila, ColOrden::Residencia) {
                     fijar(fila, ColOrden::Residencia, Valor::Texto(nom_residencia.clone()));
+                }
+                if !emplazamiento.is_empty() && (res.residencias.len() == 1 || es_vacio(fila, ColOrden::EmplazamientoResidencia)) {
+                    fijar(fila, ColOrden::EmplazamientoResidencia, Valor::Texto(emplazamiento.clone()));
                 }
                 if !cod_residencia.is_empty() {
                     fijar(fila, ColOrden::Codigo, Valor::Texto(cod_residencia.clone()));
                 }
+            }
+            if !res.estado_rus.is_empty() {
+                fijar(fila, ColOrden::EstadoRus, Valor::Texto(res.estado_rus.clone()));
             }
             if !res.rit_p.is_empty() {
                 completar_si_vacio(fila, ColOrden::RitP, Valor::Texto(res.rit_p.clone()));
@@ -377,6 +432,12 @@ pub fn actualizar(
                     fijar(fila, ColOrden::FechaPideCuenta, Valor::Fecha(fecha_pc));
                 }
             }
+            if res.pide_cuenta_count > 0 {
+                let previo_cnt = celda_str(fila, ColOrden::NumeroPideCuenta).parse::<usize>().ok();
+                if previo_cnt.is_none_or(|c| res.pide_cuenta_count > c) {
+                    fijar(fila, ColOrden::NumeroPideCuenta, Valor::Numero(res.pide_cuenta_count as f64));
+                }
+            }
             if let Some(fecha_reit) = res.fecha_reiteracion {
                 let previa_reit = cols.get(&ColOrden::FechaReiteracion).and_then(|&j| fila.get(j)).and_then(Valor::fecha);
                 if previa_reit.is_none_or(|p| fecha_reit > p) {
@@ -388,7 +449,12 @@ pub fn actualizar(
             completar_si_vacio(fila, ColOrden::Tribunal, Valor::Texto(res.tribunal.clone()));
             completar_si_vacio(fila, ColOrden::Nombre, Valor::Texto(res.nombre.clone()));
             completar_si_vacio(fila, ColOrden::Rut, Valor::Texto(res.rut.clone()));
+            completar_si_vacio(fila, ColOrden::Nacionalidad, Valor::Texto(res.nacionalidad.clone()));
+            if let Some(nac) = res.nacimiento {
+                completar_si_vacio(fila, ColOrden::Nacimiento, Valor::Fecha(nac));
+            }
             completar_si_vacio(fila, ColOrden::Sexo, Valor::Texto(res.sexo.clone()));
+            completar_si_vacio(fila, ColOrden::Curador, Valor::Texto(res.curador.clone()));
             if let Some(fi) = res.fecha_inicial {
                 completar_si_vacio(fila, ColOrden::FechaInicial, Valor::Fecha(fi));
             }
@@ -407,14 +473,20 @@ pub fn actualizar(
             fijar(&mut nueva, ColOrden::Tribunal, t(&res.tribunal));
             fijar(&mut nueva, ColOrden::Nombre, t(&res.nombre));
             fijar(&mut nueva, ColOrden::Rut, t(&res.rut));
+            fijar(&mut nueva, ColOrden::Nacionalidad, t(&res.nacionalidad));
+            if let Some(nac) = res.nacimiento {
+                fijar(&mut nueva, ColOrden::Nacimiento, Valor::Fecha(nac));
+            }
             if let Some(e) = res.edad {
                 fijar(&mut nueva, ColOrden::Edad, Valor::Numero(e));
             }
             fijar(&mut nueva, ColOrden::Sexo, t(&res.sexo));
+            fijar(&mut nueva, ColOrden::Curador, t(&res.curador));
             fijar(&mut nueva, ColOrden::RitP, t(&res.rit_p));
             fijar(&mut nueva, ColOrden::RitX, t(&res.rit_x));
-            if let Some((nom_res, cod_res)) = res.residencias.first() {
+            if let Some((nom_res, cod_res, emplazamiento)) = res.residencias.first() {
                 fijar(&mut nueva, ColOrden::Residencia, t(nom_res));
+                fijar(&mut nueva, ColOrden::EmplazamientoResidencia, t(emplazamiento));
                 fijar(&mut nueva, ColOrden::Codigo, t(cod_res));
             }
             if let Some(fi) = res.fecha_inicial {
@@ -423,12 +495,14 @@ pub fn actualizar(
             if let Some(fr) = res.fecha_reiteracion {
                 fijar(&mut nueva, ColOrden::FechaReiteracion, Valor::Fecha(fr));
             }
+            fijar(&mut nueva, ColOrden::NumeroPideCuenta, Valor::Numero(res.pide_cuenta_count as f64));
             if let Some(fpc) = res.pide_cuenta {
                 fijar(&mut nueva, ColOrden::PideCuenta, Valor::Texto("SI".into()));
                 fijar(&mut nueva, ColOrden::FechaPideCuenta, Valor::Fecha(fpc));
             } else {
                 fijar(&mut nueva, ColOrden::PideCuenta, Valor::Texto("NO".into()));
             }
+            fijar(&mut nueva, ColOrden::EstadoRus, t(&res.estado_rus));
             fijar(&mut nueva, ColOrden::Estado, t(&res.estado));
             if let Some(ft) = res.fecha_termino {
                 fijar(&mut nueva, ColOrden::FechaTermino, Valor::Fecha(ft));

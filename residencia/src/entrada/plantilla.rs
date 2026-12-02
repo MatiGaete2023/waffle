@@ -55,11 +55,11 @@ impl Columna {
         let es = |l: &[&str]| l.contains(&n);
         Some(match () {
             _ if es(&["N", "NRO", "NUMERO", "NUM", "N CORRELATIVO"]) => Numero,
+            _ if tiene("UBICACION") => Ubicacion,
             _ if tiene("JURISDICCION") => Jurisdiccion,
             _ if tiene("NOMBRE") && tiene("RESIDENCIA") => Residencia,
             _ if tiene("CODIGO") => Codigo,
             _ if tiene("TIPO") && tiene("RESIDENCIA") => TipoResidencia,
-            _ if tiene("UBICACION") => Ubicacion,
             _ if tiene("TRIBUNAL") => Tribunal,
             _ if es(&["RIT CAUSA A", "RIT A"]) => RitA,
             _ if es(&["RIT", "RIT CAUSA", "RIT CAUSA P", "RIT P", "RIT X", "RIT CAUSA X"]) => Rit,

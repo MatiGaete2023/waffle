@@ -605,3 +605,201 @@ fn segundo_mes_sin_rut_mantiene_vinculo_y_usa_equivalencias_csv() {
     let c2 = correr(&Fuentes { base: base2, capturas: vec![zip1], legado: None, control_previo: Some(ctrl1) });
     assert!(c2.cotejos.iter().any(|x| x.tipo == "VÍNCULO ANTERIOR"), "{:#?}", c2.cotejos);
 }
+
+#[test]
+fn historia_en_dos_paquetes_no_dispara_discordante_con_person_id_vacio_ni_ventana_vacia() {
+    let dir = temporal("historia_dos_paquetes");
+    let ruta_base = dir.join("base.xlsx");
+    base(
+        &ruta_base,
+        vec![
+            fila("Persona Ficticia Alfa", "11111111-2", "X-10-2026", "Aurora"),
+            fila("Persona Ficticia Beta", "22222222-3", "X-20-2026", "Aurora"),
+        ],
+        vec![],
+        &["Aurora"],
+    );
+    const REG_ENC: &str = "capture_id,query_id,source_system,court_code,court_name,rit_original,cause_id,ingreso_id,person_id,program_id,modality_raw,modality_code,tab,captured_at,original_file,original_sheet,original_row,source_sha256,coverage,record_id,record_type,identity_status,raw_json,normalized_json";
+    let his_full = "capture_id,query_id,source_system,court_code,court_name,rit_original,cause_id,ingreso_id,person_id,program_id,modality_raw,modality_code,tab,captured_at,original_file,original_sheet,original_row,source_sha256,coverage,event_id,event_at,time_precision,time_zone,scope,event_type,description,reference,status,document_id,identity_status,folio,stage,annex_visible,raw_json";
+    let sha = "c".repeat(64);
+    let capturada = "2026-10-31T15:00:00-03:00";
+
+    // Registro verificado con person_id vacío + filtros reales (state, modalidad_nombre, fecha_descarga).
+    let raw_reg = serde_json::json!({
+        "RIT": "X-10-2026", "Tribunal": "Juzgado de Concepción", "RUT": "11111111-2",
+        "Nombre": "Persona Ficticia Alfa", "Derivación": "Aurora",
+    }).to_string();
+    let mk_reg = |cap: &str| vec![
+        vec![cap, "q-cump", "RUS", "49", "Juzgado de Concepción", "X-10-2026", "c-10", "ing-10", "", "p1", "1", "1", "Cumplimiento", capturada, "f.xls", "H1", "2", &sha, "COMPLETA", "r-10", "CUMPLIMIENTO", "VERIFICADA", &raw_reg, &raw_reg]
+            .into_iter().map(String::from).collect::<Vec<_>>()
+    ];
+    let mk_his = |cap: &str, eid: &str, dia: &str, folio: &str, desc: &str| {
+        let raw = serde_json::json!({"Folio": folio, "Etapa": "Cumplimiento", "Trámite": "Resolución", "Desc. Trámite": desc, "Referencia": "Sin referencia.", "Fecha Tram": dia}).to_string();
+        vec![cap, "hist-1", "RUS", "49", "Juzgado de Concepción", "X-10-2026", "c-10", "", "", "", "1", "1", "Cumplimiento", capturada, "h.html", "Historia", "2", &sha, "COMPLETA", eid, dia, "DIA", "America/Santiago", "CAUSA", "tramite", desc, "Sin referencia.", "", "", "CAUSA", folio, "Cumplimiento", "false", &raw]
+            .into_iter().map(String::from).collect::<Vec<_>>()
+    };
+    let mk_consultas = |hasta: &str| vec![
+        serde_json::json!({
+            "query_id":"q-cump","source_system":"RUS","screen":"seguimiento","tab":"Cumplimiento","court_code":"49","court_name":"Juzgado de Concepción","modality_code":"1","coverage":"COMPLETA","captured_at":capturada,
+            "filters_json":r#"{"tribunal":"49","tab":"Cumplimiento","modality":"1","report":null,"screen":"seguimiento","state":"1","month":null,"year":null,"start":null,"end":null,"tribunal_nombre":"Juzgado de Concepción","modalidad_nombre":"Residencia","fecha_descarga":"2026-10-31T15:00:00-03:00"}"#,
+            "expected_pages":"1","saved_pages":"1","period_from":"","period_to":"","time_zone":"America/Santiago","history_complete":"false","institutional_verified":"false","error":""
+        }),
+        serde_json::json!({
+            "query_id":"q-esp","source_system":"RUS","screen":"seguimiento","tab":"Espera","court_code":"49","court_name":"Juzgado de Concepción","modality_code":"1","coverage":"VACIA_COMPROBADA","captured_at":capturada,
+            "filters_json":r#"{"tribunal":"49","tab":"Espera","modality":"1","report":null,"screen":"seguimiento","state":"1","month":null,"year":null,"start":null,"end":null,"tribunal_nombre":"Juzgado de Concepción","modalidad_nombre":"Residencia","fecha_descarga":"2026-10-31T15:00:00-03:00"}"#,
+            "expected_pages":"1","saved_pages":"1","period_from":"","period_to":"","time_zone":"America/Santiago","history_complete":"false","institutional_verified":"false","error":""
+        }),
+        serde_json::json!({
+            "query_id":"hist-1","source_system":"RUS","screen":"historia_tramites","tab":"","court_code":"49","court_name":"Juzgado de Concepción","modality_code":"1","coverage":"COMPLETA","captured_at":capturada,
+            "filters_json":format!(r#"{{"historia_causa":{{"source_system":"RUS","court_code":"49","cause_id":"c-10"}},"ventana":{{"criterio":"4m","desde":"2026-07-01","hasta":"{hasta}"}}}}"#),
+            "expected_pages":"1","saved_pages":"1","period_from":"2026-07-01","period_to":hasta,"time_zone":"America/Santiago","history_complete":"false","institutional_verified":"false","error":""
+        }),
+    ];
+
+    let zip1 = dir.join("p1.zip");
+    std::fs::write(&zip1, construir_zip(
+        &[("registros", REG_ENC, mk_reg("cap-a")), ("historia_tramites", his_full, vec![mk_his("cap-a", "hist-1-1", "2026-10-05", "50", "Designa abogado")])],
+        mk_consultas(""),
+        vec![],
+        "cap-a",
+    )).unwrap();
+
+    // En la segunda captura entró una Orden de búsqueda arriba (hist-1-1) corriendo la fila anterior a hist-1-2.
+    let zip2 = dir.join("p2.zip");
+    std::fs::write(&zip2, construir_zip(
+        &[("registros", REG_ENC, mk_reg("cap-b")), ("historia_tramites", his_full, vec![
+            mk_his("cap-b", "hist-1-1", "2026-10-25", "70", "Orden de búsqueda"),
+            mk_his("cap-b", "hist-1-2", "2026-10-05", "50", "Designa abogado"),
+        ])],
+        mk_consultas(""),
+        vec![],
+        "cap-b",
+    )).unwrap();
+
+    let c = correr(&Fuentes { base: ruta_base, capturas: vec![zip1, zip2], legado: None, control_previo: None });
+    let alfa = c.filas.iter().find(|f| f.valores[&Columna::Nombre].texto() == "Persona Ficticia Alfa").unwrap();
+    assert_eq!(alfa.valores[&Columna::Orden].texto(), "SI", "{:?}", c.alertas);
+    assert_eq!(alfa.color, Some(Color::Orden));
+    let beta = c.filas.iter().find(|f| f.valores[&Columna::Nombre].texto() == "Persona Ficticia Beta").unwrap();
+    assert_eq!(beta.color, Some(Color::SoloInforme), "filtros reales no deben impedir SOLO EN INFORME");
+}
+
+#[test]
+fn sin_historia_usa_bitacoras_acreditadas_y_rellena_encabezados_reales_de_ordenes() {
+    let dir = temporal("bitacora_q_y_20_cols");
+    let ruta_base = dir.join("base.xlsx");
+    let enc_base = vec![
+        "NOMBRE NNA", "RUT NNA", "RIT CAUSA", "TRIBUNAL COMPETENTE", "NOMBRE RESIDENCIA",
+        "UBICACION JURISDICCIONAL DE LA RESIDENCIA", "JURISDICCION", "NACIONALIDAD", "SEXO",
+        "FECHA NACIMIENTO", "EDAD", "CURADOR AD LITEM", "ORDEN DE BÚSQUEDA",
+        "FECHA FICHA INDIVIDUAL", "MEDIDA AMBULATORIA", "ÚLTIMA REVISIÓN CSMP",
+    ];
+    let fila_cierre = vec![
+        "Persona Ficticia Cierre", "11111111-2", "X-10-2026", "Juzgado de Concepción", "Residencia Sur",
+        "CONCEPCION", "CONCEPCION", "CHILENA", "FEMENINO", "01-11-2010", "15", "CURADOR A", "SI", "", "NO", "",
+    ];
+    let fila_nueva = vec![
+        "Persona Ficticia Apertura", "22222222-3", "X-20-2026", "Juzgado de Concepción", "Residencia Sur",
+        "CONCEPCION", "CONCEPCION", "CHILENA", "MASCULINO", "15-03-2012", "14", "CURADOR B", "NO", "", "NO", "",
+    ];
+    let ord_headers_reales = vec![
+        "N°",
+        "JURISDICCION",
+        "RIT ORDENES DE BUSQUEDA EN CAUSAS \"P\"",
+        "RIT ORDENES DE BUSQUEDA EN CAUSAS \"X\"",
+        "NOMBRE DEL NNA AFECTO A LA MEDIDA CAUTELAR DECRETADA",
+        "RUT NNA",
+        "NACIONALIDAD",
+        "SEXO DEL NNA",
+        "FECHA DE NACIMIENTO",
+        "EDAD DEL SUJETO DE PROTECCION AFECTO A ESTA CAUTELAR",
+        "CURADOR AD LITEM",
+        "JUZGADO QUE DECRETA LA ORDEN DE BUSQUEDA",
+        "FECHA EN LA QUE SE DECRETA LA MEDIDA CAUTELAR DE ORDEN DE BUSQUEDA POR PRIMERA VEZ",
+        "ULTIMA FECHA EN LA QUE SE MANTIENE Y/O REITERA LA ORDEN DE BUSQUEDA",
+        "QUIEN DILIGENCIA LA MEDIDA DE ORDEN DE BUSQUEDA",
+        "NUMERO DE PIDE CUENTA AL ORGANO POLICIAL ENCARGADO DE LA ORDEN DE BUSQUEDA",
+        "NOMBRE DE LA RESIDENCIA EN LA QUE ESTA INGRESADO EL NNA",
+        "JURISDICCION DE EMPLAZAMIENTO DE LA RESIDENCIA",
+        "CAUSAL QUE ORIGINO LA ORDEN DE BUSQUEDA",
+        "ESTADO DE LA MEDIDA EN RUS (ESPERA-CUMPLIMIENTO)",
+    ];
+    libro(&ruta_base, &[
+        ("CUMPLIMIENTO", vec![enc_base.clone(), fila_cierre, fila_nueva]),
+        ("ESPERA", vec![enc_base]),
+        ("NNA con Orden de Busqueda", vec![ord_headers_reales]),
+        ("RES-CUPOS-M.EDAD-EMB. PEND", vec![
+            vec!["NOMBRE RESIDENCIA", "CÓDIGO MEJOR NIÑEZ", "TIPO RESIDENCIA"],
+            vec!["Residencia Sur", "000321", "RESIDENCIA"],
+        ]),
+    ]);
+
+    const REG_ENC: &str = "capture_id,query_id,source_system,court_code,court_name,rit_original,cause_id,ingreso_id,person_id,program_id,modality_raw,modality_code,tab,captured_at,original_file,original_sheet,original_row,source_sha256,coverage,record_id,record_type,identity_status,raw_json,normalized_json";
+    const BIT_ENC: &str = "capture_id,query_id,source_system,court_code,court_name,rit_original,cause_id,ingreso_id,person_id,program_id,modality_raw,modality_code,tab,captured_at,original_file,original_sheet,original_row,source_sha256,coverage,event_id,event_at,time_precision,time_zone,origin,origin_verified,author,event_type,text,response,response_at,identity_status";
+    let sha = "d".repeat(64);
+    let cap = "cap-bit-q";
+    let capturada = "2026-12-01T13:00:00-03:00";
+    let mk_reg = |qid: &str, rit: &str, causa: &str, ing: &str, per: &str, nom: &str, rut: &str| {
+        let raw = serde_json::json!({
+            "RIT": rit, "TRIBUNAL": "Juzgado de Concepción", "RUT": rut, "NOMBRE": nom, "DERIVACIÓN": "Residencia Sur",
+        }).to_string();
+        vec![cap, qid, "RUS", "49", "Juzgado de Concepción", rit, causa, ing, per, "p1", "1", "1", "Cumplimiento", capturada, "f.xls", "H1", "2", &sha, "COMPLETA", ing, "CUMPLIMIENTO", "VERIFICADA", &raw, &raw]
+            .into_iter().map(String::from).collect::<Vec<_>>()
+    };
+    let mk_bit = |qid: &str, rit: &str, causa: &str, ing: &str, eid: &str, dia: &str, txt: &str| {
+        vec![cap, qid, "RUS", "49", "Juzgado de Concepción", rit, causa, ing, "", "", "", "", "BITACORAS", capturada, "b.html", "TablaInforme", "2", &sha, "PARCIAL", eid, dia, "DIA", "America/Santiago", "CENTRO", "true", "Centro", "Al tribunal", txt, "", "", "VERIFICADA"]
+            .into_iter().map(String::from).collect::<Vec<_>>()
+    };
+    let consultas = vec![
+        serde_json::json!({"query_id":"q-cump","source_system":"RUS","screen":"seguimiento","tab":"Cumplimiento","court_code":"49","court_name":"Juzgado de Concepción","modality_code":"1","coverage":"COMPLETA","captured_at":capturada,"filters_json":r#"{"screen":"seguimiento","tab":"Cumplimiento","tribunal":"49","modality":"1"}"#,"expected_pages":"1","saved_pages":"1","period_from":"","period_to":"","time_zone":"America/Santiago","history_complete":"false","institutional_verified":"false","error":""}),
+        serde_json::json!({"query_id":"q-esp","source_system":"RUS","screen":"seguimiento","tab":"Espera","court_code":"49","court_name":"Juzgado de Concepción","modality_code":"1","coverage":"VACIA_COMPROBADA","captured_at":capturada,"filters_json":r#"{"screen":"seguimiento","tab":"Espera","tribunal":"49","modality":"1"}"#,"expected_pages":"1","saved_pages":"1","period_from":"","period_to":"","time_zone":"America/Santiago","history_complete":"false","institutional_verified":"false","error":""}),
+        serde_json::json!({"query_id":"diary-1","source_system":"RUS","screen":"bitacoras","tab":"BITACORAS","court_code":"49","court_name":"Juzgado de Concepción","modality_code":"","coverage":"PARCIAL","captured_at":capturada,"filters_json":r#"{"remote_identity":{"source_system":"RUS","court_code":"49","cause_id":"c-1","ingreso_id":"ing-1"}}"#,"expected_pages":"1","saved_pages":"1","period_from":"","period_to":"","time_zone":"America/Santiago","history_complete":"false","institutional_verified":"false","error":""}),
+        serde_json::json!({"query_id":"diary-2","source_system":"RUS","screen":"bitacoras","tab":"BITACORAS","court_code":"49","court_name":"Juzgado de Concepción","modality_code":"","coverage":"PARCIAL","captured_at":capturada,"filters_json":r#"{"remote_identity":{"source_system":"RUS","court_code":"49","cause_id":"c-2","ingreso_id":"ing-2"}}"#,"expected_pages":"1","saved_pages":"1","period_from":"","period_to":"","time_zone":"America/Santiago","history_complete":"false","institutional_verified":"false","error":""}),
+    ];
+    let registros = vec![
+        mk_reg("q-cump", "X-10-2026", "c-1", "ing-1", "p-1", "Persona Ficticia Cierre", "11111111-2"),
+        mk_reg("q-cump", "X-20-2026", "c-2", "ing-2", "p-2", "Persona Ficticia Apertura", "22222222-3"),
+    ];
+    let bitacoras = vec![
+        mk_bit("diary-1", "X-10-2026", "c-1", "ing-1", "diary-0-10", "2026-11-23", "Se hace presente en resolución de fecha 30 de octubre de 2026 (folio 1470), se decretó orden de búsqueda. Posteriormente, en resolución de fecha 10 de noviembre de 2026 (folio 1476), se dejó sin efecto la búsqueda."),
+        mk_bit("diary-2", "X-20-2026", "c-2", "ing-2", "diary-1-20", "2026-11-23", "Se hace presente que en resolución de fecha 4 de noviembre de 2026 (folio 309), se decretó orden de búsqueda."),
+    ];
+    let zip_path = dir.join("sin_hist.zip");
+    std::fs::write(&zip_path, construir_zip(
+        &[("registros", REG_ENC, registros), ("bitacoras", BIT_ENC, bitacoras)],
+        consultas,
+        vec![],
+        cap,
+    )).unwrap();
+
+    let insumos = corrida::cargar(&Fuentes { base: ruta_base, capturas: vec![zip_path], legado: None, control_previo: None }).unwrap();
+    let c = corrida::evaluar(&insumos, "2026-12-01".parse().unwrap(), &Operador::default()).unwrap();
+
+    let f_cierre = c.filas.iter().find(|f| f.valores[&Columna::Nombre].texto() == "Persona Ficticia Cierre").unwrap();
+    assert_eq!(f_cierre.valores[&Columna::Orden].texto(), "NO");
+    assert_eq!(f_cierre.color, None);
+
+    let f_nueva = c.filas.iter().find(|f| f.valores[&Columna::Nombre].texto() == "Persona Ficticia Apertura").unwrap();
+    assert_eq!(f_nueva.valores[&Columna::Orden].texto(), "SI");
+    assert_eq!(f_nueva.color, Some(Color::Orden));
+    assert!(f_nueva.regla_alerta.contains("bitácora del Centro"), "{}", f_nueva.regla_alerta);
+
+    let (ord, _) = c.ordenes.as_ref().unwrap();
+    assert_eq!(ord.filas.len(), 2, "encabezado + única orden vigente: {:?}", ord.filas);
+    let fila_ord = &ord.filas[1];
+    assert_eq!(fila_ord[1].texto(), "CONCEPCION");
+    assert_eq!(fila_ord[3].texto(), "X-20-2026");
+    assert_eq!(fila_ord[4].texto(), "Persona Ficticia Apertura");
+    assert_eq!(fila_ord[5].texto(), "22222222-3");
+    assert_eq!(fila_ord[6].texto(), "CHILENA");
+    assert_eq!(fila_ord[7].texto(), "MASCULINO");
+    assert_eq!(fila_ord[8].texto(), "15-03-2012");
+    assert_eq!(fila_ord[9].texto(), "14");
+    assert_eq!(fila_ord[10].texto(), "CURADOR B");
+    assert_eq!(fila_ord[11].texto(), "Juzgado de Concepción");
+    assert_eq!(fila_ord[12].texto(), "04-11-2026");
+    assert_eq!(fila_ord[15].texto(), "0");
+    assert_eq!(fila_ord[16].texto(), "Residencia Sur");
+    assert_eq!(fila_ord[17].texto(), "CONCEPCION");
+    assert_eq!(fila_ord[19].texto(), "CUMPLIMIENTO");
+}

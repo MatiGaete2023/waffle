@@ -1,11 +1,11 @@
-//! V (plan §5.3). La vigencia del histórico replica `captura_trabajo::contextos` y añade el filtro de siglas (D04).
+//! V (plan §5.3). La vigencia del histórico replica `captura_trabajo::contextos` y añade el filtro de siglas (D04 + PIE).
 
 use crate::decision::Resultado;
 use crate::texto::{clave_waffle, normalizar};
 use crate::valor::Valor;
 use chrono::NaiveDate;
 
-pub const SIGLAS: [&str; 6] = ["AFT", "PRM", "PRI", "PDC", "PEE", "PPF"];
+pub const SIGLAS: [&str; 7] = ["AFT", "PRM", "PRI", "PDC", "PEE", "PPF", "PIE"];
 
 #[derive(Clone, Debug)]
 pub struct Programa {

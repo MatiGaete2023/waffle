@@ -280,7 +280,10 @@ impl Consulta<'_> {
 
     fn ventana(&self, extremo: &str) -> Option<NaiveDate> {
         let columna = if extremo == "desde" { "period_from" } else { "period_to" };
-        let declarada = self.filtros["ventana"][extremo].as_str().unwrap_or(self.fila.get(columna));
+        let declarada = self.filtros["ventana"][extremo]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| self.fila.get(columna));
         declarada.get(..10)?.parse().ok()
     }
 
@@ -353,7 +356,7 @@ impl Consulta<'_> {
     }
 
     fn tiene_filtro_restrictivo(&self) -> bool {
-        const CLAVES_AMBITO: [&str; 12] = [
+        const CLAVES_AMBITO: [&str; 15] = [
             "screen",
             "tab",
             "tribunal",
@@ -361,6 +364,9 @@ impl Consulta<'_> {
             "modality",
             "modality_code",
             "modalidad",
+            "modalidad_nombre",
+            "state",
+            "fecha_descarga",
             "capture_tables",
             "meses",
             "source_system",
@@ -380,6 +386,33 @@ impl Consulta<'_> {
                     _ => true,
                 }
         })
+    }
+}
+
+/// Identificador de persona para una fila verificada: `person_id` si viene, o huella por RUT/ingreso si falta.
+pub fn id_persona_verificada(r: Fila<'_>) -> String {
+    let pid = r.get("person_id").trim();
+    if !pid.is_empty() {
+        return pid.to_owned();
+    }
+    let rut = [r.get("normalized_json"), r.get("raw_json")].into_iter().find_map(|raw| {
+        let Value::Object(obj) = serde_json::from_str::<Value>(raw).ok()? else {
+            return None;
+        };
+        obj.iter()
+            .find(|(k, _)| matches!(crate::texto::normalizar(k).as_str(), "RUT" | "RUT NNA" | "RUT DEL NNA"))
+            .and_then(|(_, v)| v.as_str())
+            .map(crate::texto::rut_utilizable)
+            .filter(|s| !s.is_empty())
+    });
+    if let Some(rut) = rut {
+        return format!("rut-{rut}");
+    }
+    let ing = r.get("ingreso_id").trim();
+    if !ing.is_empty() {
+        format!("ing-{ing}")
+    } else {
+        String::new()
     }
 }
 
@@ -408,11 +441,12 @@ impl Importacion {
                 if !residencial(r) || !seguimiento.contains(r.get("query_id")) {
                     continue;
                 }
+                let verificada = r.get("identity_status") == "VERIFICADA";
                 let nuevo = Ingreso {
                     clave: clave(r),
                     estado: r.get("record_type").into(),
-                    persona: r.get("person_id").into(),
-                    identidad_verificada: r.get("identity_status") == "VERIFICADA",
+                    persona: if verificada { id_persona_verificada(r) } else { r.get("person_id").into() },
+                    identidad_verificada: verificada,
                     rit: r.get("rit_original").into(),
                     tribunal: r.get("court_name").into(),
                     datos: serde_json::from_str(r.get("raw_json")).unwrap_or(Value::Null),
@@ -435,7 +469,7 @@ impl Importacion {
         salida
     }
 
-    fn eventos(&self, tabla: &'static str, texto: &str) -> Vec<Evento> {
+    fn eventos(&self, tabla: &'static str, texto: &str, por_hecho: bool) -> Vec<Evento> {
         let mut por_id: BTreeMap<([String; 4], String), Vec<Evento>> = BTreeMap::new();
         for f in &self.fuentes {
             for e in f.captura.filas(tabla) {
@@ -443,8 +477,24 @@ impl Importacion {
                 let objeto = [c.sistema, c.tribunal, c.causa, c.ingreso];
                 let fecha = e.get("event_at").to_owned();
                 let contenido = ["event_type", "folio", "reference", texto, "origin"].map(|k| e.get(k).to_owned());
+                let clave_evento = if por_hecho {
+                    // `event_id` en historia es posicional (`hist-N-fila`); comparar por fecha/folio evita falsos
+                    // positivos al cambiar el orden de filas cuando entra un trámite nuevo.
+                    let folio = e.get("folio").trim();
+                    let tipo = e.get("event_type").trim();
+                    let desc = e.get(texto).trim();
+                    if !folio.is_empty() {
+                        format!("f|{fecha}|{folio}|{tipo}")
+                    } else if !fecha.is_empty() || !desc.is_empty() {
+                        format!("s|{fecha}|{tipo}|{desc}")
+                    } else {
+                        format!("id|{}|{}", f.captura.manifiesto.capture_id, e.get("event_id"))
+                    }
+                } else {
+                    e.get("event_id").into()
+                };
                 let p = procedencia(f, tabla, e, "event_id");
-                let versiones = por_id.entry((objeto.clone(), e.get("event_id").into())).or_default();
+                let versiones = por_id.entry((objeto.clone(), clave_evento)).or_default();
                 match versiones.iter_mut().find(|v| v.fecha == fecha && v.contenido == contenido) {
                     Some(v) => v.procedencias.push(p),
                     None => versiones.push(Evento {
@@ -469,11 +519,11 @@ impl Importacion {
     }
 
     pub fn tramites(&self) -> Vec<Evento> {
-        self.eventos("historia_tramites", "description")
+        self.eventos("historia_tramites", "description", true)
     }
 
     pub fn bitacoras(&self) -> Vec<Evento> {
-        self.eventos("bitacoras", "text")
+        self.eventos("bitacoras", "text", false)
     }
 
     /// Fecha del paquete: la captura más reciente declarada por el manifiesto o por sus consultas.
