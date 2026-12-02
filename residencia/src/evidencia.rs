@@ -14,10 +14,28 @@ pub type Causa = (String, String, String);
 /// Sistema, tribunal y persona.
 pub type ClavePersona = (String, String, String);
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SenalBitacora {
+    pub fecha: NaiveDate,
+    pub etiqueta: String,
+    pub extracto: String,
+    pub fuente: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InformeCalendario {
+    pub fecha_limite: Option<NaiveDate>,
+    pub titulo: String,
+    pub tipo: String,
+    pub fuente: String,
+}
+
 #[derive(Default)]
 pub struct Bitacora {
     pub intervenciones: Vec<Intervencion>,
     pub ordenes_bitacora: Vec<Tramite>,
+    pub extractos_orden: Vec<String>,
+    pub senales: Vec<SenalBitacora>,
     pub inciertas: usize,
     pub completa: bool,
     pub con_fuente: bool,
@@ -227,7 +245,13 @@ pub fn bitacoras(i: &Importacion, ingresos: &[ClaveIngreso], corte: NaiveDate) -
                 && (revision.acredita_centro(e) || (e.get("origin") == "CENTRO" && e.get("origin_verified") == "true"));
             if acreditada {
                 let fuente = format!("{} · bitacoras {}", f.nombre, e.get("event_id"));
-                b.ordenes_bitacora.extend(orden::extraer_de_bitacora(e.get("text"), fecha, &fuente));
+                let texto = e.get("text");
+                let hallados = orden::extraer_de_bitacora(texto, fecha, &fuente);
+                if !hallados.is_empty() {
+                    b.extractos_orden.push(format!("{} · {}", fecha.format("%d-%m-%Y"), extracto_limpio(texto, 240)));
+                }
+                b.ordenes_bitacora.extend(hallados);
+                b.senales.extend(detectar_senales(texto, fecha, &fuente));
                 b.intervenciones.push(Intervencion { fecha, fuente });
             } else if !(e.get("origin") == "OTRO" && e.get("origin_verified") == "true") {
                 b.inciertas += 1;
@@ -258,6 +282,10 @@ pub fn bitacoras(i: &Importacion, ingresos: &[ClaveIngreso], corte: NaiveDate) -
                 && a.folio.trim() == z.folio.trim()
                 && orden::clave_desc(&a.descripcion) == orden::clave_desc(&z.descripcion)
         });
+        b.extractos_orden.sort();
+        b.extractos_orden.dedup();
+        b.senales.sort_by(|a, z| (z.fecha, &a.etiqueta, &a.extracto).cmp(&(a.fecha, &z.etiqueta, &z.extracto)));
+        b.senales.dedup_by(|a, z| a.fecha == z.fecha && a.etiqueta == z.etiqueta && a.extracto == z.extracto);
         let respuesta = i.cobertura(&Pregunta::Bitacora(k.clone()), corte);
         b.completa = respuesta.estado >= Cobertura::VaciaComprobada && !advertidas.contains(k);
     }
@@ -317,4 +345,71 @@ pub fn historico(i: &Importacion, persona: &ClavePersona, corte: NaiveDate) -> O
         lecturas.iter().skip(1).any(|o| (o.rango, &o.capturada) == (m.rango, &m.capturada) && contenido(o) != contenido(m))
     });
     lecturas.into_iter().next().map(|l| Historico { cobertura: l.cobertura, discordante, programas: l.programas })
+}
+
+fn extracto_limpio(texto: &str, max_chars: usize) -> String {
+    let compacto = texto.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = compacto.chars();
+    let recorte: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() { format!("{recorte}…") } else { recorte }
+}
+
+fn detectar_senales(texto: &str, fecha: NaiveDate, fuente: &str) -> Vec<SenalBitacora> {
+    let n = crate::texto::normalizar(texto);
+    if n.is_empty() {
+        return Vec::new();
+    }
+    let extracto = extracto_limpio(texto, 200);
+    let mut out = Vec::new();
+    for (etiqueta, hit) in [
+        ("Prórroga", n.contains("PRORROG")),
+        ("Pre-egreso", n.contains("PRE EGRESO") || n.contains("PREEGRESO")),
+        ("Susceptibilidad / Adopción", n.contains("SUSCEPTIB") || n.contains("ADOPCI")),
+        ("Fuga / Abandono", n.contains("FUGA") || n.contains("ABANDONO")),
+        ("Ficha pendiente", n.contains("NO REGISTRA FICHA")),
+    ] {
+        if hit {
+            out.push(SenalBitacora { fecha, etiqueta: etiqueta.into(), extracto: extracto.clone(), fuente: fuente.into() });
+        }
+    }
+    out
+}
+
+/// Informes pendientes verificados de `calendarios.csv` hasta la fecha de corte.
+pub fn calendarios_pendientes(
+    i: &Importacion,
+    ingresos: &[ClaveIngreso],
+    corte: NaiveDate,
+) -> BTreeMap<ClaveIngreso, Vec<InformeCalendario>> {
+    let mut salida: BTreeMap<ClaveIngreso, Vec<InformeCalendario>> =
+        ingresos.iter().map(|k| (k.clone(), Vec::new())).collect();
+    for f in &i.fuentes {
+        for c in f.captura.filas("calendarios") {
+            let (sistema, tribunal, causa) = causa_de(c);
+            let k = ClaveIngreso { sistema, tribunal, causa, ingreso: c.get("ingreso_id").into() };
+            let Some(lista) = salida.get_mut(&k) else { continue };
+            if c.get("association") != "VERIFICADA" || !c.get("status").eq_ignore_ascii_case("PENDIENTE") {
+                continue;
+            }
+            if !dia(c.get("captured_at")).is_some_and(|d| d <= corte) {
+                continue;
+            }
+            let fecha_limite = dia(c.get("event_at"));
+            let tipo = match c.get("event_type").trim() {
+                "" | "INFORME_PROYECTADO" => "Informe proyectado".to_owned(),
+                otro => otro.replace('_', " "),
+            };
+            let titulo = match fecha_limite {
+                Some(d) => format!("{tipo} ({})", d.format("%d-%m-%Y")),
+                None => tipo.clone(),
+            };
+            let fuente = format!("{} · calendarios {}", f.nombre, c.get("calendar_id"));
+            lista.push(InformeCalendario { fecha_limite, titulo, tipo, fuente });
+        }
+    }
+    for lista in salida.values_mut() {
+        lista.sort_by(|a, b| (a.fecha_limite, &a.titulo, &a.fuente).cmp(&(b.fecha_limite, &b.titulo, &b.fuente)));
+        lista.dedup_by(|a, b| a.fecha_limite == b.fecha_limite && a.titulo == b.titulo);
+    }
+    salida
 }

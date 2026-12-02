@@ -12,7 +12,7 @@ use crate::evidencia::{self, Causa};
 use crate::reglas::{ambulatoria, bitacora, edad, orden};
 use crate::texto::{self, normalizar};
 use crate::valor::Valor;
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -60,6 +60,41 @@ pub struct Operador {
     pub unicos: BTreeSet<Causa>,
     /// Versión de las hojas auxiliares cuando la base y el control difieren.
     pub auxiliares: Option<Origen>,
+    /// Confirmaciones o cambios explícitos del operador: `(id_ajuste_fila, campo) -> (valor, motivo)`.
+    pub ajustes: BTreeMap<(String, String), (Valor, String)>,
+    /// Equivalencias agregadas en la sesión: `(variante, residencia canónica)`.
+    pub equivalencias_sesion: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AlertaGestion {
+    pub prioridad: u8,
+    pub destino: IdFila,
+    pub referencia: String,
+    pub categoria: &'static str,
+    pub fecha: Option<NaiveDate>,
+    pub detalle: String,
+    pub fuente: String,
+}
+
+fn calcular_id_ajuste(
+    clave: Option<&ClaveIngreso>,
+    origen: Option<(Estado, u32)>,
+    estado: Estado,
+    fila: u32,
+    etiqueta: &str,
+) -> String {
+    if let Some(k) = clave {
+        format!("K|{}|{}|{}|{}", k.sistema, k.tribunal, k.causa, k.ingreso)
+    } else if let Some((e, n)) = origen {
+        format!("O|{}|{n}", e.titulo())
+    } else {
+        format!("F|{}|{fila}|{}", estado.titulo(), etiqueta)
+    }
+}
+
+pub fn id_ajuste_fila(f: &FilaSalida) -> String {
+    calcular_id_ajuste(f.clave.as_ref(), f.origen, f.estado, f.fila, &f.etiqueta)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,7 +157,18 @@ pub struct Recuento {
     pub altas: usize,
     pub entrantes: usize,
     pub salientes: usize,
+    pub eliminadas: usize,
     pub finales: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct FilaEliminada {
+    pub hoja_origen: String,
+    pub estado_origen: Option<Estado>,
+    pub fila_base: u32,
+    pub motivo: String,
+    pub encabezados: Vec<String>,
+    pub celdas: Vec<Valor>,
 }
 
 /// Hallazgo automático sobre una orden, para el control.
@@ -157,6 +203,10 @@ pub struct Corrida {
     /// Consultas de cada paquete (o archivos del circuito anterior) para la hoja Cobertura.
     pub cobertura: Vec<Vec<String>>,
     pub fuentes: Vec<String>,
+    pub extractos_evidencia: BTreeMap<IdFila, Vec<String>>,
+    pub senales_bitacora: BTreeMap<IdFila, Vec<evidencia::SenalBitacora>>,
+    pub gestion: Vec<AlertaGestion>,
+    pub eliminados: Vec<FilaEliminada>,
 }
 
 fn nombre_archivo(ruta: &std::path::Path) -> String {
@@ -373,7 +423,16 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
     let previo = insumos.previo.as_ref();
     let ordenes = auxiliar(base.ordenes.as_ref(), previo.and_then(|p| p.ordenes.as_ref()), operador.auxiliares, "NNA con Orden de Busqueda")?;
     let catalogo_aux = auxiliar(base.catalogo.as_ref(), previo.and_then(|p| p.catalogo.as_ref()), operador.auxiliares, "RES-CUPOS-M.EDAD-EMB. PEND")?;
-    let catalogo = Catalogo::nuevo_con_equivalencias(catalogo_aux.as_ref().map(|(a, _)| a), base, &insumos.equivalencias);
+    let mut equivalencias_totales = insumos.equivalencias.clone();
+    for (v, e) in &operador.equivalencias_sesion {
+        if !v.trim().is_empty()
+            && !e.trim().is_empty()
+            && !equivalencias_totales.iter().any(|(ov, _)| texto::residencia(ov) == texto::residencia(v))
+        {
+            equivalencias_totales.push((v.clone(), e.clone()));
+        }
+    }
+    let catalogo = Catalogo::nuevo_con_equivalencias(catalogo_aux.as_ref().map(|(a, _)| a), base, &equivalencias_totales);
     let paquetes = insumos.legado.is_none();
     let mut c = Corrida {
         corte,
@@ -389,9 +448,13 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
         sin_destino: Vec::new(),
         ordenes,
         catalogo: catalogo_aux,
-        equivalencias: insumos.equivalencias.clone(),
+        equivalencias: equivalencias_totales,
         cobertura: Vec::new(),
         fuentes: Vec::new(),
+        extractos_evidencia: BTreeMap::new(),
+        senales_bitacora: BTreeMap::new(),
+        gestion: Vec::new(),
+        eliminados: Vec::new(),
     };
     let alerta = |c: &mut Corrida, codigo: &'static str, mensaje: String, destino: Option<IdFila>, referencia: &str| {
         c.alertas.push(Alerta { codigo, mensaje, destino, referencia: referencia.into(), causa: None });
@@ -564,11 +627,43 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
             }
         }
     }
+    let imp = &insumos.importacion;
     let mut planes: Vec<Plan> = Vec::new();
     for h in &base.hojas {
         for f in &h.filas {
             let id = (h.estado, f.numero);
             let registro = asignado.get(&id).copied();
+            if registro.is_none() {
+                let identidad = identidad_fila(h, f, &catalogo);
+                let presente = identidades.iter().any(|x| {
+                    if identidad.rut.is_empty() {
+                        x.nombre == identidad.nombre && x.tribunal == identidad.tribunal
+                    } else {
+                        x.rut == identidad.rut
+                    }
+                }) || excluidos.iter().filter(|&&i| !es_fae(&todos[i])).any(|&i| {
+                    let x = identidad_registro(&todos[i], &catalogo);
+                    if identidad.rut.is_empty() { x.nombre == identidad.nombre && x.tribunal == identidad.tribunal } else { x.rut == identidad.rut }
+                });
+                if !presente && (!paquetes || comparable(imp, &identidad.tribunal, corte)) {
+                    let referencia = format!("{} · {}", f.texto(h, Columna::Nombre), f.texto(h, Columna::Rit));
+                    c.eliminados.push(FilaEliminada {
+                        hoja_origen: h.nombre.clone(),
+                        estado_origen: Some(h.estado),
+                        fila_base: f.numero,
+                        motivo: "Ausente en paquete/consolidado comparable al corte".into(),
+                        encabezados: h.titulos.clone(),
+                        celdas: f.celdas.clone(),
+                    });
+                    c.cotejos.push(Cotejo {
+                        tipo: "ELIMINADO (SOLO EN BASE)",
+                        detalle: format!("{referencia}: no aparece en el listado comparable; eliminado de {} y trasladado a Registros Eliminados.", h.nombre),
+                        origen: Some(id),
+                        destino: None,
+                    });
+                    continue;
+                }
+            }
             let estado = registro.map_or(h.estado, |i| todos[i].estado);
             // Conservadas en su orden, luego trasladadas por origen y al final las altas.
             let grupo = if estado == h.estado { 0 } else { 1 };
@@ -583,10 +678,10 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
     planes.sort_by(|a, b| (a.estado, &a.orden).cmp(&(b.estado, &b.orden)));
 
     // 4. Antecedentes al corte.
-    let imp = &insumos.importacion;
     let personas = evidencia::personas(imp);
     let claves: Vec<ClaveIngreso> = todos.iter().filter_map(|r| r.clave.clone()).collect();
     let bitacoras = evidencia::bitacoras(imp, &claves, corte);
+    let calendarios = evidencia::calendarios_pendientes(imp, &claves, corte);
     let mut analisis: BTreeMap<Causa, Option<(orden::Contexto, orden::Analisis)>> = BTreeMap::new();
     let mut analisis_bitacora: BTreeMap<(Causa, String), (orden::Contexto, orden::Analisis)> = BTreeMap::new();
     let mut grafias: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
@@ -605,6 +700,7 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
         let mut salen: Vec<u32> = planes
             .iter()
             .filter_map(|p| p.origen.filter(|o| o.0 == h.estado && p.estado != h.estado).map(|o| o.1))
+            .chain(c.eliminados.iter().filter(|e| e.estado_origen == Some(h.estado)).map(|e| e.fila_base))
             .collect();
         salen.sort_unstable();
         contadores.insert(h.estado, h.ultima_fila() - salen.len() as u32);
@@ -684,6 +780,7 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
         };
         let mut cambios: BTreeMap<Columna, Valor> = BTreeMap::new();
         let clave = registro.and_then(|r| r.clave.clone());
+        let id_ajuste = calcular_id_ajuste(clave.as_ref(), plan.origen, plan.estado, numero, &etiqueta);
         let causa: Option<Causa> = clave.as_ref().map(|k| (k.sistema.clone(), k.tribunal.clone(), k.causa.clone()));
         let decidir = |c: &mut Corrida, campo: &str, r: Resultado| {
             for a in &r.alertas {
@@ -691,12 +788,27 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
                     "Q" => "REVISAR_Q",
                     "V" => "REVISAR_V",
                     "W" => "REVISAR_W",
+                    "N" => "REVISAR_N",
                     "H" | "I" => "REVISAR_EDAD",
                     _ => "REVISAR_DATO",
                 };
                 c.alertas.push(Alerta { codigo, mensaje: a.clone(), destino: Some(id_final), referencia: referencia.clone(), causa: causa.clone() });
             }
             c.decisiones.push(Decision { origen: plan.origen, destino: id_final, referencia: referencia.clone(), clave: clave.clone(), campo: campo.into(), resultado: r });
+        };
+        let tiene = |col: Columna| destino.columnas.contains_key(&col);
+        let actual = |v: &BTreeMap<Columna, Valor>, col: Columna| v.get(&col).cloned().unwrap_or_default();
+        let aplicar = |c: &mut Corrida,
+                           valores: &mut BTreeMap<Columna, Valor>,
+                           cambios: &mut BTreeMap<Columna, Valor>,
+                           col: Columna,
+                           campo: &str,
+                           r: Resultado| {
+            if r.cambia() {
+                valores.insert(col, r.aplicado.clone());
+                cambios.insert(col, r.aplicado.clone());
+            }
+            decidir(c, campo, r);
         };
         let mut q_acreditado_si = false;
         let mut q_por_bitacora = false;
@@ -722,15 +834,6 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
                 t.fuentes = origen.clone();
                 decidir(&mut c, "TRASLADO", t);
             }
-            let tiene = |col: Columna| destino.columnas.contains_key(&col);
-            let actual = |v: &BTreeMap<Columna, Valor>, col: Columna| v.get(&col).cloned().unwrap_or_default();
-            let mut aplicar = |c: &mut Corrida, valores: &mut BTreeMap<Columna, Valor>, col: Columna, campo: &str, r: Resultado| {
-                if r.cambia() {
-                    valores.insert(col, r.aplicado.clone());
-                    cambios.insert(col, r.aplicado.clone());
-                }
-                decidir(c, campo, r);
-            };
             // H e I
             let nacimiento: Vec<Valor> = r.dato(&["FEC. NACIMIENTO", "FECHA NACIMIENTO", "FECHA DE NACIMIENTO"]).cloned().into_iter().collect();
             if tiene(Columna::Nacimiento) || tiene(Columna::Edad) {
@@ -740,10 +843,10 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
                 let informada = r.texto(&["EDAD"]);
                 let (h, i) = edad::evaluar(&edad::Entrada { corte, fuente: &nacimiento, base_nacimiento: &base_h, base_edad: &base_i, edad_informada: &informada });
                 if tiene(Columna::Nacimiento) {
-                    aplicar(&mut c, &mut valores, Columna::Nacimiento, "H", h.con_fuentes(origen.clone()));
+                    aplicar(&mut c, &mut valores, &mut cambios, Columna::Nacimiento, "H", h.con_fuentes(origen.clone()));
                 }
                 if tiene(Columna::Edad) {
-                    aplicar(&mut c, &mut valores, Columna::Edad, "I", i.con_fuentes(origen.clone()));
+                    aplicar(&mut c, &mut valores, &mut cambios, Columna::Edad, "I", i.con_fuentes(origen.clone()));
                 }
             }
             // R · ficha individual
@@ -771,80 +874,90 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
                         }
                     },
                 };
-                aplicar(&mut c, &mut valores, Columna::FichaIndividual, "R", resultado.con_fuentes(origen.clone()));
+                aplicar(&mut c, &mut valores, &mut cambios, Columna::FichaIndividual, "R", resultado.con_fuentes(origen.clone()));
             }
             // Q
             if tiene(Columna::Orden) {
                 let previa = if es_alta { Valor::Vacio } else { actual(&valores, Columna::Orden) };
-                let resultado = match &causa {
-                    Some(k) => {
-                        let entrada = analisis.entry(k.clone()).or_insert_with(|| {
-                            let inventario = inventario_previo(previo, k, corte);
-                            let historia = evidencia::historia(imp, k, corte)?;
-                            let gente = personas.get(k).cloned().unwrap_or_default();
-                            let unica = (operador.unicos.contains(k) && gente.len() == 1).then(|| gente[0].id.clone());
-                            let ctx = orden::Contexto { corte, historia, personas: gente, unica_confirmada: unica, inventario };
-                            let a = orden::analizar(&ctx);
-                            Some((ctx, a))
-                        });
-                        match entrada {
-                            Some((ctx, a)) => orden::resolver(ctx, a, &r.persona, &previa, es_alta),
-                            None => {
-                                let mut tr_bit: Vec<orden::Tramite> = Vec::new();
-                                for ing in &todos {
-                                    if let Some(ki) = &ing.clave {
-                                        if (&ki.sistema, &ki.tribunal, &ki.causa) == (&k.0, &k.1, &k.2)
-                                            && (ing.persona == r.persona || r.persona.is_empty())
-                                        {
-                                            if let Some(b) = bitacoras.get(ki) {
-                                                tr_bit.extend(b.ordenes_bitacora.iter().cloned());
+                let resultado = if let Some((val, motivo)) = operador.ajustes.get(&(id_ajuste.clone(), "Q".into())) {
+                    let msg = if motivo.trim().is_empty() { "Confirmación manual del operador en Q.".to_owned() } else { motivo.clone() };
+                    Resultado::escribir(&previa, val.clone(), "Q · decisión del operador", msg).con_fuentes(origen.clone())
+                } else {
+                    match &causa {
+                        Some(k) => {
+                            let entrada = analisis.entry(k.clone()).or_insert_with(|| {
+                                let inventario = inventario_previo(previo, k, corte);
+                                let historia = evidencia::historia(imp, k, corte)?;
+                                let gente = personas.get(k).cloned().unwrap_or_default();
+                                let unica = (operador.unicos.contains(k) && gente.len() == 1).then(|| gente[0].id.clone());
+                                let ctx = orden::Contexto { corte, historia, personas: gente, unica_confirmada: unica, inventario };
+                                let a = orden::analizar(&ctx);
+                                Some((ctx, a))
+                            });
+                            match entrada {
+                                Some((ctx, a)) => orden::resolver(ctx, a, &r.persona, &previa, es_alta),
+                                None => {
+                                    let mut tr_bit: Vec<orden::Tramite> = Vec::new();
+                                    for ing in &todos {
+                                        if let Some(ki) = &ing.clave {
+                                            if (&ki.sistema, &ki.tribunal, &ki.causa) == (&k.0, &k.1, &k.2)
+                                                && (ing.persona == r.persona || r.persona.is_empty())
+                                            {
+                                                if let Some(b) = bitacoras.get(ki) {
+                                                    tr_bit.extend(b.ordenes_bitacora.iter().cloned());
+                                                }
                                             }
                                         }
                                     }
-                                }
-                                tr_bit.sort_by(|a, z| {
-                                    let fa = a.folio.trim().parse::<u64>().ok();
-                                    let fz = z.folio.trim().parse::<u64>().ok();
-                                    (a.fecha, fa, &a.folio, orden::clave_desc(&a.descripcion))
-                                        .cmp(&(z.fecha, fz, &z.folio, orden::clave_desc(&z.descripcion)))
-                                });
-                                tr_bit.dedup_by(|a, z| {
-                                    a.fecha == z.fecha
-                                        && a.folio.trim() == z.folio.trim()
-                                        && orden::clave_desc(&a.descripcion) == orden::clave_desc(&z.descripcion)
-                                });
-                                if tr_bit.is_empty() {
-                                    sin_fuente_q(&previa, "Ninguna fuente trae la historia de la causa.")
-                                } else {
-                                    let persona_id = if r.persona.is_empty() {
-                                        clave.as_ref().map(|x| format!("ing-{}", x.ingreso)).unwrap_or_else(|| "nna".into())
+                                    tr_bit.sort_by(|a, z| {
+                                        let fa = a.folio.trim().parse::<u64>().ok();
+                                        let fz = z.folio.trim().parse::<u64>().ok();
+                                        (a.fecha, fa, &a.folio, orden::clave_desc(&a.descripcion))
+                                            .cmp(&(z.fecha, fz, &z.folio, orden::clave_desc(&z.descripcion)))
+                                    });
+                                    tr_bit.dedup_by(|a, z| {
+                                        a.fecha == z.fecha
+                                            && a.folio.trim() == z.folio.trim()
+                                            && orden::clave_desc(&a.descripcion) == orden::clave_desc(&z.descripcion)
+                                    });
+                                    if tr_bit.is_empty() {
+                                        sin_fuente_q(&previa, "Ninguna fuente trae la historia de la causa.")
                                     } else {
-                                        r.persona.clone()
-                                    };
-                                    let (ctx_b, a_b, res_b) = orden::resolver_desde_bitacora(corte, &persona_id, &r.nombre(), &tr_bit, &previa, es_alta);
-                                    analisis_bitacora.entry((k.clone(), persona_id)).or_insert((ctx_b, a_b));
-                                    q_por_bitacora = true;
-                                    res_b
+                                        let persona_id = if r.persona.is_empty() {
+                                            clave.as_ref().map(|x| format!("ing-{}", x.ingreso)).unwrap_or_else(|| "nna".into())
+                                        } else {
+                                            r.persona.clone()
+                                        };
+                                        let (ctx_b, a_b, res_b) = orden::resolver_desde_bitacora(corte, &persona_id, &r.nombre(), &tr_bit, &previa, es_alta);
+                                        analisis_bitacora.entry((k.clone(), persona_id)).or_insert((ctx_b, a_b));
+                                        q_por_bitacora = true;
+                                        res_b
+                                    }
                                 }
                             }
                         }
+                        None => sin_fuente_q(&previa, "La fuente no permite identificar la causa y la persona."),
                     }
-                    None => sin_fuente_q(&previa, "La fuente no permite identificar la causa y la persona."),
                 };
                 q_acreditado_si = resultado.propuesto.texto() == "SI" && resultado.accion != Accion::Revisar;
-                aplicar(&mut c, &mut valores, Columna::Orden, "Q", resultado);
+                aplicar(&mut c, &mut valores, &mut cambios, Columna::Orden, "Q", resultado);
             }
             // V
             if tiene(Columna::Ambulatoria) {
                 let previa = if es_alta { Valor::Vacio } else { actual(&valores, Columna::Ambulatoria) };
-                let historico = clave.as_ref().filter(|_| !r.persona.is_empty()).and_then(|k| {
-                    evidencia::historico(imp, &(k.sistema.clone(), k.tribunal.clone(), r.persona.clone()), corte)
-                });
-                let ficha = r.dato(&["FEC. ACT. F. AMBULATORIA"]).and_then(Valor::fecha);
-                let programa = r.derivacion();
-                let resultado = ambulatoria::evaluar(&ambulatoria::Entrada { base: &previa, es_alta, ficha_ambulatoria: ficha, historico: historico.as_ref(), programa_actual: &programa });
-                let resultado = if resultado.fuentes.is_empty() { resultado.con_fuentes(origen.clone()) } else { resultado };
-                aplicar(&mut c, &mut valores, Columna::Ambulatoria, "V", resultado);
+                let resultado = if let Some((val, motivo)) = operador.ajustes.get(&(id_ajuste.clone(), "V".into())) {
+                    let msg = if motivo.trim().is_empty() { "Decisión manual del operador en V.".to_owned() } else { motivo.clone() };
+                    Resultado::escribir(&previa, val.clone(), "V · decisión del operador", msg).con_fuentes(origen.clone())
+                } else {
+                    let historico = clave.as_ref().filter(|_| !r.persona.is_empty()).and_then(|k| {
+                        evidencia::historico(imp, &(k.sistema.clone(), k.tribunal.clone(), r.persona.clone()), corte)
+                    });
+                    let ficha = r.dato(&["FEC. ACT. F. AMBULATORIA"]).and_then(Valor::fecha);
+                    let programa = r.derivacion();
+                    let r_v = ambulatoria::evaluar(&ambulatoria::Entrada { base: &previa, es_alta, ficha_ambulatoria: ficha, historico: historico.as_ref(), programa_actual: &programa });
+                    if r_v.fuentes.is_empty() { r_v.con_fuentes(origen.clone()) } else { r_v }
+                };
+                aplicar(&mut c, &mut valores, &mut cambios, Columna::Ambulatoria, "V", resultado);
             }
             // W
             if tiene(Columna::Revision) {
@@ -863,7 +976,199 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
                     }
                     None => sin_fuente(&previa, "W · última intervención acreditada del Centro", "La fuente no trae bitácora de un ingreso identificado."),
                 };
-                aplicar(&mut c, &mut valores, Columna::Revision, "W", resultado);
+                aplicar(&mut c, &mut valores, &mut cambios, Columna::Revision, "W", resultado);
+            }
+            // Autocompletado rutinario silencioso en filas existentes cuando el campo base falta o es marcador.
+            if !es_alta {
+                let autocompletar = [
+                    (Columna::Curador, "Curador", normalizar_curador(r), false, "CURADOR vacío o marcador en la base; completado desde Waffle."),
+                    (Columna::Ochenta, "80 BIS", normalizar_ochenta(r), true, "80 BIS completado o actualizado a SI desde Waffle."),
+                    (Columna::Nacionalidad, "Nacionalidad", normalizar_nacionalidad(r), false, "NACIONALIDAD vacía o marcador en la base; completada desde Waffle."),
+                    (Columna::Sexo, "Sexo", normalizar_sexo(r), false, "SEXO vacío o marcador en la base; completado desde Waffle."),
+                ];
+                for (col, campo, nuevo, mejora_no_si, motivo) in autocompletar {
+                    if !tiene(col) || nuevo.is_empty() {
+                        continue;
+                    }
+                    let prev = actual(&valores, col);
+                    let elegible = vacio_o_marcador_celda(&prev)
+                        || (mejora_no_si && normalizar(&prev.texto()) == "NO" && nuevo == "SI");
+                    if elegible && prev.texto().trim() != nuevo {
+                        let r_auto = Resultado::escribir(&prev, Valor::Texto(nuevo), "Autocompletado desde registro", motivo)
+                            .con_fuentes(origen.clone());
+                        aplicar(&mut c, &mut valores, &mut cambios, col, campo, r_auto);
+                    }
+                }
+            }
+            // Extractos textuales acreditados, señales de bitácora y gestión operativa de la fila.
+            let mut extractos_fila: Vec<String> = Vec::new();
+            let mut senales_fila: Vec<evidencia::SenalBitacora> = Vec::new();
+            if let Some(k) = &clave {
+                if let Some(b) = bitacoras.get(k) {
+                    extractos_fila.extend(b.extractos_orden.iter().cloned());
+                    senales_fila.extend(b.senales.iter().cloned());
+                }
+                if let Some(infs) = calendarios.get(k) {
+                    for inf in infs {
+                        let (prioridad, categoria) = match inf.fecha_limite {
+                            Some(d) if d <= corte => (1, "Informe vencido"),
+                            Some(d) if (d - corte).num_days() <= 30 => (2, "Informe próximo (<=30d)"),
+                            _ => (3, "Informe pendiente"),
+                        };
+                        c.gestion.push(AlertaGestion {
+                            prioridad,
+                            destino: id_final,
+                            referencia: referencia.clone(),
+                            categoria,
+                            fecha: inf.fecha_limite,
+                            detalle: format!("{} pendiente.", inf.titulo),
+                            fuente: inf.fuente.clone(),
+                        });
+                    }
+                }
+            }
+            if let Some(Some((ctx, a))) = causa.as_ref().and_then(|ca| analisis.get(ca)) {
+                for o in &a.ordenes {
+                    if o.persona.is_none() || o.persona.as_deref() == Some(&r.persona) || ctx.unica_confirmada.is_some() {
+                        let st = match &o.estado {
+                            orden::Estado::Abierta => "ABIERTA",
+                            orden::Estado::Cerrada { .. } => "CERRADA",
+                            orden::Estado::Propuesta { .. } => "CIERRE PROPUESTO",
+                            orden::Estado::Conflicto { .. } => "CONFLICTO",
+                        };
+                        extractos_fila.push(format!("{} · {} folio {} [{st}]", o.orden.fecha.format("%d-%m-%Y"), o.orden.descripcion, o.orden.folio));
+                    }
+                }
+            }
+            extractos_fila.sort();
+            extractos_fila.dedup();
+            if !extractos_fila.is_empty() {
+                c.extractos_evidencia.insert(id_final, extractos_fila);
+            }
+            senales_fila.sort_by(|a, b| (b.fecha, &a.etiqueta, &a.extracto).cmp(&(a.fecha, &b.etiqueta, &b.extracto)));
+            senales_fila.dedup_by(|a, b| a.fecha == b.fecha && a.etiqueta == b.etiqueta && a.extracto == b.extracto);
+            for s in &senales_fila {
+                if (corte - s.fecha).num_days() <= 60 {
+                    c.gestion.push(AlertaGestion {
+                        prioridad: 3,
+                        destino: id_final,
+                        referencia: referencia.clone(),
+                        categoria: "Señal bitácora (<=60d)",
+                        fecha: Some(s.fecha),
+                        detalle: format!("{}: {}", s.etiqueta, s.extracto),
+                        fuente: s.fuente.clone(),
+                    });
+                }
+            }
+            if !senales_fila.is_empty() {
+                c.senales_bitacora.insert(id_final, senales_fila);
+            }
+            let fec_egreso = r.dato(&["FEC. EGRESO PROYECTADO", "FECHA EGRESO PROYECTADO"]).and_then(Valor::fecha);
+            let dias_egresar = r.dato(&["DÍAS PARA EGRESAR", "DIAS PARA EGRESAR"]).and_then(|v| v.texto().trim().parse::<i64>().ok());
+            if let Some(fec) = fec_egreso {
+                let dias = (fec - corte).num_days();
+                if dias <= 0 {
+                    c.gestion.push(AlertaGestion {
+                        prioridad: 1,
+                        destino: id_final,
+                        referencia: referencia.clone(),
+                        categoria: "Medida vencida",
+                        fecha: Some(fec),
+                        detalle: format!("Egreso proyectado {} ({} días respecto al corte).", fec.format("%d-%m-%Y"), dias),
+                        fuente: origen.join("; "),
+                    });
+                } else if dias <= 30 {
+                    c.gestion.push(AlertaGestion {
+                        prioridad: 2,
+                        destino: id_final,
+                        referencia: referencia.clone(),
+                        categoria: "Medida por vencer (<=30d)",
+                        fecha: Some(fec),
+                        detalle: format!("Egreso proyectado en {dias} día(s) ({}).", fec.format("%d-%m-%Y")),
+                        fuente: origen.join("; "),
+                    });
+                }
+            } else if let Some(dias) = dias_egresar {
+                if dias <= 0 {
+                    c.gestion.push(AlertaGestion {
+                        prioridad: 1,
+                        destino: id_final,
+                        referencia: referencia.clone(),
+                        categoria: "Medida vencida",
+                        fecha: None,
+                        detalle: format!("Días para egresar reportados: {dias}."),
+                        fuente: origen.join("; "),
+                    });
+                } else if dias <= 30 {
+                    c.gestion.push(AlertaGestion {
+                        prioridad: 2,
+                        destino: id_final,
+                        referencia: referencia.clone(),
+                        categoria: "Medida por vencer (<=30d)",
+                        fecha: None,
+                        detalle: format!("Días para egresar reportados: {dias}."),
+                        fuente: origen.join("; "),
+                    });
+                }
+            }
+        } else {
+            if tiene(Columna::Orden) {
+                if let Some((val, motivo)) = operador.ajustes.get(&(id_ajuste.clone(), "Q".into())) {
+                    let previa = actual(&valores, Columna::Orden);
+                    let msg = if motivo.trim().is_empty() { "Confirmación manual del operador en Q.".to_owned() } else { motivo.clone() };
+                    let res = Resultado::escribir(&previa, val.clone(), "Q · decisión del operador", msg).con_fuentes(vec!["Operador".into()]);
+                    q_acreditado_si = res.propuesto.texto() == "SI" && res.accion != Accion::Revisar;
+                    aplicar(&mut c, &mut valores, &mut cambios, Columna::Orden, "Q", res);
+                }
+            }
+            if tiene(Columna::Ambulatoria) {
+                if let Some((val, motivo)) = operador.ajustes.get(&(id_ajuste.clone(), "V".into())) {
+                    let previa = actual(&valores, Columna::Ambulatoria);
+                    let msg = if motivo.trim().is_empty() { "Decisión manual del operador en V.".to_owned() } else { motivo.clone() };
+                    let res = Resultado::escribir(&previa, val.clone(), "V · decisión del operador", msg).con_fuentes(vec!["Operador".into()]);
+                    aplicar(&mut c, &mut valores, &mut cambios, Columna::Ambulatoria, "V", res);
+                }
+            }
+        }
+        // N · Tipo de medida (indicio según prefijo P=CAUTELAR / X=DEFINITIVA con alerta para revisión).
+        if tiene(Columna::TipoMedida) {
+            let previa_n = actual(&valores, Columna::TipoMedida);
+            let res_n = if let Some((val, motivo)) = operador.ajustes.get(&(id_ajuste.clone(), "N".into())) {
+                let msg = if motivo.trim().is_empty() { "Decisión manual del operador en N.".to_owned() } else { motivo.clone() };
+                Resultado::escribir(&previa_n, val.clone(), "N · decisión del operador", msg).con_fuentes(vec!["Operador".into()])
+            } else {
+                let rit_actual = actual(&valores, Columna::Rit).texto();
+                evaluar_tipo_medida(&previa_n, &rit_actual)
+            };
+            aplicar(&mut c, &mut valores, &mut cambios, Columna::TipoMedida, "N", res_n);
+        }
+        // Mayoría de edad (18 años en ventana [corte - 365d, corte + 90d]).
+        if let Some(nac) = valores.get(&Columna::Nacimiento).and_then(Valor::fecha) {
+            if let Some(cumple_18) = NaiveDate::from_ymd_opt(nac.year() + 18, nac.month(), nac.day())
+                .or_else(|| NaiveDate::from_ymd_opt(nac.year() + 18, 3, 1))
+            {
+                let dias = (cumple_18 - corte).num_days();
+                if (-365..=0).contains(&dias) {
+                    c.gestion.push(AlertaGestion {
+                        prioridad: 1,
+                        destino: id_final,
+                        referencia: referencia.clone(),
+                        categoria: "Mayoría de edad alcanzada",
+                        fecha: Some(cumple_18),
+                        detalle: format!("Cumplió 18 años el {} ({} día(s) antes del corte).", cumple_18.format("%d-%m-%Y"), -dias),
+                        fuente: "Fecha de nacimiento".into(),
+                    });
+                } else if (1..=90).contains(&dias) {
+                    c.gestion.push(AlertaGestion {
+                        prioridad: 2,
+                        destino: id_final,
+                        referencia: referencia.clone(),
+                        categoria: "Próxima mayoría de edad (<=90d)",
+                        fecha: Some(cumple_18),
+                        detalle: format!("Cumple 18 años en {dias} día(s) ({}).", cumple_18.format("%d-%m-%Y")),
+                        fuente: "Fecha de nacimiento".into(),
+                    });
+                }
             }
         }
         if !es_alta {
@@ -1061,24 +1366,129 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
                 }
             }
         }
-        c.ordenes = Some((crate::ordenes_hoja::actualizar(&aux, &c.filas, &por_ingreso, &analisis, &analisis_bitacora, &catalogo, corte), origen));
+        let res_ord =
+            crate::ordenes_hoja::actualizar(&aux, &c.filas, &por_ingreso, &analisis, &analisis_bitacora, &catalogo, corte);
+        for (fila_base, celdas) in res_ord.eliminadas {
+            c.eliminados.push(FilaEliminada {
+                hoja_origen: aux.nombre.clone(),
+                estado_origen: None,
+                fila_base,
+                motivo: "No registra SI en columna Orden de Búsqueda de ESPERA/CUMPLIMIENTO (o ausente en paquete/consolidado)".into(),
+                encabezados: res_ord.encabezados.clone(),
+                celdas,
+            });
+        }
+        c.ordenes = Some((res_ord.auxiliar, origen));
     }
     for h in &base.hojas {
         let e = h.estado;
         let base_n = h.filas.len();
         let salientes = c.filas.iter().filter(|f| f.origen.is_some_and(|o| o.0 == e) && f.estado != e).count();
+        let eliminadas = c.eliminados.iter().filter(|x| x.estado_origen == Some(e)).count();
         let entrantes = c.filas.iter().filter(|f| f.origen.is_some_and(|o| o.0 != e) && f.estado == e).count();
         let altas = c.filas.iter().filter(|f| f.origen.is_none() && f.estado == e).count();
         let finales = c.filas.iter().filter(|f| f.estado == e).count();
-        c.recuentos.push(Recuento { estado: e, base: base_n, altas, entrantes, salientes, finales });
+        c.recuentos.push(Recuento { estado: e, base: base_n, altas, entrantes, salientes, eliminadas, finales });
     }
     for cotejo in &mut c.cotejos {
         if let Some((_, 0)) = cotejo.destino {
             cotejo.destino = c.filas.iter().find(|f| f.origen == cotejo.origen).map(|f| (f.estado, f.fila));
         }
     }
+    c.gestion.sort_by(|a, b| {
+        (a.prioridad, a.fecha, a.destino, a.categoria, &a.detalle)
+            .cmp(&(b.prioridad, b.fecha, b.destino, b.categoria, &b.detalle))
+    });
     describir_fuentes(insumos, &mut c);
     Ok(c)
+}
+
+fn vacio_o_marcador_celda(v: &Valor) -> bool {
+    v.es_vacio() || texto::es_marcador(&v.texto())
+}
+
+fn tipo_medida_por_rit(rit: &str) -> Option<(&'static str, char)> {
+    let s = rit.trim().to_ascii_uppercase();
+    let mut chars = s.chars();
+    let primero = chars.next()?;
+    let segundo = chars.next();
+    if !matches!(segundo, None | Some('-' | ' ' | '/' | '0'..='9')) {
+        return None;
+    }
+    match primero {
+        'P' => Some(("CAUTELAR", 'P')),
+        'X' => Some(("DEFINITIVA", 'X')),
+        _ => None,
+    }
+}
+
+fn evaluar_tipo_medida(previa: &Valor, rit: &str) -> Resultado {
+    const REGLA: &str = "N · tipo de medida por RIT";
+    let Some((indicio, letra)) = tipo_medida_por_rit(rit) else {
+        return Resultado::conservar(previa, REGLA, "RIT sin prefijo P o X reconocible.");
+    };
+    if vacio_o_marcador_celda(previa) {
+        return Resultado::escribir(
+            previa,
+            Valor::Texto(indicio.into()),
+            REGLA,
+            format!("RIT con letra {letra} sugiere medida {indicio} (indicio automático; revisar en causa)."),
+        )
+        .con_alerta(format!("Indicio por RIT ({rit}): letra {letra} → se asignó {indicio}; revisar en causa."))
+        .con_fuentes(vec![format!("RIT {}", rit.trim())]);
+    }
+    if normalizar(&previa.texto()) == indicio {
+        return Resultado::conservar(previa, REGLA, format!("Coincide con el indicio del RIT ({letra} → {indicio})."));
+    }
+    Resultado::revisar(
+        previa,
+        Valor::Texto(indicio.into()),
+        REGLA,
+        format!(
+            "El tipo actual («{}») difiere del indicio por RIT {rit} ({letra} → {indicio}); revisar antes de modificar.",
+            previa.texto()
+        ),
+    )
+    .con_fuentes(vec![format!("RIT {}", rit.trim())])
+}
+
+fn normalizar_sexo(r: &Registro) -> String {
+    match normalizar(&r.texto(&["SEXO"])).as_str() {
+        "F" | "FEMENINO" | "MUJER" => "FEMENINO".into(),
+        "M" | "MASCULINO" | "HOMBRE" => "MASCULINO".into(),
+        _ => {
+            let s = r.texto(&["SEXO"]).trim().to_uppercase();
+            if texto::es_marcador(&s) { String::new() } else { s }
+        }
+    }
+}
+
+fn normalizar_nacionalidad(r: &Registro) -> String {
+    let nacionalidad = r.texto(&["NACIONALIDAD / PAÍS", "NACIONALIDAD"]);
+    if texto::es_marcador(&nacionalidad) {
+        String::new()
+    } else {
+        nacionalidad.split('/').next().unwrap_or_default().trim().to_uppercase()
+    }
+}
+
+fn normalizar_ochenta(r: &Registro) -> String {
+    match normalizar(&r.texto(&["80 BIS"])).as_str() {
+        "S" | "SI" => "SI".into(),
+        "N" | "NO" => "NO".into(),
+        _ => String::new(),
+    }
+}
+
+fn normalizar_curador(r: &Registro) -> String {
+    let curador = r.texto(&["CURADOR"]);
+    if texto::es_marcador(&curador) {
+        String::new()
+    } else if normalizar(&curador).contains("MI ABOGADO") {
+        "PROGRAMA MI ABOGADO".into()
+    } else {
+        curador.trim().to_owned()
+    }
 }
 
 /// Q sin historia: un SI heredado se conserva y se explica.
@@ -1142,30 +1552,10 @@ fn alta(
     let por_defecto = residencia.jurisdiccion.is_empty();
     let jurisdiccion = if residencia.jurisdiccion.is_empty() { "CONCEPCION".into() } else { residencia.jurisdiccion.clone() };
     let ubicacion = if residencia.ubicacion.is_empty() { jurisdiccion.clone() } else { residencia.ubicacion.clone() };
-    let sexo = match normalizar(&r.texto(&["SEXO"])).as_str() {
-        "F" | "FEMENINO" | "MUJER" => "FEMENINO".into(),
-        "M" | "MASCULINO" | "HOMBRE" => "MASCULINO".into(),
-        _ => r.texto(&["SEXO"]).to_uppercase(),
-    };
-    let nacionalidad = r.texto(&["NACIONALIDAD / PAÍS", "NACIONALIDAD"]);
-    let nacionalidad = if texto::es_marcador(&nacionalidad) {
-        String::new()
-    } else {
-        nacionalidad.split('/').next().unwrap_or_default().trim().to_uppercase()
-    };
-    let ochenta = match normalizar(&r.texto(&["80 BIS"])).as_str() {
-        "S" | "SI" => "SI",
-        "N" | "NO" => "NO",
-        _ => "",
-    };
-    let curador = r.texto(&["CURADOR"]);
-    let curador = if texto::es_marcador(&curador) {
-        String::new()
-    } else if normalizar(&curador).contains("MI ABOGADO") {
-        "PROGRAMA MI ABOGADO".into()
-    } else {
-        curador
-    };
+    let sexo = normalizar_sexo(r);
+    let nacionalidad = normalizar_nacionalidad(r);
+    let ochenta = normalizar_ochenta(r);
+    let curador = normalizar_curador(r);
     let datos = vec![
         (Jurisdiccion, t(jurisdiccion)),
         (Residencia, t(residencia.nombre)),
@@ -1178,7 +1568,7 @@ fn alta(
         (Rit, t(r.rit())),
         (Sexo, t(sexo)),
         (Nacionalidad, t(nacionalidad)),
-        (Ochenta, t(ochenta.into())),
+        (Ochenta, t(ochenta)),
         (Curador, t(curador)),
     ];
     (datos.into_iter().filter(|(c, v)| hoja.columnas.contains_key(c) && !v.es_vacio()).collect(), por_defecto)

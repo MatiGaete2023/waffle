@@ -89,8 +89,9 @@ fn p16_el_control_conserva_auxiliares_y_permite_reconstruir_cada_decision() {
     let ruta = temporal("control").join("Control.xlsx");
     salida_control::escribir(&insumos, &c, "ENTREGA-1", "Operativo.xlsx", "abc", &ruta).unwrap();
     let nombres = hojas(&ruta);
-    for hoja in ["Resumen", "Cobertura", "Cambios", "Cotejos", "Alertas", "Órdenes", "NNA con Orden de Busqueda",
-        "RES-CUPOS-M.EDAD-EMB. PEND", "Equivalencias", "Vínculos", "Inventario órdenes", "Campos sin destino"]
+    for hoja in ["Resumen", "Cobertura", "Cambios", "Cotejos", "Alertas", "Órdenes", "Gestión y Vencimientos",
+        "Registros Eliminados", "NNA con Orden de Busqueda", "RES-CUPOS-M.EDAD-EMB. PEND", "Equivalencias",
+        "Vínculos", "Inventario órdenes", "Campos sin destino"]
     {
         assert!(nombres.iter().any(|n| n == hoja), "{hoja}: {nombres:?}");
     }
@@ -157,7 +158,7 @@ fn p15_p18_entrega_el_par_sin_tocar_originales_y_versiona() {
     let e = salida::exportar(&insumos, &c, Some(corte()), &destino, &Opciones::default()).unwrap();
     assert_eq!(huella(&dato("plantilla_ficticia.xlsx")), original);
     assert_eq!(e.carpeta.file_name().unwrap(), "Residencia_20261031");
-    assert_eq!(hojas(&e.operativo), ["CUMPLIMIENTO", "ESPERA", "NNA con Orden de Busqueda", "Resumen"]);
+    assert_eq!(hojas(&e.operativo), ["CUMPLIMIENTO", "ESPERA", "NNA con Orden de Busqueda", "Registros Eliminados", "Resumen"]);
     let resumen = tabla(&e.operativo, "Resumen");
     let campo = |c: &str| resumen.iter().find(|f| f[0] == c).unwrap_or_else(|| panic!("{c}"))[1].clone();
     assert_eq!((campo("Corte confirmado").as_str(), campo("Filas con SI en Q").as_str()), ("31-10-2026", "2"));
@@ -407,4 +408,57 @@ fn formato(ruta: &Path, hoja: &str, celda: &str) -> String {
     );
     let salida = std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &script]).output().unwrap();
     String::from_utf8_lossy(&salida.stdout).trim().to_owned()
+}
+
+#[test]
+#[ignore = "requiere Excel de escritorio"]
+fn perfil_envio_limpio_y_eliminacion_real_en_excel() {
+    let dir = temporal("envio_limpio_y_elim");
+    let ruta = dir.join("base.xlsx");
+    let mut libro = Workbook::new();
+    let enc = BASE.to_vec();
+    let mut f_activa = fila("Persona Ficticia Activa", "11111111-2", "P-1-2026", "Aurora");
+    f_activa[7] = "SI";
+    let mut f_ausente = fila("Persona Ficticia Ausente", "22222222-3", "X-2-2026", "Aurora");
+    f_ausente[7] = "SI";
+    let h_c = libro.add_worksheet();
+    h_c.set_name("CUMPLIMIENTO").unwrap();
+    h_c.write_row(0, 0, enc.clone()).unwrap();
+    h_c.write_row(1, 0, f_activa).unwrap();
+    h_c.write_row(2, 0, f_ausente).unwrap();
+    let h_e = libro.add_worksheet();
+    h_e.set_name("ESPERA").unwrap();
+    h_e.write_row(0, 0, enc).unwrap();
+    let h_o = libro.add_worksheet();
+    h_o.set_name("NNA con Orden de Busqueda").unwrap();
+    h_o.write_row(0, 0, ["N°", "NOMBRE NNA", "RUT NNA", "RIT P", "RIT X", "OBSERVACIONES"]).unwrap();
+    h_o.write_row(1, 0, ["1", "Persona Ficticia Activa", "11111111-2", "P-1-2026", "", "Mantener"]).unwrap();
+    h_o.write_row(2, 0, ["2", "Persona Ficticia Ausente", "22222222-3", "", "X-2-2026", "Debe eliminarse"]).unwrap();
+    let h_cat = libro.add_worksheet();
+    h_cat.set_name("RES-CUPOS-M.EDAD-EMB. PEND").unwrap();
+    h_cat.write_row(0, 0, ["NOMBRE RESIDENCIA", "CÓDIGO MEJOR NIÑEZ", "TIPO RESIDENCIA"]).unwrap();
+    h_cat.write_row(1, 0, ["Aurora", "000001", "RESIDENCIA"]).unwrap();
+    libro.save(&ruta).unwrap();
+
+    let fuente = dir.join("consolidado.xlsx");
+    consolidado(&fuente, &[["Persona Ficticia Activa", "11111111-2", "Aurora", "01-11-2010", ""]], &[]);
+    let (insumos, c) = correr(&Fuentes { base: ruta, capturas: vec![], legado: Some(fuente), control_previo: None });
+
+    // 1. Perfil Revisión Interna: incluye Registros Eliminados y Resumen; CUMPLIMIENTO y Órdenes sin la persona ausente.
+    let e_rev = salida::exportar(&insumos, &c, Some(corte()), &dir.join("sal_rev"), &Opciones::default()).unwrap();
+    assert_eq!(hojas(&e_rev.operativo), ["CUMPLIMIENTO", "ESPERA", "NNA con Orden de Busqueda", "Registros Eliminados", "Resumen"]);
+    assert_eq!(tabla(&e_rev.operativo, "CUMPLIMIENTO").len(), 2, "encabezado + única fila activa");
+    assert_eq!(tabla(&e_rev.operativo, "NNA con Orden de Busqueda").len(), 2, "encabezado + única orden activa");
+    let elim = tabla(&e_rev.operativo, "Registros Eliminados");
+    assert!(elim.iter().any(|f| f.iter().any(|x| x == "Persona Ficticia Ausente")), "{elim:?}");
+    assert!(elim.iter().any(|f| f.iter().any(|x| x == "NNA con Orden de Busqueda")), "{elim:?}");
+
+    // 2. Perfil Envío Institucional Limpio: solo las 3 hojas operativas y sin columna REGLA ALERTA COLOR.
+    let op_limpio = Opciones { perfil: salida::PerfilEntrega::EnvioLimpio, ..Opciones::default() };
+    let e_limpio = salida::exportar(&insumos, &c, Some(corte()), &dir.join("sal_limpio"), &op_limpio).unwrap();
+    assert_eq!(hojas(&e_limpio.operativo), ["CUMPLIMIENTO", "ESPERA", "NNA con Orden de Busqueda"]);
+    let enc_cump = &tabla(&e_limpio.operativo, "CUMPLIMIENTO")[0];
+    assert!(!enc_cump.iter().any(|h| h == "REGLA ALERTA COLOR"), "{enc_cump:?}");
+    assert!(hojas(&e_limpio.control).iter().any(|h| h == "Gestión y Vencimientos"));
+    assert!(hojas(&e_limpio.control).iter().any(|h| h == "Registros Eliminados"));
 }

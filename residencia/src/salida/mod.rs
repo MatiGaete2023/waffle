@@ -64,10 +64,18 @@ impl Etapa {
 
 pub type Progreso = Box<dyn Fn(Etapa) + Send>;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PerfilEntrega {
+    #[default]
+    RevisionInterna,
+    EnvioLimpio,
+}
+
 #[derive(Default)]
 pub struct Opciones {
     pub cancelar: Arc<AtomicBool>,
     pub progreso: Option<Progreso>,
+    pub perfil: PerfilEntrega,
 }
 
 #[derive(Clone, Debug)]
@@ -150,14 +158,27 @@ fn construir(
     let entrega_id = format!("{fecha}-{marca}");
     let mut resumen: Vec<Vec<String>> = vec![vec!["CAMPO".into(), "VALOR".into()]];
     resumen.extend(control::resumen(c, &entrega_id, &nombre_operativo, None, &insumos.huella_base).iter().map(|f| f.iter().map(Valor::texto).collect()));
-    let detalle = operativo::aplicar(insumos, c, &operativo, temporal, &opciones.cancelar, &resumen).map_err(|e| {
+    let eliminados = control::tabla_eliminados(c);
+    let extras = match opciones.perfil {
+        PerfilEntrega::RevisionInterna => operativo::ExtrasOperativo {
+            resumen: Some(resumen.as_slice()),
+            eliminados: Some(eliminados.as_slice()),
+            incluir_regla_alerta: true,
+        },
+        PerfilEntrega::EnvioLimpio => operativo::ExtrasOperativo {
+            resumen: None,
+            eliminados: None,
+            incluir_regla_alerta: false,
+        },
+    };
+    let detalle = operativo::aplicar(insumos, c, &operativo, temporal, &opciones.cancelar, &extras).map_err(|e| {
         if opciones.cancelar.load(Ordering::SeqCst) {
             CANCELADA.to_owned()
         } else {
             e
         }
     })?;
-    operativo::comprobar(insumos, c, &operativo)?;
+    operativo::comprobar(insumos, c, &operativo, extras.incluir_regla_alerta)?;
     avanzar(Etapa::Control)?;
     let huella = format!("{:x}", Sha256::digest(std::fs::read(&operativo).map_err(|e| format!("No se pudo releer el operativo: {e}"))?));
     let control_ruta = temporal.join(&nombre_control);

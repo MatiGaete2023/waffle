@@ -12,6 +12,47 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 pub const VERSION_REGLAS: &str = concat!("informe_residencia ", env!("CARGO_PKG_VERSION"), " · reglas 2026-12-01");
+pub const GESTION: &str = "Gestión y Vencimientos";
+pub const ELIMINADOS: &str = "Registros Eliminados";
+
+/// Tabla de la hoja `Registros Eliminados`, agrupada por hoja origen con sus encabezados exactos.
+pub fn tabla_eliminados(c: &Corrida) -> Vec<Vec<Valor>> {
+    if c.eliminados.is_empty() {
+        return vec![vec![t("HOJA ORIGEN"), t("FILA BASE"), t("MOTIVO")]];
+    }
+    let mut orden_hojas: Vec<String> = Vec::new();
+    for nombre in ["CUMPLIMIENTO", "ESPERA", "NNA con Orden de Busqueda"] {
+        if c.eliminados.iter().any(|e| normalizar(&e.hoja_origen) == normalizar(nombre)) {
+            if let Some(real) = c.eliminados.iter().find(|e| normalizar(&e.hoja_origen) == normalizar(nombre)) {
+                orden_hojas.push(real.hoja_origen.clone());
+            }
+        }
+    }
+    for e in &c.eliminados {
+        if !orden_hojas.iter().any(|h| h == &e.hoja_origen) {
+            orden_hojas.push(e.hoja_origen.clone());
+        }
+    }
+    let mut filas: Vec<Vec<Valor>> = Vec::new();
+    for (idx_sec, hoja) in orden_hojas.iter().enumerate() {
+        let grupo: Vec<_> = c.eliminados.iter().filter(|e| &e.hoja_origen == hoja).collect();
+        if grupo.is_empty() {
+            continue;
+        }
+        if idx_sec > 0 {
+            filas.push(Vec::new());
+        }
+        let mut enc = vec![t("HOJA ORIGEN"), t("FILA BASE"), t("MOTIVO")];
+        enc.extend(grupo[0].encabezados.iter().map(t));
+        filas.push(enc);
+        for item in grupo {
+            let mut fila = vec![t(&item.hoja_origen), Valor::Numero(f64::from(item.fila_base)), t(&item.motivo)];
+            fila.extend(item.celdas.iter().cloned());
+            filas.push(fila);
+        }
+    }
+    filas
+}
 
 fn t(s: impl Into<String>) -> Valor {
     let s: String = s.into();
@@ -207,6 +248,8 @@ pub fn resumen(c: &Corrida, entrega: &str, operativo: &str, huella_operativo: Op
         ("Órdenes analizadas", c.hallazgos.len()),
         ("Celdas modificadas", c.decisiones.iter().filter(|d| d.resultado.cambia()).count()),
         ("Alertas", c.alertas.len()),
+        ("Alertas de gestión y vencimientos", c.gestion.len()),
+        ("Registros eliminados", c.eliminados.len()),
         ("Registros sin vincular", c.pendientes.len()),
     ] {
         resumen.push(vec![t(campo), n(valor)]);
@@ -291,12 +334,36 @@ fn armar(
         .collect();
     tabla(libro, "Órdenes", &["CLAVE", "CAUSA", "RIT", "PERSONA", "NOMBRE", "ORDEN", "ESTADO", "CIERRE", "FILA EN LISTADO MANUAL", "DETALLE", "FUENTES"], &hallazgos)?;
 
+    let gestion: Vec<Vec<Valor>> = c
+        .gestion
+        .iter()
+        .map(|g| {
+            let prio = match g.prioridad {
+                1 => "1 · Crítica",
+                2 => "2 · Alta",
+                _ => "3 · Informativa",
+            };
+            vec![
+                t(prio),
+                t(g.destino.0.titulo()),
+                n(g.destino.1 as usize),
+                t(&g.referencia),
+                t(g.categoria),
+                g.fecha.map_or(Valor::Vacio, Valor::Fecha),
+                t(&g.detalle),
+                t(&g.fuente),
+            ]
+        })
+        .collect();
+    tabla(libro, GESTION, &["PRIORIDAD", "HOJA", "FILA", "REFERENCIA", "CATEGORÍA", "FECHA", "DETALLE", "FUENTE"], &gestion)?;
+    auxiliar(libro, ELIMINADOS, &tabla_eliminados(c))?;
+
     for (a, _) in [&c.ordenes, &c.catalogo].into_iter().flatten() {
         auxiliar(libro, &a.nombre, &a.filas)?;
     }
     for (nombre, filas) in otras {
         // Una hoja heredada no puede llamarse como una de este control.
-        let reservado = [RESUMEN, "Cobertura", "Cambios", "Cotejos", "Alertas", "Órdenes", VINCULOS, INVENTARIO, SIN_DESTINO, EQUIVALENCIAS];
+        let reservado = [RESUMEN, "Cobertura", "Cambios", "Cotejos", "Alertas", "Órdenes", GESTION, ELIMINADOS, VINCULOS, INVENTARIO, SIN_DESTINO, EQUIVALENCIAS];
         if !reservado.iter().any(|r| normalizar(r) == normalizar(nombre)) {
             auxiliar(libro, nombre, filas)?;
         }

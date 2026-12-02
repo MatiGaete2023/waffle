@@ -296,5 +296,7 @@ impl App {
                 }
             });
         }
+        ui.separator();
+        self.barra_salud_paquetes(ui, p);
     }
 }

@@ -93,6 +93,35 @@ pub fn leer_equivalencias_archivo(carpeta_base: &Path) -> Vec<(String, String)> 
     salida
 }
 
+/// Agrega o actualiza un par `(variante, equivalente)` en `equivalencias_residencias.csv` junto a la base.
+pub fn guardar_equivalencia_archivo(carpeta_base: &Path, variante: &str, equivalente: &str) -> Result<(), String> {
+    let v = variante.trim();
+    let e = equivalente.trim();
+    if v.is_empty() || e.is_empty() {
+        return Err("Debes indicar tanto la derivación origen como su residencia equivalente.".into());
+    }
+    let mut pares = leer_equivalencias_archivo(carpeta_base);
+    let clave = crate::texto::residencia(v);
+    if let Some((_, destino)) = pares.iter_mut().find(|(ov, _)| crate::texto::residencia(ov) == clave) {
+        *destino = e.to_owned();
+    } else {
+        pares.push((v.to_owned(), e.to_owned()));
+    }
+    let mut contenido = String::from("variante;equivalente\n");
+    for (pv, pe) in pares {
+        let esc = |s: &str| {
+            if s.contains(';') || s.contains('"') || s.contains('\n') {
+                format!("\"{}\"", s.replace('"', "\"\""))
+            } else {
+                s.to_owned()
+            }
+        };
+        contenido.push_str(&format!("{};{}\n", esc(&pv), esc(&pe)));
+    }
+    let ruta = carpeta_base.join("equivalencias_residencias.csv");
+    std::fs::write(&ruta, contenido).map_err(|err| format!("No se pudo guardar {}: {err}", ruta.display()))
+}
+
 pub fn leer(ruta: &Path) -> Result<ControlPrevio, String> {
     let mut libro = open_workbook_auto(ruta).map_err(|e| format!("No se pudo abrir el control anterior: {e}"))?;
     let nombres = libro.sheet_names();

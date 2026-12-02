@@ -66,11 +66,30 @@ fn bloques(mapa: &[(usize, usize)]) -> Vec<Value> {
     salida.into_iter().map(|(desde, hasta, destino)| json!({"desde": desde + 1, "hasta": hasta + 1, "destino": destino + 1})).collect()
 }
 
-pub(super) fn plan(insumos: &Insumos, c: &Corrida, copia: &Path, resumen: &[Vec<String>]) -> Value {
+pub(super) struct ExtrasOperativo<'a> {
+    pub resumen: Option<&'a [Vec<String>]>,
+    pub eliminados: Option<&'a [Vec<Valor>]>,
+    pub incluir_regla_alerta: bool,
+}
+
+pub(super) fn plan(
+    insumos: &Insumos,
+    c: &Corrida,
+    copia: &Path,
+    extras: &ExtrasOperativo<'_>,
+) -> Value {
+    let incluir_regla_alerta = extras.incluir_regla_alerta;
+    let resumen = extras.resumen;
+    let eliminados = extras.eliminados;
     let hojas: BTreeMap<Estado, &Hoja> = insumos.base.hojas.iter().map(|h| (h.estado, h)).collect();
     let salientes = |e: Estado| -> Vec<u32> {
-        let mut filas: Vec<u32> =
-            c.filas.iter().filter(|f| f.estado != e).filter_map(|f| f.origen.filter(|o| o.0 == e).map(|o| o.1)).collect();
+        let mut filas: Vec<u32> = c
+            .filas
+            .iter()
+            .filter(|f| f.estado != e)
+            .filter_map(|f| f.origen.filter(|o| o.0 == e).map(|o| o.1))
+            .chain(c.eliminados.iter().filter(|x| x.estado_origen == Some(e)).map(|x| x.fila_base))
+            .collect();
         filas.sort_unstable_by(|a, b| b.cmp(a));
         filas
     };
@@ -91,7 +110,11 @@ pub(super) fn plan(insumos: &Insumos, c: &Corrida, copia: &Path, resumen: &[Vec<
             Some(&idx) => (idx + 1, false),
             None => (hoja.titulos.len().max(1) + 1, true),
         };
-        let ancho = hoja.titulos.len().max(1).max(col_alerta);
+        let ancho = if incluir_regla_alerta {
+            hoja.titulos.len().max(1).max(col_alerta)
+        } else {
+            hoja.titulos.len().max(1)
+        };
         let contigua = propias
             .iter()
             .enumerate()
@@ -159,17 +182,19 @@ pub(super) fn plan(insumos: &Insumos, c: &Corrida, copia: &Path, resumen: &[Vec<
                 }));
             }
         }
-        let filas_alerta: Vec<Value> = propias.iter().map(|f| json!({"fila": f.fila, "texto": f.regla_alerta})).collect();
-        columnas_alerta.push(json!({
-            "hoja": nombre,
-            "col": col_alerta,
-            "crear": crear_alerta,
-            "encabezado_fila": hoja.fila_encabezado,
-            "titulo": Columna::ReglaAlerta.titulo(),
-            "contigua": contigua,
-            "desde": hoja.fila_encabezado + 1,
-            "filas": filas_alerta,
-        }));
+        if incluir_regla_alerta {
+            let filas_alerta: Vec<Value> = propias.iter().map(|f| json!({"fila": f.fila, "texto": f.regla_alerta})).collect();
+            columnas_alerta.push(json!({
+                "hoja": nombre,
+                "col": col_alerta,
+                "crear": crear_alerta,
+                "encabezado_fila": hoja.fila_encabezado,
+                "titulo": Columna::ReglaAlerta.titulo(),
+                "contigua": contigua,
+                "desde": hoja.fila_encabezado + 1,
+                "filas": filas_alerta,
+            }));
+        }
         if bajan > 0 {
             borrar.push(json!({"hoja": nombre, "filas": salientes(estado)}));
         }
@@ -185,10 +210,20 @@ pub(super) fn plan(insumos: &Insumos, c: &Corrida, copia: &Path, resumen: &[Vec<
         let filas: Vec<Vec<Value>> = aux.filas.iter().map(|f| f.iter().map(valor_json).collect()).collect();
         json!({"nombre": aux.nombre, "filas": filas})
     });
+    let eliminados_origen: Vec<Value> = c
+        .eliminados
+        .iter()
+        .filter_map(|e| e.estado_origen.map(|st| json!({"hoja": hojas[&st].nombre, "fila": e.fila_base})))
+        .collect();
+    let eliminados_json = eliminados.map(|filas| {
+        filas.iter().map(|f| f.iter().map(valor_json).collect::<Vec<Value>>()).collect::<Vec<Vec<Value>>>()
+    });
     let nombres: Vec<&str> = hojas.values().map(|h| h.nombre.as_str()).collect();
     json!({"copia": copia, "hojas": nombres, "insertar": insertar, "altas": altas, "copiar": copiar,
-        "celdas": celdas, "borrar": borrar, "numeracion": numeracion, "columnas_alerta": columnas_alerta,
-        "colores": colores, "filtros": filtros, "formato_fechas": fechas, "ordenes": ordenes, "resumen": resumen})
+        "celdas": celdas, "borrar": borrar, "eliminados_origen": eliminados_origen,
+        "numeracion": numeracion, "columnas_alerta": columnas_alerta,
+        "colores": colores, "filtros": filtros, "formato_fechas": fechas, "ordenes": ordenes,
+        "eliminados": eliminados_json, "resumen": resumen})
 }
 
 #[cfg(windows)]
@@ -198,7 +233,7 @@ pub(super) fn aplicar(
     copia: &Path,
     temporal: &Path,
     cancelar: &AtomicBool,
-    resumen: &[Vec<String>],
+    extras: &ExtrasOperativo<'_>,
 ) -> Result<String, String> {
     use std::io::Read;
     use std::os::windows::process::CommandExt;
@@ -206,7 +241,7 @@ pub(super) fn aplicar(
     let datos = temporal.join("~plan.json");
     let senal = temporal.join("~cancelar");
     let fallo = |e: std::io::Error| format!("No se pudo preparar Excel: {e}");
-    super::crear_nuevo(&datos, &serde_json::to_vec(&plan(insumos, c, copia, resumen)).map_err(|e| format!("Plan inválido: {e}"))?)?;
+    super::crear_nuevo(&datos, &serde_json::to_vec(&plan(insumos, c, copia, extras)).map_err(|e| format!("Plan inválido: {e}"))?)?;
     let raiz = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
     let mut hijo = Command::new(Path::new(&raiz).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe"))
         .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &codificado()])
@@ -262,12 +297,12 @@ pub(super) fn aplicar(
 }
 
 #[cfg(not(windows))]
-pub(super) fn aplicar(_: &Insumos, _: &Corrida, _: &Path, _: &Path, _: &AtomicBool, _: &[Vec<String>]) -> Result<String, String> {
+pub(super) fn aplicar(_: &Insumos, _: &Corrida, _: &Path, _: &Path, _: &AtomicBool, _: &ExtrasOperativo<'_>) -> Result<String, String> {
     Err("El operativo requiere Windows y Excel de escritorio.".into())
 }
 
 /// Relectura sin Excel: cada valor reconocido de cada fila final debe estar donde dice la corrida.
-pub(super) fn comprobar(insumos: &Insumos, c: &Corrida, ruta: &Path) -> Result<(), String> {
+pub(super) fn comprobar(insumos: &Insumos, c: &Corrida, ruta: &Path, incluir_regla_alerta: bool) -> Result<(), String> {
     let leido = crate::entrada::plantilla::leer(ruta)?;
     for hoja in &leido.hojas {
         let esperadas: Vec<&FilaSalida> = c.filas.iter().filter(|f| f.estado == hoja.estado).collect();
@@ -289,7 +324,7 @@ pub(super) fn comprobar(insumos: &Insumos, c: &Corrida, ruta: &Path) -> Result<(
                     return Err(format!("La celda {} de {} fila {} no quedó como se decidió.", columna.titulo(), hoja.nombre, f.fila));
                 }
             }
-            if hoja.columnas.contains_key(&Columna::ReglaAlerta) {
+            if incluir_regla_alerta && hoja.columnas.contains_key(&Columna::ReglaAlerta) {
                 let obtenida = real.valor(hoja, Columna::ReglaAlerta).texto();
                 if obtenida.trim() != f.regla_alerta.trim() {
                     return Err(format!("La regla de alerta de {} fila {} no coincide.", hoja.nombre, f.fila));

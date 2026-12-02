@@ -79,6 +79,20 @@ pub fn evaluar(e: &Entrada) -> Resultado {
         })
         .collect();
     if hallazgos.is_empty() {
+        if !e.es_alta
+            && matches!(h.cobertura.as_str(), "COMPLETA" | "VACIA_COMPROBADA")
+            && e.base.texto().trim().eq_ignore_ascii_case("SI")
+        {
+            let mut r = Resultado::revisar(
+                e.base,
+                Valor::Texto("NO".into()),
+                REGLA,
+                "Histórico de protección completo y verificado sin programas ambulatorios vigentes; revisar si corresponde cambiar V a NO.",
+            );
+            r.cobertura = h.cobertura.clone();
+            r.fuentes = h.programas.iter().map(|p| p.fuente.clone()).collect();
+            return r;
+        }
         return Resultado::conservar(e.base, REGLA, "Sin programa adicional vigente de las siglas aceptadas.");
     }
     let nombres = hallazgos.iter().map(|p| p.nombre.as_str()).collect::<Vec<_>>().join(", ");

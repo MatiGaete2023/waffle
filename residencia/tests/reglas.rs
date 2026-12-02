@@ -105,14 +105,18 @@ fn p05_un_nombre_contenido_en_otro_no_atribuye() {
 #[test]
 fn p06_no_solo_con_cobertura_suficiente() {
     let tramites = vec![tr("2026-10-01", "10", ORDEN, DE_A), tr("2026-10-20", "12", TERMINO, DE_A)];
-    es(&q(historia(true, tramites.clone()), "A", "SI"), Accion::Escribir, "NO");
-    // Ventana completa sin estado inicial acreditado: se conserva, aunque haya cierre real.
+    let pleno = q(historia(true, tramites.clone()), "A", "SI");
+    es(&pleno, Accion::Escribir, "NO");
+    assert!(pleno.alertas.iter().any(|a| a.contains("revisar el cambio")), "{:?}", pleno.alertas);
+    // Ventana acotada o parcial con cierre registrado: aplica NO y deja alerta para revisar el cambio.
     let acotada = q(historia(false, tramites.clone()), "A", "SI");
-    es(&acotada, Accion::Revisar, "SI");
-    assert_eq!(acotada.propuesto.texto(), "NO");
+    es(&acotada, Accion::Escribir, "NO");
+    assert!(acotada.alertas.iter().any(|a| a.contains("revisar el cambio")), "{:?}", acotada.alertas);
     let mut parcial = historia(true, tramites);
     parcial.completa = false;
-    es(&q(parcial, "A", "SI"), Accion::Revisar, "SI");
+    let r_parcial = q(parcial, "A", "SI");
+    es(&r_parcial, Accion::Escribir, "NO");
+    assert!(r_parcial.alertas.iter().any(|a| a.contains("revisar el cambio")), "{:?}", r_parcial.alertas);
     let pide = historia(true, vec![tr("2026-10-01", "10", ORDEN, DE_A), tr("2026-10-20", "12", PIDE_CUENTA, DE_A)]);
     es(&q(pide, "A", "NO"), Accion::Escribir, "SI");
 }
@@ -123,9 +127,33 @@ fn p06_un_inventario_verificado_y_periodos_continuos_permiten_no() {
     h.desde = Some(d("2026-10-01"));
     let inventario = Inventario { fecha: d("2026-09-30"), abiertas: vec![("A".into(), tr("2026-09-10", "4", ORDEN, DE_A))] };
     es(&q_con(h.clone(), "A", "SI", |c| c.inventario = Some(inventario.clone())), Accion::Escribir, "NO");
-    // Con un hueco entre el inventario y la ventana, no alcanza.
+    // Con un hueco entre el inventario y la ventana, igualmente aplica NO con alerta para revisar el cambio.
     h.desde = Some(d("2026-10-05"));
-    es(&q_con(h, "A", "SI", |c| c.inventario = Some(inventario)), Accion::Revisar, "SI");
+    let con_hueco = q_con(h, "A", "SI", |c| c.inventario = Some(inventario));
+    es(&con_hueco, Accion::Escribir, "NO");
+    assert!(con_hueco.alertas.iter().any(|a| a.contains("sin cobertura integral")), "{:?}", con_hueco.alertas);
+}
+
+#[test]
+fn orden_cierre_cercano_aplica_no_con_alerta_y_v_sugiere_no_sin_programas_vigentes() {
+    // Una sola orden con cierre por cercanía (sin mención de persona en causa compartida con única orden previa).
+    let tramites = vec![tr("2026-10-05", "11", ORDEN, DE_A), tr("2026-10-20", "12", TERMINO, "")];
+    let r = q(historia(true, tramites), "A", "SI");
+    es(&r, Accion::Escribir, "NO");
+    assert!(r.alertas.iter().any(|a| a.contains("cierre cercano") && a.contains("revisar el cambio")), "{:?}", r.alertas);
+
+    // V: histórico completo y verificado sin programas vigentes y base SI → propone NO en Revisar.
+    let h_vacio = Historico { cobertura: "VACIA_COMPROBADA".into(), discordante: false, programas: vec![] };
+    let rv = ambulatoria::evaluar(&ambulatoria::Entrada {
+        base: &t("SI"),
+        es_alta: false,
+        ficha_ambulatoria: None,
+        historico: Some(&h_vacio),
+        programa_actual: "Residencia Ficticia",
+    });
+    assert_eq!(rv.accion, Accion::Revisar);
+    assert_eq!(rv.aplicado.texto(), "SI");
+    assert_eq!(rv.propuesto.texto(), "NO");
 }
 
 #[test]

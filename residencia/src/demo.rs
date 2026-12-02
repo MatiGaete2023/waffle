@@ -29,6 +29,9 @@ pub fn preparar(dir: &Path) -> Result<Fuentes, String> {
 
 /// Carpeta nueva para una demostración.
 pub fn carpeta_temporal() -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CONTADOR: AtomicU64 = AtomicU64::new(0);
     let marca = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
-    std::env::temp_dir().join(format!("informe_residencia_demo_{}_{marca}", std::process::id()))
+    let seq = CONTADOR.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("informe_residencia_demo_{}_{marca}_{seq}", std::process::id()))
 }

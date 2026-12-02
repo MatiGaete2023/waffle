@@ -136,6 +136,12 @@ fn edad_al_corte(fila: &FilaSalida, corte: NaiveDate) -> Option<f64> {
         .map(f64::from)
 }
 
+pub struct ResultadoOrdenes {
+    pub auxiliar: Auxiliar,
+    pub eliminadas: Vec<(u32, Vec<Valor>)>,
+    pub encabezados: Vec<String>,
+}
+
 pub fn actualizar(
     auxiliar: &Auxiliar,
     filas: &[FilaSalida],
@@ -144,10 +150,10 @@ pub fn actualizar(
     analisis_bitacora: &BTreeMap<(Causa, String), (orden::Contexto, orden::Analisis)>,
     catalogo: &Catalogo,
     corte: NaiveDate,
-) -> Auxiliar {
+) -> ResultadoOrdenes {
     let mut salida = auxiliar.clone();
     if salida.filas.is_empty() {
-        return salida;
+        return ResultadoOrdenes { auxiliar: salida, eliminadas: Vec::new(), encabezados: Vec::new() };
     }
     let mapear = |fila: &Vec<Valor>| {
         let mut cols = BTreeMap::new();
@@ -165,12 +171,13 @@ pub fn actualizar(
         .position(|f| mapear(f).len() >= 2)
         .or_else(|| (!mapear(&salida.filas[0]).is_empty()).then_some(0))
     else {
-        return salida;
+        return ResultadoOrdenes { auxiliar: salida, eliminadas: Vec::new(), encabezados: Vec::new() };
     };
     let cols = mapear(&salida.filas[enc_idx]);
     if !cols.contains_key(&ColOrden::Nombre) && !cols.contains_key(&ColOrden::Rut) {
-        return salida;
+        return ResultadoOrdenes { auxiliar: salida, eliminadas: Vec::new(), encabezados: Vec::new() };
     }
+    let encabezados: Vec<String> = salida.filas[enc_idx].iter().map(|v| v.texto().trim().to_owned()).collect();
     let ancho = salida.filas[enc_idx].len();
 
     // Agrupar filas finales por (causa, persona_id) o clave sintética por fila sin vínculo.
@@ -210,7 +217,7 @@ pub fn actualizar(
                 }
             }
         }
-        if !tiene_si && ordenes_nna.is_empty() {
+        if !tiene_si {
             continue;
         }
         ordenes_nna.sort_by_key(|o| (o.orden.fecha, o.orden.folio.trim().parse::<u64>().ok()));
@@ -280,7 +287,7 @@ pub fn actualizar(
         } else {
             None
         };
-        let agregar_si_falta = tiene_si || !todas_cerradas;
+        let agregar_si_falta = true;
         let rut = texto_col(primera, Columna::Rut);
         let rut = if texto::rut_utilizable(&rut).is_empty() { "0-0".to_owned() } else { rut };
         let nacimiento = primera
@@ -386,6 +393,15 @@ pub fn actualizar(
         if candidata.is_none() && !nom_res.is_empty() {
             let m: Vec<usize> = (enc_idx + 1..salida.filas.len())
                 .filter(|&i| !filas_usadas[i] && texto::nombre(&celda_str(&salida.filas[i], ColOrden::Nombre)) == nom_res && coincide_rit(&salida.filas[i]))
+                .collect();
+            if let [unica] = m[..] {
+                candidata = Some(unica);
+            }
+        }
+        // 3. Sin RUT utilizable: nombre normalizado único sin contradicción de RIT.
+        if candidata.is_none() && rut_res.is_empty() && !nom_res.is_empty() {
+            let m: Vec<usize> = (enc_idx + 1..salida.filas.len())
+                .filter(|&i| !filas_usadas[i] && texto::nombre(&celda_str(&salida.filas[i], ColOrden::Nombre)) == nom_res && sin_contradiccion_rit(&salida.filas[i]))
                 .collect();
             if let [unica] = m[..] {
                 candidata = Some(unica);
@@ -511,5 +527,26 @@ pub fn actualizar(
             filas_usadas.push(true);
         }
     }
-    salida
+    let prev_data_len = salida.filas.len().saturating_sub(enc_idx + 1);
+    let mut eliminadas: Vec<(u32, Vec<Valor>)> = Vec::new();
+    for (idx, fila) in salida.filas.iter().enumerate() {
+        if idx > enc_idx && !filas_usadas.get(idx).copied().unwrap_or(false) && !fila.iter().all(Valor::es_vacio) {
+            eliminadas.push(((idx + 1) as u32, fila.clone()));
+        }
+    }
+    let mut idx_actual = 0usize;
+    salida.filas.retain(|_| {
+        let keep = idx_actual <= enc_idx || filas_usadas.get(idx_actual).copied().unwrap_or(false);
+        idx_actual += 1;
+        keep
+    });
+    let nuevo_data_len = salida.filas.len().saturating_sub(enc_idx + 1);
+    if cols.contains_key(&ColOrden::Numero)
+        && (nuevo_data_len < prev_data_len || salida.filas.iter().skip(enc_idx + 1).any(|f| es_vacio(f, ColOrden::Numero)))
+    {
+        for (pos, fila) in salida.filas.iter_mut().skip(enc_idx + 1).enumerate() {
+            fijar(fila, ColOrden::Numero, Valor::Numero((pos + 1) as f64));
+        }
+    }
+    ResultadoOrdenes { auxiliar: salida, eliminadas, encabezados }
 }

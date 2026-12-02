@@ -11,7 +11,7 @@ mod theme;
 use crate::corrida::{self, Corrida, Fuentes, Insumos, Operador};
 use crate::decision::Accion;
 use crate::entrada::plantilla::Estado;
-use crate::salida::Entrega;
+use crate::salida::{Entrega, PerfilEntrega};
 use chrono::NaiveDate;
 use egui::{Context, Key, RichText};
 use std::collections::BTreeMap;
@@ -29,9 +29,20 @@ pub enum Paso {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VistaRevision {
+    #[default]
+    Filas,
+    Ordenes,
+    Eliminados,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Filtro {
     #[default]
     Todas,
+    RequierenDecision,
+    CambiosClave,
+    Rutinarios,
     Altas,
     Traslados,
     ConCambios,
@@ -43,14 +54,27 @@ pub enum Filtro {
 }
 
 impl Filtro {
-    pub const TODOS: [Filtro; 9] = [
-        Filtro::Todas, Filtro::Altas, Filtro::Traslados, Filtro::ConCambios, Filtro::ConAlertas, Filtro::OrdenVigente,
-        Filtro::CierrePorRevisar, Filtro::SinAntecedentes, Filtro::SoloInforme,
+    pub const TODOS: [Filtro; 12] = [
+        Filtro::Todas,
+        Filtro::RequierenDecision,
+        Filtro::CambiosClave,
+        Filtro::Rutinarios,
+        Filtro::Altas,
+        Filtro::Traslados,
+        Filtro::ConCambios,
+        Filtro::ConAlertas,
+        Filtro::OrdenVigente,
+        Filtro::CierrePorRevisar,
+        Filtro::SinAntecedentes,
+        Filtro::SoloInforme,
     ];
 
     pub fn titulo(self) -> &'static str {
         match self {
             Filtro::Todas => "Todas",
+            Filtro::RequierenDecision => "Requieren decisión",
+            Filtro::CambiosClave => "Cambios clave",
+            Filtro::Rutinarios => "Rutinarios automáticos",
             Filtro::Altas => "Altas",
             Filtro::Traslados => "Traslados",
             Filtro::ConCambios => "Con cambios",
@@ -82,16 +106,21 @@ enum Mensaje {
     Fin(Resultado),
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct FilaIndice {
     pub cambia: bool,
     pub con_alerta: bool,
     pub q_revisar: bool,
     pub incompleta: bool,
+    pub requiere_decision: bool,
+    pub cambio_clave: bool,
+    pub rutinario: bool,
+    pub resumen_cambio: String,
 }
 
 #[derive(Default)]
 struct Revision {
+    vista: VistaRevision,
     filtro: Filtro,
     hoja: Option<crate::entrada::plantilla::Estado>,
     texto: String,
@@ -99,16 +128,49 @@ struct Revision {
     desplazar: bool,
     autor: String,
     antecedente: String,
+    motivo_ajuste: String,
+    equivalencia_elegida: BTreeMap<String, String>,
     candidata: Option<(String, usize)>,
     indice: BTreeMap<(Estado, u32), FilaIndice>,
 }
 
+fn corto_val(s: &str) -> String {
+    let t = s.trim();
+    if t.is_empty() {
+        "—".to_owned()
+    } else if t.chars().count() > 14 {
+        format!("{}…", t.chars().take(13).collect::<String>())
+    } else {
+        t.to_owned()
+    }
+}
+
 fn indexar_revision(c: &Corrida) -> BTreeMap<(Estado, u32), FilaIndice> {
     let mut indice: BTreeMap<(Estado, u32), FilaIndice> = BTreeMap::new();
+    let mut cambios_txt: BTreeMap<(Estado, u32), Vec<String>> = BTreeMap::new();
     for d in &c.decisiones {
         let e = indice.entry(d.destino).or_default();
-        e.cambia |= d.resultado.cambia();
+        let cambia = d.resultado.cambia();
+        e.cambia |= cambia;
         e.q_revisar |= d.campo == "Q" && d.resultado.accion == Accion::Revisar;
+        if d.resultado.accion == Accion::Revisar {
+            e.requiere_decision = true;
+        }
+        let es_clave = matches!(d.campo.as_str(), "Q" | "V" | "W" | "N" | "ALTA" | "TRASLADO");
+        if es_clave && cambia {
+            e.cambio_clave = true;
+        } else if !es_clave && cambia && d.resultado.alertas.is_empty() {
+            e.rutinario = true;
+        }
+        if cambia || d.resultado.accion == Accion::Revisar {
+            let antes = corto_val(&d.resultado.previo.texto());
+            let despues = if d.resultado.accion == Accion::Revisar && !d.resultado.propuesto.es_vacio() {
+                format!("?{}", corto_val(&d.resultado.propuesto.texto()))
+            } else {
+                corto_val(&d.resultado.aplicado.texto())
+            };
+            cambios_txt.entry(d.destino).or_default().push(format!("{}: {antes}→{despues}", d.campo));
+        }
         if matches!(d.campo.as_str(), "Q" | "V" | "W")
             && (d.resultado.cobertura.contains("insuficiente")
                 || d.resultado.motivo.contains("Ninguna fuente")
@@ -120,7 +182,21 @@ fn indexar_revision(c: &Corrida) -> BTreeMap<(Estado, u32), FilaIndice> {
     }
     for a in &c.alertas {
         if let Some(destino) = a.destino {
-            indice.entry(destino).or_default().con_alerta = true;
+            let e = indice.entry(destino).or_default();
+            e.con_alerta = true;
+            if a.codigo != "REVISAR_EDAD" {
+                e.requiere_decision = true;
+            }
+        }
+    }
+    for f in &c.filas {
+        if f.color.is_some() {
+            indice.entry((f.estado, f.fila)).or_default().cambio_clave = true;
+        }
+    }
+    for (dest, items) in cambios_txt {
+        if let Some(e) = indice.get_mut(&dest) {
+            e.resumen_cambio = items.join(" · ");
         }
     }
     indice
@@ -140,6 +216,7 @@ pub struct App {
     tarea: Option<Tarea>,
     revision: Revision,
     destino: Option<PathBuf>,
+    perfil: PerfilEntrega,
     entrega: Option<Entrega>,
     oscuro: bool,
 }
@@ -335,6 +412,53 @@ impl App {
             }
             Err(e) => self.error = Some(e),
         }
+    }
+
+    pub(super) fn barra_salud_paquetes(&self, ui: &mut egui::Ui, p: &theme::Pal) {
+        let Some(insumos) = &self.insumos else { return };
+        let mut bit = 0usize;
+        let mut hist = 0usize;
+        let mut prot = 0usize;
+        let mut cal = 0usize;
+        for f in &insumos.importacion.fuentes {
+            for q in f.captura.filas("consultas") {
+                let s = q.get("screen");
+                if s == "bitacoras" {
+                    bit += 1;
+                } else if s.contains("historia") || s.contains("causa") {
+                    hist += 1;
+                } else if s == "historico_proteccion" {
+                    prot += 1;
+                } else if s.contains("calendario") {
+                    cal += 1;
+                }
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Salud de fuentes:").strong());
+            if insumos.legado.is_some() {
+                ui.label(RichText::new("Modo consolidado/META4").color(p.amber));
+            } else {
+                let color_ok = |n: usize| if n > 0 { p.green } else { p.amber };
+                ui.label(RichText::new(format!("Bitácoras: {bit}")).color(color_ok(bit)));
+                ui.label("·");
+                ui.label(RichText::new(format!("Historias causa: {hist}")).color(color_ok(hist)));
+                ui.label("·");
+                ui.label(RichText::new(format!("Histórico protección: {prot}")).color(color_ok(prot)));
+                ui.label("·");
+                ui.label(RichText::new(format!("Calendarios: {cal}")).color(color_ok(cal)));
+            }
+            if let Some(c) = &self.corrida {
+                if !c.gestion.is_empty() {
+                    ui.label("·");
+                    ui.label(RichText::new(format!("Gestión: {}", c.gestion.len())).color(p.amber));
+                }
+                if !c.eliminados.is_empty() {
+                    ui.label("·");
+                    ui.label(RichText::new(format!("Eliminados: {}", c.eliminados.len())).color(p.red));
+                }
+            }
+        });
     }
 
     pub fn mostrar(&mut self, ctx: &Context) {

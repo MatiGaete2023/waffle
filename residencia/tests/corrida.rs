@@ -170,9 +170,10 @@ fn p14_alta_traslado_residencia_desconocida_fae_duplicado_ausencia_y_ortografia(
     assert_eq!(nueva.valores[&Columna::FichaIndividual].texto(), "NO POSEE");
     assert!(de("Otra").is_empty());
     assert!(c.alertas.iter().any(|a| a.codigo == "RESIDENCIA_SIN_EQUIVALENCIA"));
-    // Ausencia no es baja: se conserva y se marca.
-    assert_eq!(de("Ausente")[0].color, Some(Color::SoloInforme));
-    // La repetida sigue presente en la fuente: no se marca «solo en informe».
+    // Ausencia en listado comparable: se elimina de CUMPLIMIENTO/ESPERA y pasa a Registros Eliminados.
+    assert!(de("Ausente").is_empty());
+    assert!(c.eliminados.iter().any(|e| e.celdas.iter().any(|v| v.texto().contains("Ausente"))), "{:#?}", c.eliminados);
+    // La repetida sigue presente en la fuente: se conserva en su hoja.
     assert_eq!(de("Repetida")[0].color, None);
 }
 
@@ -295,19 +296,21 @@ fn codigo_de_cupos_se_aplica_a_altas_traslados_y_filas_existentes() {
     ]);
     let c = correr(&Fuentes { base: ruta, capturas: vec![], legado: Some(exportado), control_previo: None });
     let fila = |nombre: &str| c.filas.iter().find(|f| f.valores[&Columna::Nombre].texto() == nombre).unwrap();
-    assert_eq!(c.filas.len(), 4);
+    // Persona Conservada y Persona Conflicto no vienen en el consolidado: pasan a Registros Eliminados.
+    assert_eq!(c.filas.len(), 2);
+    assert_eq!(c.eliminados.len(), 2);
     assert_eq!(fila("Persona Traslado").estado, Estado::Espera);
-    for nombre in ["Persona Traslado", "Persona Alta", "Persona Conservada"] {
+    for nombre in ["Persona Traslado", "Persona Alta"] {
         let f = fila(nombre);
         assert_eq!(f.valores[&Columna::Codigo].texto(), "000012", "{nombre}");
         assert_eq!(f.valores[&Columna::Rut].texto(), "0-0", "{nombre}");
     }
-    assert_eq!(fila("Persona Conflicto").valores[&Columna::Codigo].texto(), "303");
     assert!(c.alertas.iter().any(|a| a.codigo == "RESIDENCIA_SIN_EQUIVALENCIA"));
     let resumen = informe_residencia::salida::control::resumen(&c, "ENTREGA", "Informe.xlsx", None, "base");
     let total = |campo: &str| resumen.iter().find(|f| f[0].texto() == campo).unwrap()[1].texto();
-    assert_eq!(total("Personas distintas (RUT) en el operativo"), "1");
-    assert_eq!(total("Filas sin RUT utilizable"), "3");
+    assert_eq!(total("Personas distintas (RUT) en el operativo"), "0");
+    assert_eq!(total("Filas sin RUT utilizable"), "2");
+    assert_eq!(total("Registros eliminados"), "2");
 }
 
 #[test]
@@ -337,10 +340,8 @@ fn la_ficha_ausente_se_avisa_una_sola_vez_y_el_si_sin_vinculo_se_explica() {
     ]);
     let c = correr(&Fuentes { base: ruta, capturas: vec![], legado: Some(exportado), control_previo: None });
     assert_eq!(c.alertas.iter().filter(|a| a.codigo == "FUENTE_SIN_COLUMNA").count(), 1);
-    let heredado = c.alertas.iter().find(|a| a.mensaje.contains("heredado")).expect("explicación del SI");
-    for parte in ["planilla", "no se pudo vincular", "Qué hacer"] {
-        assert!(heredado.mensaje.contains(parte), "{parte}: {}", heredado.mensaje);
-    }
+    assert!(c.filas.iter().all(|f| f.valores[&Columna::Nombre].texto() != "Persona Antigua"));
+    assert!(c.eliminados.iter().any(|e| e.celdas.iter().any(|v| v.texto() == "Persona Antigua")), "{:#?}", c.eliminados);
 }
 
 fn construir_zip(tablas: &[(&str, &str, Vec<Vec<String>>)], consultas: Vec<Value>, incidencias: Vec<Vec<String>>, id: &str) -> Vec<u8> {
@@ -548,16 +549,15 @@ fn bitacora_con_advertencia_del_tribunal_acredita_observacion_centro_y_ordenes_e
     // 2B: RTA singular y plural equivalen y permiten alta automática.
     let f2 = c.filas.iter().find(|f| f.clave.as_ref().is_some_and(|k| k.ingreso == "ing-2")).unwrap();
     assert_eq!(f2.valores[&Columna::Codigo].texto(), "000123");
-    // 3A y 6A: Solo Informe tiene regla amarilla y SI heredado + solo informe combina rojo y amarillo.
-    let solo = c.filas.iter().find(|f| f.valores[&Columna::Nombre].texto() == "Persona Solo Informe").unwrap();
-    assert_eq!(solo.color, Some(Color::Orden));
-    assert!(solo.regla_alerta.contains("Rojo · Q=SI heredado") && solo.regla_alerta.contains("Amarillo · SOLO EN INFORME"), "{}", solo.regla_alerta);
+    // Persona Solo Informe no viene en el paquete comparable: se elimina de CUMPLIMIENTO y pasa a Registros Eliminados.
+    assert!(c.filas.iter().all(|f| f.valores[&Columna::Nombre].texto() != "Persona Solo Informe"));
+    assert!(c.eliminados.iter().any(|e| e.hoja_origen == "CUMPLIMIENTO" && e.celdas.iter().any(|v| v.texto() == "Persona Solo Informe")));
     // 4A: orden atribuida por raw_json["Nombre"] (Title Case) y raw_json["Desc. Trámite"].
     assert_eq!(f1.valores[&Columna::Orden].texto(), "SI");
     assert_eq!(f2.valores[&Columna::Orden].texto(), "SI");
-    // 5C: pestaña NNA con Orden de Busqueda actualizada (fila existente preserva manuales y nuevas filas rellenan todo).
+    // 5C: pestaña NNA con Orden de Busqueda actualizada (solo activas con Q=SI en ESPERA/CUMPLIMIENTO).
     let (ord, _) = c.ordenes.as_ref().unwrap();
-    assert_eq!(ord.filas.len(), 4, "encabezado + existente + solo informe + nueva: {:?}", ord.filas);
+    assert_eq!(ord.filas.len(), 3, "encabezado + existente + nueva: {:?}", ord.filas);
     assert_eq!(ord.filas[1][5].texto(), "15", "EDAD actualizada");
     assert_eq!(ord.filas[1][11].texto(), "01-10-2026", "FECHA INICIAL completada si vacía");
     assert_eq!(ord.filas[1][13].texto(), "Unidad Manual", "QUIÉN DILIGENCIA intacto");
@@ -680,8 +680,8 @@ fn historia_en_dos_paquetes_no_dispara_discordante_con_person_id_vacio_ni_ventan
     let alfa = c.filas.iter().find(|f| f.valores[&Columna::Nombre].texto() == "Persona Ficticia Alfa").unwrap();
     assert_eq!(alfa.valores[&Columna::Orden].texto(), "SI", "{:?}", c.alertas);
     assert_eq!(alfa.color, Some(Color::Orden));
-    let beta = c.filas.iter().find(|f| f.valores[&Columna::Nombre].texto() == "Persona Ficticia Beta").unwrap();
-    assert_eq!(beta.color, Some(Color::SoloInforme), "filtros reales no deben impedir SOLO EN INFORME");
+    assert!(c.filas.iter().all(|f| f.valores[&Columna::Nombre].texto() != "Persona Ficticia Beta"));
+    assert!(c.eliminados.iter().any(|e| e.celdas.iter().any(|v| v.texto() == "Persona Ficticia Beta")), "ausente en listado comparable debe pasar a Registros Eliminados");
 }
 
 #[test]
@@ -802,4 +802,201 @@ fn sin_historia_usa_bitacoras_acreditadas_y_rellena_encabezados_reales_de_ordene
     assert_eq!(fila_ord[16].texto(), "Residencia Sur");
     assert_eq!(fila_ord[17].texto(), "CONCEPCION");
     assert_eq!(fila_ord[19].texto(), "CUMPLIMIENTO");
+}
+
+#[test]
+fn regla_n_rit_autocompletado_gestion_overrides_y_depuracion_ordenes() {
+    let dir = temporal("mejoras_integrales");
+    let ruta_base = dir.join("base.xlsx");
+    let titulos = vec![
+        "N°", "NOMBRE RESIDENCIA", "CÓDIGO MEJOR NIÑEZ", "NOMBRE NNA", "RUT NNA", "RIT CAUSA",
+        "FECHA NACIMIENTO", "EDAD", "SEXO", "NACIONALIDAD", "TRIBUNAL COMPETENTE", "80 BIS",
+        "CURADOR", "TIPO MEDIDA", "ORDEN DE BÚSQUEDA", "MEDIDA AMBULATORIA", "ÚLTIMA REVISIÓN CSMP",
+    ];
+    let ord_headers = vec![
+        "N°", "JURISDICCIÓN", "TRIBUNAL", "NOMBRE NNA", "RUT NNA", "EDAD", "SEXO", "RIT P", "RIT X",
+        "NOMBRE RESIDENCIA", "CÓDIGO MEJOR NIÑEZ", "FECHA INICIAL", "FECHA REITERACIÓN", "QUIÉN DILIGENCIA",
+        "PIDE CUENTA", "FECHA PIDE CUENTA", "CAUSAL", "ESTADO", "FECHA TÉRMINO", "OBSERVACIONES",
+    ];
+    let f_p_vacio = vec![
+        "1", "Residencia Sur", "000010", "Persona Cautelar", "11111111-2", "P-10-2026",
+        "15-12-2008", "17", "", "", "Juzgado de Concepción", "NO", "", "", "NO", "NO", "",
+    ];
+    let f_x_conflicto = vec![
+        "2", "Residencia Sur", "000010", "Persona Definitiva", "22222222-3", "X-20-2026",
+        "01-01-2012", "14", "FEMENINO", "CHILENA", "Juzgado de Concepción", "SI", "CURADOR A", "CAUTELAR", "SI", "NO", "",
+    ];
+    let f_ausente = vec![
+        "3", "Residencia Sur", "000010", "Persona Egresada", "33333333-4", "X-30-2026",
+        "01-01-2011", "15", "MASCULINO", "CHILENA", "Juzgado de Concepción", "NO", "CURADOR B", "DEFINITIVA", "SI", "NO", "",
+    ];
+    let ord_1 = vec![
+        "1", "CONCEPCION", "Juzgado de Concepción", "Persona Cautelar", "11111111-2", "17", "FEMENINO", "P-10-2026", "",
+        "Residencia Sur", "000010", "01-10-2026", "", "Unidad A", "NO", "", "Causal", "VIGENTE", "", "Obs 1",
+    ];
+    let ord_2_cerrada = vec![
+        "2", "CONCEPCION", "Juzgado de Concepción", "Persona Definitiva", "22222222-3", "14", "FEMENINO", "", "X-20-2026",
+        "Residencia Sur", "000010", "01-09-2026", "", "Unidad B", "NO", "", "Causal", "VIGENTE", "", "Obs 2",
+    ];
+    let ord_3_egresada = vec![
+        "3", "CONCEPCION", "Juzgado de Concepción", "Persona Egresada", "33333333-4", "15", "MASCULINO", "", "X-30-2026",
+        "Residencia Sur", "000010", "01-08-2026", "", "Unidad C", "NO", "", "Causal", "VIGENTE", "", "Obs 3",
+    ];
+    libro(&ruta_base, &[
+        ("CUMPLIMIENTO", vec![titulos.clone(), f_p_vacio, f_x_conflicto, f_ausente]),
+        ("ESPERA", vec![titulos]),
+        ("NNA con Orden de Busqueda", vec![ord_headers, ord_1, ord_2_cerrada, ord_3_egresada]),
+        ("RES-CUPOS-M.EDAD-EMB. PEND", vec![
+            vec!["NOMBRE RESIDENCIA", "CÓDIGO MEJOR NIÑEZ", "TIPO RESIDENCIA", "UBICACIÓN", "JURISDICCIÓN"],
+            vec!["Residencia Sur", "000010", "RESIDENCIA", "CONCEPCION", "CONCEPCION"],
+        ]),
+    ]);
+
+    const REG_ENC: &str = "capture_id,query_id,source_system,court_code,court_name,rit_original,cause_id,ingreso_id,person_id,program_id,modality_raw,modality_code,tab,captured_at,original_file,original_sheet,original_row,source_sha256,coverage,record_id,record_type,identity_status,raw_json,normalized_json";
+    const BIT_ENC: &str = "capture_id,query_id,source_system,court_code,court_name,rit_original,cause_id,ingreso_id,person_id,program_id,modality_raw,modality_code,tab,captured_at,original_file,original_sheet,original_row,source_sha256,coverage,event_id,event_at,time_precision,time_zone,origin,origin_verified,author,event_type,text,response,response_at,identity_status";
+    const CAL_ENC: &str = "capture_id,query_id,source_system,court_code,court_name,rit_original,cause_id,ingreso_id,person_id,program_id,modality_raw,modality_code,tab,captured_at,original_file,original_sheet,original_row,source_sha256,coverage,calendar_id,event_at,event_type,status,association,raw_json,normalized_json";
+
+    let raw1 = serde_json::json!({
+        "RIT": "P-10-2026", "TRIBUNAL": "Juzgado de Concepción", "NOMBRE": "Persona Cautelar",
+        "RUT": "11111111-2", "DERIVACIÓN": "Residencia Sur", "FEC. NACIMIENTO": "15-12-2008",
+        "SEXO": "F", "NACIONALIDAD": "CHILENA / CHILE", "80 BIS": "SI", "CURADOR": "Programa Mi Abogado Bio Bio",
+        "FEC. EGRESO PROYECTADO": "10-11-2026"
+    }).to_string();
+    let raw2 = serde_json::json!({
+        "RIT": "X-20-2026", "TRIBUNAL": "Juzgado de Concepción", "NOMBRE": "Persona Definitiva",
+        "RUT": "22222222-3", "DERIVACIÓN": "Residencia Sur", "FEC. NACIMIENTO": "01-01-2012",
+        "SEXO": "F", "NACIONALIDAD": "CHILENA", "80 BIS": "SI", "CURADOR": "CURADOR A",
+        "FEC. EGRESO PROYECTADO": "20-10-2026"
+    }).to_string();
+
+    let sha = "a".repeat(64);
+    let reg1 = vec![
+        "cap-m".into(), "q-seg-c".into(), "RUS".into(), "T1".into(), "Juzgado de Concepción".into(), "P-10-2026".into(),
+        "c-10".into(), "ing-10".into(), "p-10".into(), "pr-1".into(), "1".into(), "1".into(), "Cumplimiento".into(),
+        "2026-10-31T10:00:00Z".into(), "f.xlsx".into(), "s".into(), "1".into(), sha.clone(), "COMPLETA".into(),
+        "r-10".into(), "CUMPLIMIENTO".into(), "VERIFICADA".into(), raw1, "{}".into(),
+    ];
+    let reg2 = vec![
+        "cap-m".into(), "q-seg-c".into(), "RUS".into(), "T1".into(), "Juzgado de Concepción".into(), "X-20-2026".into(),
+        "c-20".into(), "ing-20".into(), "p-20".into(), "pr-1".into(), "1".into(), "1".into(), "Cumplimiento".into(),
+        "2026-10-31T10:00:00Z".into(), "f.xlsx".into(), "s".into(), "2".into(), sha.clone(), "COMPLETA".into(),
+        "r-20".into(), "CUMPLIMIENTO".into(), "VERIFICADA".into(), raw2, "{}".into(),
+    ];
+    let bit1 = vec![
+        "cap-m".into(), "q-bit-10".into(), "RUS".into(), "T1".into(), "Juzgado de Concepción".into(), "P-10-2026".into(),
+        "c-10".into(), "ing-10".into(), "p-10".into(), "pr-1".into(), "1".into(), "1".into(), "Cumplimiento".into(),
+        "2026-10-31T10:00:00Z".into(), "f.xlsx".into(), "s".into(), "1".into(), sha.clone(), "COMPLETA".into(),
+        "ev-10".into(), "2026-10-20".into(), "DIA".into(), "America/Santiago".into(), "CENTRO".into(), "true".into(), "Centro".into(), "Al tribunal".into(),
+        "Se despacha orden de búsqueda por fuga y se evalúa prórroga de medida.".into(), "".into(), "".into(), "VERIFICADA".into(),
+    ];
+    let bit2 = vec![
+        "cap-m".into(), "q-bit-20".into(), "RUS".into(), "T1".into(), "Juzgado de Concepción".into(), "X-20-2026".into(),
+        "c-20".into(), "ing-20".into(), "p-20".into(), "pr-1".into(), "1".into(), "1".into(), "Cumplimiento".into(),
+        "2026-10-31T10:00:00Z".into(), "f.xlsx".into(), "s".into(), "2".into(), sha.clone(), "COMPLETA".into(),
+        "ev-20".into(), "2026-10-25".into(), "DIA".into(), "America/Santiago".into(), "CENTRO".into(), "true".into(), "Centro".into(), "Al tribunal".into(),
+        "Tribunal deja sin efecto orden de búsqueda; proceso de pre egreso.".into(), "".into(), "".into(), "VERIFICADA".into(),
+    ];
+    let cal1 = vec![
+        "cap-m".into(), "q-cal-10".into(), "RUS".into(), "T1".into(), "Juzgado de Concepción".into(), "P-10-2026".into(),
+        "c-10".into(), "ing-10".into(), "p-10".into(), "pr-1".into(), "1".into(), "1".into(), "Cumplimiento".into(),
+        "2026-10-31T10:00:00Z".into(), "f.xlsx".into(), "s".into(), "1".into(), sha, "COMPLETA".into(),
+        "cal-1".into(), "2026-10-15".into(), "INFORME_PROYECTADO".into(), "PENDIENTE".into(), "VERIFICADA".into(), "{}".into(), "{}".into(),
+    ];
+    let consultas = vec![
+        serde_json::json!({
+            "query_id": "q-seg-c", "source_system": "RUS", "screen": "seguimiento", "tab": "Cumplimiento",
+            "court_code": "T1", "court_name": "Juzgado de Concepción", "modality_code": "1", "coverage": "COMPLETA",
+            "captured_at": "2026-10-31T10:00:00Z", "filters_json": "{}",
+            "expected_pages": "1", "saved_pages": "1", "period_from": "", "period_to": "",
+            "time_zone": "America/Santiago", "history_complete": "false", "institutional_verified": "false", "error": ""
+        }),
+        serde_json::json!({
+            "query_id": "q-seg-e", "source_system": "RUS", "screen": "seguimiento", "tab": "Espera",
+            "court_code": "T1", "court_name": "Juzgado de Concepción", "modality_code": "1", "coverage": "VACIA_COMPROBADA",
+            "captured_at": "2026-10-31T10:00:00Z", "filters_json": "{}",
+            "expected_pages": "1", "saved_pages": "1", "period_from": "", "period_to": "",
+            "time_zone": "America/Santiago", "history_complete": "false", "institutional_verified": "false", "error": ""
+        }),
+        serde_json::json!({
+            "query_id": "q-bit-10", "source_system": "RUS", "screen": "bitacoras", "tab": "Cumplimiento",
+            "court_code": "T1", "court_name": "Juzgado de Concepción", "modality_code": "1", "coverage": "COMPLETA",
+            "captured_at": "2026-10-31T10:00:00Z",
+            "filters_json": r#"{"remote_identity":{"source_system":"RUS","court_code":"T1","cause_id":"c-10","ingreso_id":"ing-10"}}"#,
+            "expected_pages": "1", "saved_pages": "1", "period_from": "", "period_to": "",
+            "time_zone": "America/Santiago", "history_complete": "false", "institutional_verified": "false", "error": ""
+        }),
+        serde_json::json!({
+            "query_id": "q-bit-20", "source_system": "RUS", "screen": "bitacoras", "tab": "Cumplimiento",
+            "court_code": "T1", "court_name": "Juzgado de Concepción", "modality_code": "1", "coverage": "COMPLETA",
+            "captured_at": "2026-10-31T10:00:00Z",
+            "filters_json": r#"{"remote_identity":{"source_system":"RUS","court_code":"T1","cause_id":"c-20","ingreso_id":"ing-20"}}"#,
+            "expected_pages": "1", "saved_pages": "1", "period_from": "", "period_to": "",
+            "time_zone": "America/Santiago", "history_complete": "false", "institutional_verified": "false", "error": ""
+        }),
+        serde_json::json!({
+            "query_id": "q-cal-10", "source_system": "RUS", "screen": "calendario_ingreso", "tab": "Cumplimiento",
+            "court_code": "T1", "court_name": "Juzgado de Concepción", "modality_code": "1", "coverage": "COMPLETA",
+            "captured_at": "2026-10-31T10:00:00Z", "filters_json": "{}",
+            "expected_pages": "1", "saved_pages": "1", "period_from": "", "period_to": "",
+            "time_zone": "America/Santiago", "history_complete": "false", "institutional_verified": "false", "error": ""
+        }),
+    ];
+    let ruta_zip = dir.join("paquete_mejoras.zip");
+    std::fs::write(&ruta_zip, construir_zip(
+        &[("registros", REG_ENC, vec![reg1, reg2]), ("bitacoras", BIT_ENC, vec![bit1, bit2]), ("calendarios", CAL_ENC, vec![cal1])],
+        consultas,
+        vec![],
+        "cap-m",
+    )).unwrap();
+
+    let insumos = corrida::cargar(&Fuentes { base: ruta_base, capturas: vec![ruta_zip], legado: None, control_previo: None }).unwrap();
+    let c = corrida::evaluar(&insumos, corte(), &Operador::default()).unwrap();
+
+    // 1. Persona Egresada ausente: eliminada de CUMPLIMIENTO y movida a c.eliminados.
+    assert_eq!(c.filas.len(), 2);
+    assert!(c.eliminados.iter().any(|e| e.hoja_origen == "CUMPLIMIENTO" && e.celdas.iter().any(|v| v.texto() == "Persona Egresada")));
+
+    // 2. Regla N por RIT (P=CAUTELAR con alerta, X=DEFINITIVA en conflicto -> Revisar).
+    let f1 = c.filas.iter().find(|f| f.valores[&Columna::Nombre].texto() == "Persona Cautelar").unwrap();
+    let f2 = c.filas.iter().find(|f| f.valores[&Columna::Nombre].texto() == "Persona Definitiva").unwrap();
+    assert_eq!(f1.valores[&Columna::TipoMedida].texto(), "CAUTELAR");
+    assert!(c.alertas.iter().any(|a| a.codigo == "REVISAR_N" && a.destino == Some((f1.estado, f1.fila))));
+    assert_eq!(f2.valores[&Columna::TipoMedida].texto(), "CAUTELAR");
+    let dec_n2 = c.decisiones.iter().find(|d| d.destino == (f2.estado, f2.fila) && d.campo == "N").unwrap();
+    assert_eq!((dec_n2.resultado.accion, dec_n2.resultado.propuesto.texto().as_str()), (Accion::Revisar, "DEFINITIVA"));
+
+    // 3. Autocompletado silencioso en fila existente (Sexo, Nacionalidad, 80 BIS NO->SI, Curador).
+    assert_eq!(f1.valores[&Columna::Sexo].texto(), "FEMENINO");
+    assert_eq!(f1.valores[&Columna::Nacionalidad].texto(), "CHILENA");
+    assert_eq!(f1.valores[&Columna::Ochenta].texto(), "SI");
+    assert_eq!(f1.valores[&Columna::Curador].texto(), "PROGRAMA MI ABOGADO");
+
+    // 4. Q se actualiza aplicando SI (f1) y NO (f2) con alerta de cambio; hoja NNA con Orden de Busqueda depura f2 y f3!
+    assert_eq!(f1.valores[&Columna::Orden].texto(), "SI");
+    assert_eq!(f2.valores[&Columna::Orden].texto(), "NO");
+    let (ord, _) = c.ordenes.as_ref().unwrap();
+    assert_eq!(ord.filas.len(), 2, "solo encabezado + Persona Cautelar con Q=SI: {:?}", ord.filas);
+    assert_eq!(ord.filas[1][0].texto(), "1", "renumerado secuencial");
+    assert_eq!(ord.filas[1][3].texto(), "Persona Cautelar");
+    assert_eq!(c.eliminados.iter().filter(|e| e.hoja_origen == "NNA con Orden de Busqueda").count(), 2);
+
+    // 5. Extractos, señales y gestión (medida vencida/próxima, calendario pendiente, 18 años en <=90d).
+    assert!(!c.extractos_evidencia.get(&(f1.estado, f1.fila)).unwrap().is_empty());
+    assert!(c.senales_bitacora.get(&(f1.estado, f1.fila)).unwrap().iter().any(|s| s.etiqueta == "Prórroga" || s.etiqueta == "Fuga / Abandono"));
+    assert!(c.gestion.iter().any(|g| g.categoria == "Informe vencido"));
+    assert!(c.gestion.iter().any(|g| g.categoria == "Medida vencida"));
+    assert!(c.gestion.iter().any(|g| g.categoria == "Medida por vencer (<=30d)"));
+    assert!(c.gestion.iter().any(|g| g.categoria == "Próxima mayoría de edad (<=90d)"));
+
+    // 6. Overrides del operador en N y Q.
+    use informe_residencia::valor::Valor;
+    let mut op = Operador::default();
+    op.ajustes.insert((corrida::id_ajuste_fila(f2), "N".into()), (Valor::Texto("DEFINITIVA".into()), "Verificado en causa".into()));
+    op.ajustes.insert((corrida::id_ajuste_fila(f1), "Q".into()), (Valor::Texto("NO".into()), "Sin efecto reciente".into()));
+    let c2 = corrida::evaluar(&insumos, corte(), &op).unwrap();
+    let f2_adj = c2.filas.iter().find(|f| f.valores[&Columna::Nombre].texto() == "Persona Definitiva").unwrap();
+    let f1_adj = c2.filas.iter().find(|f| f.valores[&Columna::Nombre].texto() == "Persona Cautelar").unwrap();
+    assert_eq!(f2_adj.valores[&Columna::TipoMedida].texto(), "DEFINITIVA");
+    assert_eq!(f1_adj.valores[&Columna::Orden].texto(), "NO");
+    assert_eq!(c2.ordenes.as_ref().unwrap().0.filas.len(), 1, "sin Q=SI solo queda el encabezado");
 }

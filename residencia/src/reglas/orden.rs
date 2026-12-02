@@ -435,18 +435,52 @@ pub fn resolver(c: &Contexto, a: &Analisis, persona: &str, base: &Valor, es_alta
         r.propuesto = si();
         if !plena {
             r = r.con_alerta(format!(
-                "Orden abierta detectada sin cobertura completa hasta el corte; se marca SI por precaución. {}",
+                "Orden abierta detectada sin cobertura completa hasta el corte; se marca SI por precaución — revisar el cambio. {}",
                 a.cobertura
+            ));
+        } else if base_norm != "SI" {
+            r = r.con_alerta(format!(
+                "Cambio aplicado en Q («{}» → SI): orden abierta al corte ({}); revisar el cambio.",
+                base.texto(),
+                cita(&o.orden)
             ));
         }
         r.con_fuentes([o.orden.fuente.clone()])
     } else if let Some(o) = propias.iter().find(|o| !matches!(o.estado, Estado::Cerrada { .. })) {
-        let (propuesto, motivo) = match &o.estado {
-            Estado::Propuesta { cierre } => (no(), format!("Cierre dudoso por cercanía de {}: {}.", cita(&o.orden), cita(cierre))),
-            Estado::Conflicto { motivo } => (Valor::Vacio, format!("Orden en conflicto, {}: {motivo}", cita(&o.orden))),
-            _ => (si(), format!("Posible orden vigente sin cobertura que acredite su vigencia: {}. {}", cita(&o.orden), a.cobertura)),
+        let r = match &o.estado {
+            Estado::Propuesta { cierre } => {
+                let motivo = format!("Cierre por cercanía de {}: {}.", cita(&o.orden), cita(cierre));
+                if base_norm == "NO" {
+                    let mut r = Resultado::conservar(base, REGLA, motivo);
+                    r.propuesto = no();
+                    r.con_alerta(format!("Cierre por cercanía ({}) confirma NO; revisar.", cita(cierre)))
+                } else {
+                    Resultado::escribir(base, no(), REGLA, motivo).con_alerta(format!(
+                        "Cambio aplicado en Q («{}» → NO) por cierre cercano ({}); revisar el cambio.",
+                        base.texto(),
+                        cita(cierre)
+                    ))
+                }
+            }
+            Estado::Conflicto { motivo } => {
+                Resultado::revisar(base, Valor::Vacio, REGLA, format!("Orden en conflicto, {}: {motivo}", cita(&o.orden)))
+            }
+            _ => {
+                let motivo = format!("Posible orden vigente sin cobertura que acredite su vigencia: {}. {}", cita(&o.orden), a.cobertura);
+                if base_norm == "SI" {
+                    let mut r = Resultado::conservar(base, REGLA, motivo);
+                    r.propuesto = si();
+                    r.con_alerta(format!("Posible orden vigente sin cobertura completa ({}); revisar.", cita(&o.orden)))
+                } else {
+                    Resultado::escribir(base, si(), REGLA, motivo).con_alerta(format!(
+                        "Cambio aplicado en Q («{}» → SI) sin cobertura completa ({}); revisar el cambio.",
+                        base.texto(),
+                        cita(&o.orden)
+                    ))
+                }
+            }
         };
-        Resultado::revisar(base, propuesto, REGLA, motivo).con_fuentes([o.orden.fuente.clone()])
+        r.con_fuentes([o.orden.fuente.clone()])
     } else if !sin_atribuir.is_empty() {
         let lista = sin_atribuir.iter().map(|o| cita(&o.orden)).collect::<Vec<_>>().join("; ");
         Resultado::revisar(base, Valor::Vacio, REGLA, format!("Orden sin atribución a un NNA en la causa: {lista}."))
@@ -471,16 +505,32 @@ pub fn resolver(c: &Contexto, a: &Analisis, persona: &str, base: &Valor, es_alta
             .collect();
         let motivo = format!("{}. {}", detalle.join("; "), a.cobertura);
         let conflicto = a.alertas.iter().any(|x| x.contains("contradice") || x.contains("folio que no identifica"));
-        let r = if a.suficiente && !conflicto {
+        let r = if !conflicto {
             if base_norm == "NO" {
                 let mut r = Resultado::conservar(base, REGLA, motivo);
                 r.propuesto = no();
+                if !a.suficiente {
+                    r = r.con_alerta(format!("Cierres registrados sin cobertura integral; se mantiene NO ({}).", a.cobertura));
+                }
                 r
             } else {
-                Resultado::escribir(base, no(), REGLA, motivo)
+                let r = Resultado::escribir(base, no(), REGLA, motivo);
+                if a.suficiente {
+                    r.con_alerta(format!(
+                        "Cambio aplicado en Q («{}» → NO) por cierre acreditado ({}); revisar el cambio.",
+                        base.texto(),
+                        detalle.join("; ")
+                    ))
+                } else {
+                    r.con_alerta(format!(
+                        "Cambio aplicado en Q («{}» → NO) por cierre registrado sin cobertura integral ({}); revisar el cambio.",
+                        base.texto(),
+                        a.cobertura
+                    ))
+                }
             }
         } else {
-            Resultado::revisar(base, no(), REGLA, format!("Cierres sin cobertura suficiente para escribir NO. {motivo}"))
+            Resultado::revisar(base, no(), REGLA, format!("Cierres con conflicto cronológico/folio; revisar antes de cambiar a NO. {motivo}"))
         };
         r.con_fuentes(fuentes)
     } else if base_norm == "SI" {
@@ -696,7 +746,11 @@ pub fn resolver_desde_bitacora(
         let mut r = if base_norm == "SI" {
             Resultado::conservar(base, REGLA_BITACORA, motivo)
         } else {
-            Resultado::escribir(base, si(), REGLA_BITACORA, motivo)
+            Resultado::escribir(base, si(), REGLA_BITACORA, motivo).con_alerta(format!(
+                "Cambio aplicado en Q («{}» → SI) según bitácora del Centro ({}); revisar el cambio.",
+                base.texto(),
+                cita(&o.orden)
+            ))
         };
         r.propuesto = si();
         r.cobertura = "Bitácora acreditada del Centro al corte.".into();
@@ -733,7 +787,11 @@ pub fn resolver_desde_bitacora(
             r.propuesto = no();
             r
         } else {
-            Resultado::escribir(base, no(), REGLA_BITACORA, motivo)
+            Resultado::escribir(base, no(), REGLA_BITACORA, motivo).con_alerta(format!(
+                "Cambio aplicado en Q («{}» → NO) por cierre en bitácora del Centro ({}); revisar el cambio.",
+                base.texto(),
+                detalle.join("; ")
+            ))
         };
         r.cobertura = "Bitácora acreditada del Centro al corte.".into();
         return (ctx, a, r.con_fuentes(fuentes));
@@ -745,7 +803,11 @@ pub fn resolver_desde_bitacora(
         if let Some(ult) = cierres.iter().max_by_key(|t| orden_tramite(t)) {
             let motivo = format!("Cierre consignado en bitácora acreditada del Centro: {}.", cita(ult));
             let mut r = if base_norm == "SI" {
-                Resultado::escribir(base, no(), REGLA_BITACORA, motivo)
+                Resultado::escribir(base, no(), REGLA_BITACORA, motivo).con_alerta(format!(
+                    "Cambio aplicado en Q («{}» → NO) por cierre en bitácora del Centro ({}); revisar el cambio.",
+                    base.texto(),
+                    cita(ult)
+                ))
             } else {
                 let mut r = Resultado::conservar(base, REGLA_BITACORA, motivo);
                 if base_norm == "NO" {

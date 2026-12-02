@@ -16,6 +16,14 @@ function Test-Cancelacion { if (Test-Path -LiteralPath $Cancelar) { throw 'CANCE
 function Set-Celda($celda, $valor) {
   [void]$celda.GetType().InvokeMember('Value2', [Reflection.BindingFlags]::SetProperty, $null, $celda, [object[]]@($valor))
 }
+function Set-Dato($cel, $d) {
+  switch ([string]$d.t) {
+    'fecha' { $cel.NumberFormat = 'dd-mm-yyyy'; $s = [double]$d.v; if ($libro.Date1904) { $s -= 1462 } elseif ($s -lt 61) { $s -= 1 }; Set-Celda $cel $s }
+    'numero' { if ([string]$cel.NumberFormat -eq '@') { $cel.NumberFormat = '0' }; Set-Celda $cel ([double]$d.v) }
+    'texto' { if ([string]$d.v -match '^[=+\-@]|^[\d\s.,/:-]+[kK]?$') { $cel.NumberFormat = '@' }; Set-Celda $cel ([string]$d.v) }
+    default { [void]$cel.ClearContents() }
+  }
+}
 function Get-Notas($libro) {
   $n = 0
   foreach ($nombre in $p.hojas) { $n += $libro.Worksheets.Item([string]$nombre).Comments.Count }
@@ -76,6 +84,10 @@ try {
       }
     }
   }
+  foreach ($x in $p.eliminados_origen) {
+    $hEl = $hoja[[string]$x.hoja]
+    foreach ($cm in $hEl.Comments) { if ($cm.Parent.Row -eq [int]$x.fila) { $notasAntes-- } }
+  }
   Test-Cancelacion
 
   # 1. Filas nuevas al final de los registros (lo que haya debajo se desplaza).
@@ -109,26 +121,7 @@ try {
     if ((++$n % 50) -eq 0) { Test-Cancelacion }
     $celda = $hoja[[string]$x.hoja].Cells.Item([int]$x.fila, [int]$x.col)
     if ($x.formato_solamente -and $celda.HasFormula) { continue }
-    $formato = [string]$celda.NumberFormat
-    switch ([string]$x.t) {
-      'fecha' {
-        $celda.NumberFormat = 'dd-mm-yyyy'
-        $serial = [double]$x.v
-        if ($libro.Date1904) { $serial -= 1462 }
-        elseif ($serial -lt 61) { $serial -= 1 }
-        Set-Celda $celda $serial
-      }
-      'numero' {
-        if ($formato -eq '@') { $celda.NumberFormat = '0' }
-        Set-Celda $celda ([double]$x.v)
-      }
-      'texto' {
-        # Identificadores y textos que Excel podria convertir se guardan como texto.
-        if ([string]$x.v -match '^[=+\-@]|^[\d\s.,/:-]+[kK]?$') { $celda.NumberFormat = '@' }
-        Set-Celda $celda ([string]$x.v)
-      }
-      default { [void]$celda.ClearContents() }
-    }
+    Set-Dato $celda $x
   }
   # 5. Filas trasladadas fuera de su hoja, de abajo hacia arriba.
   foreach ($x in $p.borrar) {
@@ -222,7 +215,7 @@ try {
       $ho.Visible = -1
     }
     $filasO = @($p.ordenes.filas)
-    $previasO = $ho.UsedRange.Rows.Count
+    $previasO = $ho.UsedRange.Row + $ho.UsedRange.Rows.Count - 1
     if ($filasO.Count -gt 0) {
       if ($previasO -ge 2 -and $filasO.Count -gt $previasO) {
         $modeloO = $ho.Rows.Item($previasO)
@@ -233,36 +226,29 @@ try {
       }
       for ($ri = 0; $ri -lt $filasO.Count; $ri++) {
         $filaO = @($filasO[$ri])
-        for ($ci = 0; $ci -lt $filaO.Count; $ci++) {
-          $celO = $ho.Cells.Item($ri + 1, $ci + 1)
-          $datoO = $filaO[$ci]
-          switch ([string]$datoO.t) {
-            'fecha' {
-              $celO.NumberFormat = 'dd-mm-yyyy'
-              $serial = [double]$datoO.v
-              if ($libro.Date1904) { $serial -= 1462 } elseif ($serial -lt 61) { $serial -= 1 }
-              Set-Celda $celO $serial
-            }
-            'numero' {
-              if ([string]$celO.NumberFormat -eq '@') { $celO.NumberFormat = '0' }
-              Set-Celda $celO ([double]$datoO.v)
-            }
-            'texto' {
-              if ([string]$datoO.v -match '^[=+\-@]|^[\d\s.,/:-]+[kK]?$') { $celO.NumberFormat = '@' }
-              Set-Celda $celO ([string]$datoO.v)
-            }
-            default { [void]$celO.ClearContents() }
-          }
-        }
+        for ($ci = 0; $ci -lt $filaO.Count; $ci++) { Set-Dato $ho.Cells.Item($ri + 1, $ci + 1) $filaO[$ci] }
       }
       if ($previasO -gt $filasO.Count) {
-        [void]$ho.Rows.Item("$($filasO.Count + 1):$previasO").ClearContents()
+        [void]$ho.Rows.Item("$($filasO.Count + 1):$previasO").Delete()
       }
       if ($previasO -le 1) {
         $ho.Rows.Item(1).Font.Bold = $true
         $ho.UsedRange.Columns.ColumnWidth = 18
       }
     }
+  }
+  # Hoja de registros eliminados (ausentes en paquete/consolidado o sin SI en ordenes).
+  $conEliminados = [bool]$p.eliminados
+  if ($conEliminados) {
+    $he = $libro.Worksheets.Add([Type]::Missing, $libro.Worksheets.Item($libro.Worksheets.Count))
+    $he.Name = 'Registros Eliminados'
+    $filasE = @($p.eliminados)
+    for ($ri = 0; $ri -lt $filasE.Count; $ri++) {
+      $filaE = @($filasE[$ri])
+      for ($ci = 0; $ci -lt $filaE.Count; $ci++) { Set-Dato $he.Cells.Item($ri + 1, $ci + 1) $filaE[$ci] }
+      if ($filaE.Count -gt 0 -and [string]$filaE[0].v -ceq 'HOJA ORIGEN') { $he.Rows.Item($ri + 1).Font.Bold = $true }
+    }
+    $he.UsedRange.Columns.ColumnWidth = 20
   }
   # Hoja de resumen del informe (la misma del control, sin la huella del propio informe).
   $conResumen = [bool]$p.resumen
@@ -297,13 +283,15 @@ try {
   # 8. Reapertura: hojas y notas tal como las ve Excel.
   $libro = $xl.Workbooks.Open([string]$p.copia, 0, $true)
   $conOrdenes = [int][bool]$p.ordenes
-  $esperadas = 2 + $conOrdenes + [int][bool]$p.resumen
+  $conElim = [int][bool]$p.eliminados
+  $esperadas = 2 + $conOrdenes + $conElim + [int][bool]$p.resumen
   if ($libro.Worksheets.Count -ne $esperadas) { throw "El operativo no quedo con $esperadas hojas." }
   for ($i = 0; $i -lt 2; $i++) {
     if ($libro.Worksheets.Item($i + 1).Name -cne [string]$p.hojas[$i]) { throw 'El orden de las hojas operativas no es el esperado.' }
   }
   if ($p.ordenes -and $libro.Worksheets.Item(3).Name -cne $nombreOrdenes) { throw 'Falta la hoja de ordenes.' }
-  if ($p.resumen -and $libro.Worksheets.Item(3 + $conOrdenes).Name -cne 'Resumen') { throw 'Falta la hoja Resumen.' }
+  if ($p.eliminados -and $libro.Worksheets.Item(3 + $conOrdenes).Name -cne 'Registros Eliminados') { throw 'Falta la hoja Registros Eliminados.' }
+  if ($p.resumen -and $libro.Worksheets.Item(3 + $conOrdenes + $conElim).Name -cne 'Resumen') { throw 'Falta la hoja Resumen.' }
   $notasDespues = Get-Notas $libro
   if ($notasDespues -ne $notasAntes) { throw "El numero de notas cambio de $notasAntes a $notasDespues." }
   $version = [string]$xl.Version

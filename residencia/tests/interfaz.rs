@@ -164,3 +164,19 @@ fn importar_resume_las_consultas_y_deja_los_botones_a_la_vista() {
     assert!(h.query_by_label("Calcular vista previa").is_some());
     assert!(h.query_by_label("Cargar y comprobar").is_some());
 }
+
+#[test]
+fn revisar_y_exportar_muestran_vistas_nuevas_acciones_y_perfiles() {
+    let mut h = demo();
+    pulsar(&mut h, "Calcular vista previa");
+    h.get_by_label_contains("Requieren decisión");
+    h.get_by_label_contains("NNA con Orden de Busqueda");
+    h.get_by_label_contains("Registros Eliminados");
+    pulsar(&mut h, "NNA con Orden de Busqueda (1)");
+    h.get_by_label_contains("registros activos con Q=SI");
+    pulsar(&mut h, "Registros Eliminados (0)");
+    h.get_by_label_contains("No hay registros eliminados");
+    pulsar(&mut h, "3 · Exportar");
+    h.get_by_label_contains("Perfil del libro operativo");
+    h.get_by_label_contains("Envío institucional limpio");
+}

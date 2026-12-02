@@ -18,26 +18,32 @@ impl App {
                 ui.heading(format!("Corte: {}", dmy(c.corte)));
                 ui.add_space(6.0);
                 egui::Grid::new("conteos").striped(true).show(ui, |ui| {
-                    for t in ["Hoja", "Base", "Altas", "Entran", "Salen", "Final"] {
+                    for t in ["Hoja", "Base", "Altas", "Entran", "Salen", "Elim.", "Final"] {
                         ui.strong(t);
                     }
                     ui.end_row();
                     for r in &c.recuentos {
                         ui.label(r.estado.titulo());
-                        for n in [r.base, r.altas, r.entrantes, r.salientes, r.finales] {
+                        for n in [r.base, r.altas, r.entrantes, r.salientes, r.eliminadas, r.finales] {
                             ui.label(n.to_string());
                         }
                         ui.end_row();
                     }
                 });
                 ui.add_space(6.0);
-                let campos: Vec<String> = ["H", "I", "R", "Q", "V", "W"]
+                let campos: Vec<String> = ["H", "I", "N", "R", "Q", "V", "W"]
                     .iter()
                     .map(|campo| format!("{campo}: {}", c.decisiones.iter().filter(|d| d.campo == *campo && d.resultado.cambia()).count()))
                     .collect();
                 ui.label(format!("Celdas modificadas · {}", campos.join(" · ")));
                 let con_si = c.filas.iter().filter(|f| f.valores.get(&Columna::Orden).is_some_and(|v| crate::texto::normalizar(&v.texto()) == "SI")).count();
-                ui.label(format!("Filas con SI en orden de búsqueda: {con_si}"));
+                let n_ordenes = c.ordenes.as_ref().map_or(0, |(a, _)| a.filas.len().saturating_sub(1));
+                ui.label(format!(
+                    "Filas con SI en orden de búsqueda: {con_si} · NNA con Orden de Busqueda: {n_ordenes} · Registros Eliminados: {} · Alertas gestión: {} · Ajustes manuales: {}",
+                    c.eliminados.len(),
+                    c.gestion.len(),
+                    self.operador.ajustes.len()
+                ));
                 ui.label(
                     RichText::new(format!(
                         "Pendientes: {} alertas y {} registros sin vincular. Exportar no resuelve ninguna: quedan en el control.",
@@ -45,6 +51,18 @@ impl App {
                         c.pendientes.len()
                     ))
                     .color(p.amber),
+                );
+                ui.add_space(6.0);
+                ui.strong("Perfil del libro operativo");
+                ui.radio_value(
+                    &mut self.perfil,
+                    crate::salida::PerfilEntrega::RevisionInterna,
+                    "Revisión interna (incluye Registros Eliminados, Resumen y columna REGLA ALERTA COLOR)",
+                );
+                ui.radio_value(
+                    &mut self.perfil,
+                    crate::salida::PerfilEntrega::EnvioLimpio,
+                    "Envío institucional limpio (solo CUMPLIMIENTO, ESPERA y NNA con Orden de Busqueda)",
                 );
                 ui.separator();
                 ui.add_enabled_ui(!self.ocupado(), |ui| {
@@ -94,6 +112,7 @@ impl App {
         let corte = corrida.corte;
         let operador = self.operador.clone();
         let confirmado = self.fecha_corte().filter(|_| self.confirmado);
+        let perfil = self.perfil;
         self.lanzar(ctx, "Exportando", move |avance, cancelar| {
             Resultado::Exportado((|| {
                 // Se vuelve a leer: lo exportado corresponde a los archivos tal como están ahora.
@@ -105,6 +124,7 @@ impl App {
                 let opciones = Opciones {
                     cancelar,
                     progreso: Some(Box::new(move |etapa| avance(etapa.titulo().to_owned()))),
+                    perfil,
                 };
                 salida::exportar(&insumos, &c, confirmado, &destino, &opciones)
             })())

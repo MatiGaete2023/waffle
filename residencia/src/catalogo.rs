@@ -112,6 +112,14 @@ impl Catalogo {
         self.conflictos.iter().cloned().collect()
     }
 
+    pub fn nombres_residencias(&self) -> Vec<String> {
+        let mut nombres: Vec<String> =
+            self.mapa.values().map(|r| r.nombre.clone()).filter(|n| !n.trim().is_empty()).collect();
+        nombres.sort();
+        nombres.dedup();
+        nombres
+    }
+
     /// `None` ante empate, poca similitud o residencia desconocida.
     pub fn resolver(&self, derivacion: &str) -> Option<&Residencia> {
         let clave = self.clave_canonica(derivacion);
