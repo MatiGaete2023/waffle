@@ -753,10 +753,11 @@ pub(super) fn ejecutar_dinamico(
                         }
                         let item = cola.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
                         let Some(item) = item else { break };
-                        if !primera_en_tab && !solicitud.opciones.pausa.is_zero() {
-                            if lote::pausa(solicitud.opciones.pausa, solicitud.cancelar, "Descarga cancelada.").is_err() {
-                                break;
-                            }
+                        if !primera_en_tab
+                            && !solicitud.opciones.pausa.is_zero()
+                            && lote::pausa(solicitud.opciones.pausa, solicitud.cancelar, "Descarga cancelada.").is_err()
+                        {
+                            break;
                         }
                         primera_en_tab = false;
                         let mini_plan = PlanLote {
