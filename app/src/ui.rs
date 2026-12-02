@@ -30,7 +30,7 @@ pub enum Vista {
 pub(crate) const VISTAS: [(Vista, &str, &str); 9] = [
     (Vista::Descargador, "↓", "Descargador"),
     (Vista::Meta4, "📅", "Meta 4"),
-    (Vista::Trabajo, "🗂", "Trabajo"),
+    (Vista::Trabajo, "📋", "Trabajo"),
     (Vista::Correos, "✉", "Correos"),
     (Vista::Resoluciones, "⚖", "Resoluciones"),
     (Vista::Resultados, "📊", "Resultados"),
@@ -1810,11 +1810,11 @@ impl App {
         let mut reintentar_guardar = false;
         let mut ir_ayuda = false;
         egui::TopBottomPanel::bottom("estado_global")
-            .exact_height(28.0)
+            .exact_height(36.0)
             .frame(
                 egui::Frame::new()
                     .fill(p.panel)
-                    .inner_margin(egui::Margin::symmetric(14, 3))
+                    .inner_margin(egui::Margin::symmetric(14, 4))
                     .stroke(egui::Stroke::new(1.0_f32, p.border)),
             )
             .show(ctx, |ui| {
@@ -1829,7 +1829,7 @@ impl App {
                     } else if sin_guardar {
                         ui.label(RichText::new("● Cambios sin guardar").size(12.0).color(p.amber));
                     } else {
-                        ui.label(RichText::new("✓ Guardado").size(12.0).color(p.green));
+                        ui.label(RichText::new("✔ Guardado").size(12.0).color(p.green));
                     }
                     if let Some(estado) = job_activo.as_deref().or(descarga_activa) {
                         ui.separator();
@@ -2019,7 +2019,7 @@ impl App {
             theme::card(p).show(ui, |ui| {
                 ui.set_max_width(620.0);
                 ui.vertical_centered(|ui| {
-                    ui.label(RichText::new("🗂").size(42.0).color(p.accent));
+                    ui.label(RichText::new("📋").size(42.0).color(p.accent));
                     ui.label(RichText::new("Abre un Excel de RUS o un paquete CSMP").size(22.0).strong());
                     ui.label(RichText::new("Puedes abrir los .xls de SITFA (también HTML o XML), .xlsx, .xlsm y paquetes ZIP del Descargador. Flow propone observaciones con las reglas de Laja, Mulchén y Tomé.").color(p.muted));
                     ui.add_space(12.0);
@@ -2307,11 +2307,11 @@ impl App {
                 self.marcar_sucio();
             }
         }
-        let ancho_det = (ui.available_width() * 0.34).clamp(330.0, 520.0);
+        let ancho_det = (ui.available_width() * 0.35).clamp(395.0, 520.0);
         egui::SidePanel::right("panel_detalle")
             .resizable(true)
             .default_width(ancho_det)
-            .min_width(320.0)
+            .min_width(340.0)
             .max_width(640.0)
             .show_separator_line(false)
             .frame(egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 0, top: 0, bottom: 0 }))
@@ -3180,7 +3180,7 @@ impl App {
                                             let ancho = col_widths.get(c).copied().unwrap_or(135.0);
                                             correo_editado |= ui.add(egui::TextEdit::singleline(v).id_source(("nomina", j, k, c)).desired_width(ancho).font(egui::TextStyle::Small)).changed();
                                         }
-                                        if ui.small_button("✕").on_hover_text("Quitar fila de la nómina").clicked() {
+                                        if ui.small_button("×").on_hover_text("Quitar fila de la nómina").clicked() {
                                             quitar = Some(k);
                                         }
                                         ui.end_row();
@@ -3192,7 +3192,7 @@ impl App {
                                 n.rows.remove(k);
                                 n.incluir.remove(k);
                             }
-                            if ui.small_button("＋ Agregar fila").clicked() {
+                            if ui.small_button("+ Agregar fila").clicked() {
                                 correo_editado = true;
                                 n.rows.push(vec![String::new(); n.headers.len()]);
                                 n.incluir.push(true);

@@ -124,11 +124,22 @@ fn cargar_fuentes_nativas(ctx: &egui::Context) {
         &["/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"]
     };
     let mut cambio = false;
+    let mut insert_idx = 0usize;
     if let Some(bytes) = candidatos_prop.iter().find_map(|p| std::fs::read(p).ok()) {
         defs.font_data.insert("sistema_prop".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
         if let Some(fam) = defs.families.get_mut(&egui::FontFamily::Proportional) {
-            fam.insert(0, "sistema_prop".into());
+            fam.insert(insert_idx, "sistema_prop".into());
+            insert_idx += 1;
             cambio = true;
+        }
+    }
+    if cfg!(target_os = "windows") {
+        if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\seguisym.ttf") {
+            defs.font_data.insert("sistema_sym".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+            if let Some(fam) = defs.families.get_mut(&egui::FontFamily::Proportional) {
+                fam.insert(insert_idx, "sistema_sym".into());
+                cambio = true;
+            }
         }
     }
     if let Some(bytes) = candidatos_mono.iter().find_map(|p| std::fs::read(p).ok()) {
