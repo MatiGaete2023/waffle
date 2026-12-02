@@ -105,6 +105,44 @@ impl eframe::App for FlowApp {
     }
 }
 
+/// Carga fuentes nativas del sistema operativo (Segoe UI / Consolas en Windows) con respaldo limpio
+/// a las fuentes embebidas de egui para símbolos y emojis.
+fn cargar_fuentes_nativas(ctx: &egui::Context) {
+    let mut defs = egui::FontDefinitions::default();
+    let candidatos_prop: &[&str] = if cfg!(target_os = "windows") {
+        &[r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\arial.ttf"]
+    } else if cfg!(target_os = "macos") {
+        &["/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/Helvetica.ttc"]
+    } else {
+        &["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]
+    };
+    let candidatos_mono: &[&str] = if cfg!(target_os = "windows") {
+        &[r"C:\Windows\Fonts\consola.ttf"]
+    } else if cfg!(target_os = "macos") {
+        &["/System/Library/Fonts/SFNSMono.ttf"]
+    } else {
+        &["/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"]
+    };
+    let mut cambio = false;
+    if let Some(bytes) = candidatos_prop.iter().find_map(|p| std::fs::read(p).ok()) {
+        defs.font_data.insert("sistema_prop".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+        if let Some(fam) = defs.families.get_mut(&egui::FontFamily::Proportional) {
+            fam.insert(0, "sistema_prop".into());
+            cambio = true;
+        }
+    }
+    if let Some(bytes) = candidatos_mono.iter().find_map(|p| std::fs::read(p).ok()) {
+        defs.font_data.insert("sistema_mono".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+        if let Some(fam) = defs.families.get_mut(&egui::FontFamily::Monospace) {
+            fam.insert(0, "sistema_mono".into());
+            cambio = true;
+        }
+    }
+    if cambio {
+        ctx.set_fonts(defs);
+    }
+}
+
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if let Some(destino) = autodiagnostico::ruta_desde_argumentos(&args) {
@@ -144,7 +182,8 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Flow",
         options,
-        Box::new(move |_cc| {
+        Box::new(move |cc| {
+            cargar_fuentes_nativas(&cc.egui_ctx);
             let mut app = ui::App::new(screenshot);
             if let Some(p) = abrir {
                 app.abrir_externo(p);

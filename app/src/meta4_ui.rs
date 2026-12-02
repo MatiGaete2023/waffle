@@ -333,14 +333,18 @@ impl Meta4Vista {
     pub fn mostrar(&mut self, ui: &mut Ui, p: &Pal) {
         self.recibir();
         let ctx = ui.ctx().clone();
-        ui.add_space(8.0);
-        ui.label(RichText::new("Meta 4 · registros y bitácoras").size(20.0).strong());
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Meta 4 · registros y bitácoras").size(22.0).strong().color(p.text));
+            theme::shield_badge(ui, p.green, "🛡 Solo lectura local · Carpeta nueva en cada ejecución", p.dark);
+        });
         ui.label(
-            RichText::new("Lee los lotes del Descargador y arma la planilla del mes. No se conecta a SITFA ni a RUS; cada ejecución crea una carpeta nueva.")
+            RichText::new("Lee los lotes del Descargador y arma la planilla del mes. No se conecta a SITFA ni a RUS.")
+                .size(12.8)
                 .color(p.muted),
         );
         ui.add_space(10.0);
         theme::card(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
             theme::seccion(ui, p, "Lotes de registros");
             ui.label(RichText::new("Espera y Cumplimiento de FAE y Residencia, descargados con el Descargador (carpeta con resumen.json).").color(p.muted));
             egui::ScrollArea::vertical().id_salt("lotes de meta 4").max_height(120.0).show(ui, |ui| {
@@ -415,8 +419,18 @@ impl Meta4Vista {
         });
         ui.add_space(8.0);
         theme::card(p).show(ui, |ui| {
-            theme::seccion(ui, p, "Alcance de ingresos acreditado del lote (Descargador)");
-            ui.label("Este alcance describe los ingresos consultados; no es el período de observaciones de Meta 4.");
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                theme::seccion(ui, p, "Alcance de ingresos acreditado del lote (Descargador)");
+                if !self.lotes.is_empty() {
+                    if sin_acreditar(&self.alcance_ingresos) {
+                        theme::shield_badge(ui, p.amber, "⚠ Sin acreditar", p.dark);
+                    } else {
+                        theme::shield_badge(ui, p.green, "✔ Alcance acreditado", p.dark);
+                    }
+                }
+            });
+            ui.label(RichText::new("Este alcance describe los ingresos consultados; no es el período de observaciones de Meta 4.").color(p.muted).size(12.5));
             if !self.lotes.is_empty() {
                 for alcance in &self.alcance_ingresos {
                     ui.label(RichText::new(format!("{} · {}", etiqueta_alcance(alcance), alcance.carpeta.display()))
@@ -427,7 +441,7 @@ impl Meta4Vista {
                     ui.checkbox(&mut self.aceptar_sin_acreditar, "Continuar expresamente sin acreditar el alcance de ingresos");
                 }
             } else {
-                ui.label("Agrega un lote para consultar su alcance de ingresos.");
+                ui.label(RichText::new("Agrega un lote para consultar su alcance de ingresos.").color(p.muted));
             }
             ui.separator();
             theme::seccion(ui, p, "Bitácoras, período y tribunales");

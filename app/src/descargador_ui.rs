@@ -1296,6 +1296,37 @@ impl Ejecucion {
             }
         });
         if !self.filas.is_empty() {
+            let n_ok = self.filas.iter().filter(|f| f.estado == EstadoFila::Lista).count();
+            let n_vacia = self.filas.iter().filter(|f| f.estado == EstadoFila::Vacia).count();
+            let n_curso = self.filas.iter().filter(|f| f.estado == EstadoFila::EnCurso).count();
+            theme::card_subtle(p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    theme::seccion(ui, p, "Mapa de avance por consulta");
+                    ui.label(RichText::new(format!("● {n_ok} listas")).size(11.5).color(p.green));
+                    if n_curso > 0 {
+                        ui.label(RichText::new(format!("● {n_curso} en curso")).size(11.5).color(p.accent));
+                    }
+                    if n_vacia > 0 {
+                        ui.label(RichText::new(format!("● {n_vacia} sin registros")).size(11.5).color(p.muted));
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                    for fila in &self.filas {
+                        let color = match fila.estado {
+                            EstadoFila::Lista => p.green,
+                            EstadoFila::EnCurso => p.accent,
+                            EstadoFila::Vacia => p.gray,
+                        };
+                        let (rect, resp) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                        ui.painter().rect_filled(rect, 3.0, color);
+                        resp.on_hover_text(format!("{}\n{}", fila.etiqueta, fila.detalle));
+                    }
+                });
+            });
+            ui.add_space(4.0);
             let row_h = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
             egui::ScrollArea::vertical()
                 .id_salt("avance del lote")
@@ -1627,12 +1658,20 @@ impl Descargador {
         let terminada = self.ejecucion.terminada();
         self.resultados.ofrecer(ui.ctx(), terminada);
 
-        theme::titulo(
-            ui,
-            p,
-            "Descargador",
-            "Perfiles de consulta desde Chrome o un catálogo JSON",
+        let (chrome_ok, chrome_lbl) = self.estado_barra();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Descargador").size(22.0).strong().color(p.text));
+            theme::status_pill(ui, if chrome_ok { p.green } else { p.gray }, chrome_lbl, p, p.dark);
+            if let Some(act) = self.activo_barra() {
+                theme::shield_badge(ui, p.accent, &format!("⏳ {act}"), p.dark);
+            }
+        });
+        ui.label(
+            RichText::new("Centro de misión · perfiles de consulta desde Chrome o catálogo JSON · cola dinámica y recuperación de lotes grandes.")
+                .size(12.8)
+                .color(p.muted),
         );
+        ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             theme::segmented_tab(ui, &mut self.tab, TabDescargador::Alcance, "1. Conexión y Alcance", p);
             theme::segmented_tab(ui, &mut self.tab, TabDescargador::Ejecucion, "2. Ejecución y Paquete", p);
