@@ -90,10 +90,12 @@ fn p16_el_control_conserva_auxiliares_y_permite_reconstruir_cada_decision() {
     salida_control::escribir(&insumos, &c, "ENTREGA-1", "Operativo.xlsx", "abc", &ruta).unwrap();
     let nombres = hojas(&ruta);
     for hoja in ["Resumen", "Cobertura", "Cambios", "Cotejos", "Alertas", "Órdenes", "NNA con Orden de Busqueda",
-        "RES-CUPOS-M.EDAD-EMB. PEND", "Vínculos", "Inventario órdenes", "Campos sin destino"]
+        "RES-CUPOS-M.EDAD-EMB. PEND", "Equivalencias", "Vínculos", "Inventario órdenes", "Campos sin destino"]
     {
         assert!(nombres.iter().any(|n| n == hoja), "{hoja}: {nombres:?}");
     }
+    let eq = tabla(&ruta, "Equivalencias");
+    assert!(eq.iter().any(|f| f.iter().any(|c| c.contains("RTA - RESIDENCIA DE VIDA FAMILIAR PARA ADOLESCENTE"))), "{eq:?}");
     let base = dato("plantilla_ficticia.xlsx");
     for hoja in ["NNA con Orden de Busqueda", "RES-CUPOS-M.EDAD-EMB. PEND"] {
         assert_eq!(tabla(&ruta, hoja), tabla(&base, hoja), "{hoja}");
@@ -155,7 +157,7 @@ fn p15_p18_entrega_el_par_sin_tocar_originales_y_versiona() {
     let e = salida::exportar(&insumos, &c, Some(corte()), &destino, &Opciones::default()).unwrap();
     assert_eq!(huella(&dato("plantilla_ficticia.xlsx")), original);
     assert_eq!(e.carpeta.file_name().unwrap(), "Residencia_20261031");
-    assert_eq!(hojas(&e.operativo), ["CUMPLIMIENTO", "ESPERA", "Resumen"]);
+    assert_eq!(hojas(&e.operativo), ["CUMPLIMIENTO", "ESPERA", "NNA con Orden de Busqueda", "Resumen"]);
     let resumen = tabla(&e.operativo, "Resumen");
     let campo = |c: &str| resumen.iter().find(|f| f[0] == c).unwrap_or_else(|| panic!("{c}"))[1].clone();
     assert_eq!((campo("Corte confirmado").as_str(), campo("Filas con SI en Q").as_str()), ("31-10-2026", "2"));
@@ -165,14 +167,18 @@ fn p15_p18_entrega_el_par_sin_tocar_originales_y_versiona() {
     let cumplimiento = tabla(&e.operativo, "CUMPLIMIENTO");
     let a2 = fila_con(&cumplimiento, "FICHA-ingreso-A2");
     assert_eq!(
-        ["ORDEN DE BÚSQUEDA", "MEDIDA AMBULATORIA", "ÚLTIMA REVISIÓN CSMP", "FECHA NACIMIENTO", "EDAD", "OBSERVACIÓN MANUAL"].map(a2),
-        ["SI", "SI", "30-10-2026", "01-11-2010", "15", "Dato manual de A2: ñandú"]
+        ["ORDEN DE BÚSQUEDA", "MEDIDA AMBULATORIA", "ÚLTIMA REVISIÓN CSMP", "FECHA NACIMIENTO", "EDAD", "OBSERVACIÓN MANUAL", "REGLA ALERTA COLOR"].map(a2),
+        ["SI", "SI", "30-10-2026", "01-11-2010", "15", "Dato manual de A2: ñandú", "Rojo · Q=SI (Orden de búsqueda vigente acreditada al corte)"]
     );
+    let b1 = fila_con(&cumplimiento, "FICHA-ingreso-B1");
+    assert_eq!(b1("REGLA ALERTA COLOR"), "");
     let espera = tabla(&e.operativo, "ESPERA");
     let a1 = fila_con(&espera, "FICHA-ingreso-A1");
     assert_eq!(a1("ÚLTIMA REVISIÓN CSMP"), "22-10-2026");
     assert_eq!(a1("JUSTIFICACIÓN ESPERA"), "Justificación ficticia de espera de A1");
     assert_eq!(a1("CÓDIGO MEJOR NIÑEZ"), "000001");
+    assert_eq!(a1("REGLA ALERTA COLOR"), "Rojo · Q=SI (Orden de búsqueda vigente acreditada al corte)");
+    assert_eq!(tabla(&e.operativo, "NNA con Orden de Busqueda"), tabla(&e.control, "NNA con Orden de Busqueda"));
     let notas = partes(&e.operativo, "xl/comments");
     assert!(notas.contains("Nota ficticia de A1") && notas.contains("Nota ficticia de A2"));
     // Resaltado por formato condicional propio (dos filas), sin tocar el formato base.
@@ -214,9 +220,11 @@ fn p17_el_segundo_mes_revalida_por_claves_aunque_reordenen_filas() {
     assert_eq!(a2.valores[&Columna::Revision].texto(), "30-10-2026");
     let dos = salida::exportar(&insumos, &c, Some(corte()), &destino, &Opciones::default()).unwrap();
     assert_eq!(partes(&dos.operativo, "xl/worksheets/sheet").matches("residencia:orden").count(), 2, "sin resaltados acumulados");
+    assert_eq!(tabla(&dos.operativo, "CUMPLIMIENTO")[0].len(), tabla(&uno.operativo, "CUMPLIMIENTO")[0].len(), "no duplica columna de regla alerta");
     for hoja in ["NNA con Orden de Busqueda", "RES-CUPOS-M.EDAD-EMB. PEND"] {
         assert_eq!(tabla(&dos.control, hoja), tabla(&uno.control, hoja), "{hoja} pervive desde el control");
     }
+    assert_eq!(tabla(&dos.operativo, "NNA con Orden de Busqueda"), tabla(&dos.control, "NNA con Orden de Busqueda"));
     assert!(partes(&dos.operativo, "xl/comments").contains("Nota ficticia de A1"));
 }
 

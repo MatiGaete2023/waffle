@@ -2,9 +2,9 @@
 
 use super::escribir_valor;
 use crate::corrida::{Corrida, Insumos};
-use crate::entrada::control::{INVENTARIO, RESUMEN, SIN_DESTINO, VINCULOS};
+use crate::entrada::control::{EQUIVALENCIAS, INVENTARIO, RESUMEN, SIN_DESTINO, VINCULOS};
 use crate::entrada::plantilla::{es_hoja_catalogo, es_hoja_ordenes, rejilla, Columna};
-use crate::texto::{normalizar, nombre as nombre_cotejo};
+use crate::texto::{normalizar, nombre as nombre_cotejo, rut_utilizable, EQUIVALENCIAS_INTEGRADAS};
 use crate::valor::Valor;
 use calamine::{open_workbook_auto, Reader};
 use rust_xlsxwriter::{Color, Format, Workbook, XlsxError};
@@ -71,24 +71,73 @@ fn fila_manual(c: &Corrida, nombre: &str, rit: &str) -> String {
     let Some((ordenes, _)) = &c.ordenes else { return String::new() };
     let nombre = nombre_cotejo(nombre);
     let rit = normalizar(rit);
-    if nombre.is_empty() {
+    let rut_persona = c
+        .filas
+        .iter()
+        .find(|f| nombre_cotejo(&f.valores.get(&Columna::Nombre).map(Valor::texto).unwrap_or_default()) == nombre)
+        .and_then(|f| f.valores.get(&Columna::Rut))
+        .map(|v| rut_utilizable(&v.texto()))
+        .unwrap_or_default();
+    if nombre.is_empty() && rut_persona.is_empty() {
         return String::new();
     }
+    let enc_idx = ordenes
+        .filas
+        .iter()
+        .take(10)
+        .position(|f| {
+            f.iter().any(|v| {
+                matches!(
+                    normalizar(&v.texto()).as_str(),
+                    "NOMBRE NNA" | "NOMBRE" | "RUT NNA" | "RUT"
+                )
+            })
+        })
+        .unwrap_or(0);
+    let titulos: Vec<String> = ordenes
+        .filas
+        .get(enc_idx)
+        .map(|f| f.iter().map(|v| normalizar(&v.texto())).collect())
+        .unwrap_or_default();
+    let col = |candidatos: &[&str]| titulos.iter().position(|t| candidatos.contains(&t.as_str()));
+    let c_nom = col(&["NOMBRE NNA", "NOMBRE", "NOMBRE DEL NNA"]);
+    let c_rut = col(&["RUT NNA", "RUT", "RUT DEL NNA"]);
+    let c_ritp = col(&["RIT P", "RIT CAUSA P"]);
+    let c_ritx = col(&["RIT X", "RIT CAUSA X"]);
     ordenes
         .filas
         .iter()
         .enumerate()
-        .skip(1)
+        .skip(enc_idx + 1)
         .filter(|(_, f)| {
-            f.iter().any(|v| nombre_cotejo(&v.texto()) == nombre) && (rit.is_empty() || f.iter().any(|v| normalizar(&v.texto()) == rit))
+            let rut_match = !rut_persona.is_empty()
+                && c_rut
+                    .and_then(|j| f.get(j))
+                    .is_some_and(|v| rut_utilizable(&v.texto()) == rut_persona);
+            let nom_match = !nombre.is_empty()
+                && c_nom.map_or_else(
+                    || f.iter().any(|v| nombre_cotejo(&v.texto()) == nombre),
+                    |j| f.get(j).is_some_and(|v| nombre_cotejo(&v.texto()) == nombre),
+                );
+            let rit_match = rit.is_empty()
+                || match (c_ritp, c_ritx) {
+                    (None, None) => f.iter().any(|v| normalizar(&v.texto()) == rit),
+                    _ => [c_ritp, c_ritx]
+                        .into_iter()
+                        .flatten()
+                        .any(|j| f.get(j).is_some_and(|v| normalizar(&v.texto()) == rit)),
+                };
+            rut_match || (nom_match && rit_match)
         })
         .map(|(i, _)| (i + 1).to_string())
         .collect::<Vec<_>>()
         .join(", ")
 }
 
+type HojaValores = (String, Vec<Vec<Valor>>);
+
 /// Hojas de la base que no son operativas ni las dos auxiliares: el operativo no las lleva y aquí se conservan.
-fn otras_hojas(insumos: &Insumos) -> Result<Vec<(String, Vec<Vec<Valor>>)>, String> {
+fn otras_hojas(insumos: &Insumos) -> Result<Vec<HojaValores>, String> {
     let mut libro = open_workbook_auto(&insumos.base.ruta).map_err(|e| format!("No se pudo releer la base: {e}"))?;
     let mut salida = Vec::new();
     for nombre in libro.sheet_names() {
@@ -120,7 +169,7 @@ pub fn escribir(
 
 /// Filas de la hoja Resumen, comunes al control y al informe. El informe no puede traer su propia huella.
 pub fn resumen(c: &Corrida, entrega: &str, operativo: &str, huella_operativo: Option<&str>, huella_base: &str) -> Vec<Vec<Valor>> {
-    let con_si = c.filas.iter().filter(|f| f.valores.get(&Columna::Orden).is_some_and(|v| v.texto().trim().eq_ignore_ascii_case("SI"))).count();
+    let con_si = c.filas.iter().filter(|f| f.valores.get(&Columna::Orden).is_some_and(|v| normalizar(&v.texto()) == "SI")).count();
     let ingresos = c.filas.iter().filter_map(|f| f.clave.as_ref()).collect::<BTreeSet<_>>().len();
     let ruts: Vec<String> = c
         .filas
@@ -242,11 +291,20 @@ fn armar(
     }
     for (nombre, filas) in otras {
         // Una hoja heredada no puede llamarse como una de este control.
-        let reservado = [RESUMEN, "Cobertura", "Cambios", "Cotejos", "Alertas", "Órdenes", VINCULOS, INVENTARIO, SIN_DESTINO];
+        let reservado = [RESUMEN, "Cobertura", "Cambios", "Cotejos", "Alertas", "Órdenes", VINCULOS, INVENTARIO, SIN_DESTINO, EQUIVALENCIAS];
         if !reservado.iter().any(|r| normalizar(r) == normalizar(nombre)) {
             auxiliar(libro, nombre, filas)?;
         }
     }
+
+    let mut eq_filas: Vec<Vec<Valor>> = EQUIVALENCIAS_INTEGRADAS
+        .iter()
+        .map(|(v, e)| vec![t(*v), t(*e), t("INTEGRADA")])
+        .collect();
+    for (v, e) in &c.equivalencias {
+        eq_filas.push(vec![t(v.clone()), t(e.clone()), t("USUARIO")]);
+    }
+    tabla(libro, EQUIVALENCIAS, &["VARIANTE", "RESIDENCIA EQUIVALENTE", "ORIGEN"], &eq_filas)?;
 
     let vinculos: Vec<Vec<Valor>> = c
         .vinculos

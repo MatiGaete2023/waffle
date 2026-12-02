@@ -203,6 +203,10 @@ fn p14_residencias_equivalentes_y_nombres_sin_parentesis() {
     igual("RFA- Residencia Familiar AADD Chacabuco", "RFA Chacabuco");
     igual("RFA Residencia Familiar ADD Chacabuco", "RFA Chacabuco");
     igual("RFA residencia Familiar AADD Adolescencia Maipu", "RFA Maipú");
+    igual(
+        "RTA - RESIDENCIA DE VIDA FAMILIAR PARA ADOLESCENTE",
+        "RTA - RESIDENCIA DE VIDA FAMILIAR PARA ADOLESCENTES",
+    );
     assert_ne!(texto::residencia("RFA Maipú"), texto::residencia("RFA Chacabuco"));
     assert_ne!(texto::residencia("CREAD Arrullo"), texto::residencia("CTD Otro"));
     assert_eq!(texto::sin_parentesis("  Juan  (Pedro) Pérez (apodo (x))  "), "Juan Pérez");

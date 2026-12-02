@@ -34,6 +34,29 @@ fn causa_de(f: Fila<'_>) -> Causa {
     (f.get("source_system").into(), f.get("court_code").into(), f.get("cause_id").into())
 }
 
+fn campo_raw(raw_json: &str, claves: &[&str]) -> String {
+    let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(raw_json) else {
+        return String::new();
+    };
+    for clave in claves {
+        let buscada = crate::texto::normalizar(clave);
+        if let Some((_, v)) = obj.iter().find(|(k, _)| crate::texto::normalizar(k) == buscada) {
+            if let Some(s) = v.as_str() {
+                let s = s.trim();
+                if !s.is_empty() {
+                    return s.to_owned();
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+fn es_observacion_vacia(s: &str) -> bool {
+    let s = s.trim();
+    s.is_empty() || s.chars().all(|c| matches!(c, '-' | '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}' | '\u{2212}') || c.is_whitespace())
+}
+
 /// Personas verificadas de cada causa, con todos sus nombres.
 pub fn personas(i: &Importacion) -> BTreeMap<Causa, Vec<Persona>> {
     let mut salida: BTreeMap<Causa, BTreeSet<(String, String)>> = BTreeMap::new();
@@ -42,10 +65,7 @@ pub fn personas(i: &Importacion) -> BTreeMap<Causa, Vec<Persona>> {
             if r.get("identity_status") != "VERIFICADA" || r.get("person_id").is_empty() {
                 continue;
             }
-            let nombre = serde_json::from_str::<Value>(r.get("raw_json"))
-                .ok()
-                .and_then(|v| v["NOMBRE"].as_str().map(str::to_owned))
-                .unwrap_or_default();
+            let nombre = campo_raw(r.get("raw_json"), &["NOMBRE", "NOMBRE NNA"]);
             salida.entry(causa_de(r)).or_default().insert((r.get("person_id").into(), nombre));
         }
     }
@@ -77,11 +97,11 @@ pub fn historia(i: &Importacion, causa: &Causa, corte: NaiveDate) -> Option<Hist
             }
             let extremo = |k: &str, columna: &str| dia(filtro["ventana"][k].as_str().unwrap_or(q.get(columna)));
             let (desde, hasta) = (extremo("desde", "period_from"), extremo("hasta", "period_to"));
-            if !matches!(q.get("coverage"), "COMPLETA" | "PARCIAL") || desde.is_some_and(|d| corte < d) {
+            if !matches!(q.get("coverage"), "COMPLETA" | "PARCIAL" | "VACIA_COMPROBADA") || desde.is_some_and(|d| corte < d) {
                 motivos.push(format!("{nombre}: lectura {} no utilizable al corte.", q.get("coverage")));
                 continue;
             }
-            let completa = q.get("coverage") == "COMPLETA";
+            let completa = matches!(q.get("coverage"), "COMPLETA" | "VACIA_COMPROBADA");
             let integral = q.get("history_complete") == "true";
             if let Some(hasta) = hasta {
                 // Una historia integral sin inicio declarado cubre todo lo anterior.
@@ -92,7 +112,8 @@ pub fn historia(i: &Importacion, causa: &Causa, corte: NaiveDate) -> Option<Hist
             }
             for t in f.captura.filas("historia_tramites").filter(|t| t.get("query_id") == q.get("query_id")) {
                 let Some(fecha) = dia(t.get("event_at")) else { continue };
-                let descripcion = t.get("description").trim();
+                let desc_raw = campo_raw(t.get("raw_json"), &["Desc. Trámite"]);
+                let descripcion = if desc_raw.is_empty() { t.get("description").trim().to_owned() } else { desc_raw };
                 if t.get("scope") != "CAUSA"
                     || t.get("identity_status") != "CAUSA"
                     || causa_de(t) != *causa
@@ -105,7 +126,7 @@ pub fn historia(i: &Importacion, causa: &Causa, corte: NaiveDate) -> Option<Hist
                 let nuevo = Tramite {
                     fecha,
                     folio: t.get("folio").trim().into(),
-                    descripcion: descripcion.into(),
+                    descripcion,
                     referencia: t.get("reference").into(),
                     fuente: format!("{nombre} · historia_tramites {}", t.get("event_id")),
                 };
@@ -187,7 +208,12 @@ pub fn bitacoras(i: &Importacion, ingresos: &[ClaveIngreso], corte: NaiveDate) -
             if !dia(e.get("captured_at")).is_some_and(|d| d <= corte) {
                 continue;
             }
-            if e.get("identity_status") == "VERIFICADA" && revision.acredita_centro(e) {
+            if es_observacion_vacia(e.get("text")) {
+                continue;
+            }
+            let acreditada = e.get("identity_status") == "VERIFICADA"
+                && (revision.acredita_centro(e) || (e.get("origin") == "CENTRO" && e.get("origin_verified") == "true"));
+            if acreditada {
                 b.intervenciones.push(Intervencion { fecha, fuente: format!("{} · bitacoras {}", f.nombre, e.get("event_id")) });
             } else if !(e.get("origin") == "OTRO" && e.get("origin_verified") == "true") {
                 b.inciertas += 1;
@@ -196,8 +222,16 @@ pub fn bitacoras(i: &Importacion, ingresos: &[ClaveIngreso], corte: NaiveDate) -
     }
     for (k, b) in salida.iter_mut() {
         b.intervenciones.sort_by(|a, z| (a.fecha, &a.fuente).cmp(&(z.fecha, &z.fuente)));
-        // El mismo evento en dos capturas cuenta una vez.
-        let identificador = |x: &Intervencion| x.fuente.rsplit(' ').next().unwrap_or_default().to_owned();
+        // El mismo evento en dos capturas cuenta una vez (incluyendo diary-{qi}-{entry_id}).
+        let identificador = |x: &Intervencion| -> String {
+            let id = x.fuente.rsplit(' ').next().unwrap_or_default();
+            if let Some(resto) = id.strip_prefix("diary-") {
+                if let Some((_, entry)) = resto.split_once('-') {
+                    return entry.to_owned();
+                }
+            }
+            id.to_owned()
+        };
         b.intervenciones.dedup_by(|a, z| a.fecha == z.fecha && identificador(a) == identificador(z));
         let respuesta = i.cobertura(&Pregunta::Bitacora(k.clone()), corte);
         b.completa = respuesta.estado >= Cobertura::VaciaComprobada && !advertidas.contains(k);

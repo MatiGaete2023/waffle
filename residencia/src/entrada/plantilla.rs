@@ -42,7 +42,7 @@ columnas! {
     Ochenta => "80 BIS", Curador => "CURADOR", Orden => "ORDEN DE BÚSQUEDA",
     FichaIndividual => "FECHA FICHA INDIVIDUAL", TipoMedida => "TIPO MEDIDA", Adopcion => "ADOPCIÓN / SUSCEPTIBILIDAD",
     RitA => "RIT CAUSA A", Ambulatoria => "MEDIDA AMBULATORIA", Revision => "ÚLTIMA REVISIÓN CSMP",
-    PreEgreso => "PRE EGRESO", Justificacion => "JUSTIFICACIÓN ESPERA",
+    PreEgreso => "PRE EGRESO", Justificacion => "JUSTIFICACIÓN ESPERA", ReglaAlerta => "REGLA ALERTA COLOR",
 }
 
 impl Columna {
@@ -62,7 +62,7 @@ impl Columna {
             _ if tiene("UBICACION") => Ubicacion,
             _ if tiene("TRIBUNAL") => Tribunal,
             _ if es(&["RIT CAUSA A", "RIT A"]) => RitA,
-            _ if es(&["RIT", "RIT CAUSA", "RIT CAUSA P", "RIT P"]) => Rit,
+            _ if es(&["RIT", "RIT CAUSA", "RIT CAUSA P", "RIT P", "RIT X", "RIT CAUSA X"]) => Rit,
             _ if tiene("RUT") => Rut,
             _ if es(&["NOMBRE", "NOMBRE NNA", "NOMBRE DEL NNA", "NOMBRE COMPLETO", "NOMBRE COMPLETO NNA"]) => Nombre,
             _ if tiene("NACIMIENTO") || es(&["F NAC", "FEC NAC"]) => Nacimiento,
@@ -81,6 +81,7 @@ impl Columna {
             _ if tiene("ADOPCION") || tiene("SUSCEPTIB") => Adopcion,
             _ if tiene("PRE EGRESO") || tiene("PREEGRESO") => PreEgreso,
             _ if tiene("JUSTIFICACION") => Justificacion,
+            _ if (tiene("REGLA") && tiene("ALERTA")) || es(&["ALERTA COLOR", "MOTIVO ALERTA COLOR"]) => ReglaAlerta,
             _ => return None,
         })
     }

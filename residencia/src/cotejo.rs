@@ -59,12 +59,15 @@ fn coincide_exacto(a: &Identidad, b: &Identidad) -> bool {
         && igual(&a.residencia, &b.residencia)
 }
 
+type Candidata = (Vec<IdFila>, Option<f64>, Vec<&'static str>);
+type ReglaParcial = (&'static str, fn(&Identidad, &Identidad) -> bool);
+
 /// `fijos`: enlaces ya decididos (operador o entrega anterior), por índice de fuente.
 pub fn cotejar(filas: &[(IdFila, Identidad)], fuentes: &[Identidad], fijos: &BTreeMap<usize, Enlace>) -> Vec<Enlace> {
     let mut resultado: Vec<Option<Enlace>> = (0..fuentes.len()).map(|i| fijos.get(&i).cloned()).collect();
     let mut usadas: BTreeSet<IdFila> = fijos.values().filter_map(Enlace::fila).collect();
     // Candidatas exactas u ortográficas de cada fuente pendiente.
-    let mut candidatas: BTreeMap<usize, (Vec<IdFila>, Option<f64>, Vec<&'static str>)> = BTreeMap::new();
+    let mut candidatas: BTreeMap<usize, Candidata> = BTreeMap::new();
     for (i, f) in fuentes.iter().enumerate().filter(|(i, _)| resultado[*i].is_none()) {
         let mut motivos = Vec::new();
         let exactas: Vec<&(IdFila, Identidad)> = filas
@@ -148,7 +151,7 @@ pub fn cotejar(filas: &[(IdFila, Identidad)], fuentes: &[Identidad], fijos: &BTr
             Enlace::Ambiguo(c, "empate: varias filas o varios registros compiten".into())
         } else {
             // Coincidencias parciales, en el orden del comparador anterior.
-            let reglas: [(&str, fn(&Identidad, &Identidad) -> bool); 5] = [
+            let reglas: [ReglaParcial; 5] = [
                 ("RUT y nombre", |a, b| igual(&a.rut, &b.rut) && igual(&a.nombre, &b.nombre)),
                 ("RUT y tribunal", |a, b| igual(&a.rut, &b.rut) && igual(&a.tribunal, &b.tribunal)),
                 ("nombre y tribunal", |a, b| igual(&a.nombre, &b.nombre) && igual(&a.tribunal, &b.tribunal)),
@@ -170,7 +173,7 @@ pub fn cotejar(filas: &[(IdFila, Identidad)], fuentes: &[Identidad], fijos: &BTr
                         m.dedup();
                         format!("coincidencia parcial por {nombre} ({})", m.join(", "))
                     };
-                    (!halladas.is_empty()).then(|| Enlace::Ambiguo(halladas, detalle))
+                    (!halladas.is_empty()).then_some(Enlace::Ambiguo(halladas, detalle))
                 })
                 .unwrap_or(Enlace::SinCandidatos)
         });

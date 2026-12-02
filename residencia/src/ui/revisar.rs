@@ -1,13 +1,14 @@
 //! Paso 2: altas, traslados y diferencias; antes, propuesta, resultado y evidencia de cada caso.
 
 use super::theme::Pal;
-use super::{App, Filtro, Paso};
-use crate::corrida::{Color, Corrida, FilaSalida, Vinculo};
+use super::{App, FilaIndice, Filtro, Paso};
+use crate::corrida::{Color, FilaSalida, Vinculo};
 use crate::decision::Accion;
 use crate::entrada::plantilla::{Columna, Estado};
 use crate::texto::normalizar;
 use egui::{Context, RichText, Ui};
 use egui_extras::{Column, TableBuilder};
+use std::collections::BTreeMap;
 
 fn texto(f: &FilaSalida, c: Columna) -> String {
     f.valores.get(&c).map(|v| v.texto()).unwrap_or_default()
@@ -26,8 +27,8 @@ fn destino(f: &FilaSalida) -> (Estado, u32) {
 }
 
 /// Estado de la orden en palabras: el color nunca es la única señal.
-fn situacion_orden(c: &Corrida, f: &FilaSalida) -> &'static str {
-    let revisar = c.decisiones.iter().any(|d| d.destino == destino(f) && d.campo == "Q" && d.resultado.accion == Accion::Revisar);
+fn situacion_orden(indice: &BTreeMap<(Estado, u32), FilaIndice>, f: &FilaSalida) -> &'static str {
+    let revisar = indice.get(&destino(f)).is_some_and(|x| x.q_revisar);
     if revisar {
         "Orden por revisar"
     } else if f.motivos_color.iter().any(|m| m == "ORDEN VIGENTE") {
@@ -41,37 +42,30 @@ fn situacion_orden(c: &Corrida, f: &FilaSalida) -> &'static str {
     }
 }
 
-fn incompleta(c: &Corrida, f: &FilaSalida) -> bool {
-    c.decisiones.iter().any(|d| {
-        d.destino == destino(f)
-            && matches!(d.campo.as_str(), "Q" | "V" | "W")
-            && (d.resultado.cobertura.contains("insuficiente")
-                || d.resultado.motivo.contains("Ninguna fuente")
-                || d.resultado.motivo.contains("no está completa")
-                || d.resultado.alertas.iter().any(|a| a.contains("cobertura")))
-    })
-}
-
 impl App {
     /// Índices de las filas que pasan los filtros.
     pub fn filas_visibles(&self) -> Vec<usize> {
         let Some(c) = &self.corrida else { return Vec::new() };
         let busqueda = normalizar(&self.revision.texto);
+        let indice = &self.revision.indice;
         c.filas
             .iter()
             .enumerate()
             .filter(|(_, f)| self.revision.hoja.is_none_or(|h| h == f.estado))
             .filter(|(_, f)| busqueda.is_empty() || normalizar(&f.etiqueta).contains(&busqueda))
-            .filter(|(_, f)| match self.revision.filtro {
-                Filtro::Todas => true,
-                Filtro::Altas => movimiento(f) == "Alta",
-                Filtro::Traslados => movimiento(f) == "Traslado",
-                Filtro::ConCambios => c.decisiones.iter().any(|d| d.destino == destino(f) && d.resultado.cambia()),
-                Filtro::ConAlertas => c.alertas.iter().any(|a| a.destino == Some(destino(f))),
-                Filtro::OrdenVigente => situacion_orden(c, f) == "Orden vigente",
-                Filtro::CierrePorRevisar => situacion_orden(c, f) == "Orden por revisar",
-                Filtro::SinAntecedentes => incompleta(c, f),
-                Filtro::SoloInforme => f.color == Some(Color::SoloInforme),
+            .filter(|(_, f)| {
+                let info = indice.get(&destino(f)).copied().unwrap_or_default();
+                match self.revision.filtro {
+                    Filtro::Todas => true,
+                    Filtro::Altas => movimiento(f) == "Alta",
+                    Filtro::Traslados => movimiento(f) == "Traslado",
+                    Filtro::ConCambios => info.cambia,
+                    Filtro::ConAlertas => info.con_alerta,
+                    Filtro::OrdenVigente => situacion_orden(indice, f) == "Orden vigente",
+                    Filtro::CierrePorRevisar => situacion_orden(indice, f) == "Orden por revisar",
+                    Filtro::SinAntecedentes => info.incompleta,
+                    Filtro::SoloInforme => f.color == Some(Color::SoloInforme),
+                }
             })
             .map(|(i, _)| i)
             .collect()
@@ -155,7 +149,7 @@ impl App {
                         let posicion = fila.index();
                         let f = &c.filas[visibles[posicion]];
                         fila.set_selected(posicion == self.revision.seleccion);
-                        let situacion = situacion_orden(c, f);
+                        let situacion = situacion_orden(&self.revision.indice, f);
                         let color = match situacion {
                             "Orden vigente" => p.red,
                             "" => p.text,
@@ -201,6 +195,9 @@ impl App {
             });
             for m in &f.motivos_color {
                 ui.label(RichText::new(m).strong().color(p.amber));
+            }
+            if !f.regla_alerta.is_empty() {
+                ui.label(RichText::new(format!("Regla color: {}", f.regla_alerta)).color(p.muted));
             }
             let alertas: Vec<_> = c.alertas.iter().filter(|a| a.destino == Some(destino(f))).collect();
             if !alertas.is_empty() {

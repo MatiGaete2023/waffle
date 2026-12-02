@@ -69,10 +69,10 @@ pub fn similitud(a: &str, b: &str) -> f64 {
         // Bloque común más largo; ante empate, el que empieza antes en `a` y luego en `b`.
         let (mut i, mut j, mut k) = (0, 0, 0);
         let mut previo = vec![0usize; b.len() + 1];
-        for x in 0..a.len() {
+        for (x, &ca) in a.iter().enumerate() {
             let mut actual = vec![0usize; b.len() + 1];
-            for y in 0..b.len() {
-                if a[x] == b[y] {
+            for (y, &cb) in b.iter().enumerate() {
+                if ca == cb {
                     let n = previo[y] + 1;
                     actual[y + 1] = n;
                     if n > k {
@@ -133,8 +133,20 @@ pub fn es_marcador(s: &str) -> bool {
     )
 }
 
-/// Clave de una residencia con las equivalencias de nombres: CREAD = CTD y las variantes de RFA
-/// («RFA Residencia Familiar AADD Chacabuco» = «RFA Chacabuco»).
+/// Equivalencias integradas en código (para mostrarlas en la hoja `Equivalencias` del control).
+pub const EQUIVALENCIAS_INTEGRADAS: &[(&str, &str)] = &[
+    ("CREAD Lactantes Arrullo", "CTD Lactantes Arrullo"),
+    ("RFA- Residencia Familiar AADD Chacabuco", "RFA Chacabuco"),
+    ("RFA Residencia Familiar ADD Chacabuco", "RFA Chacabuco"),
+    ("RFA residencia Familiar AADD Adolescencia Maipu", "RFA Maipú"),
+    (
+        "RTA - RESIDENCIA DE VIDA FAMILIAR PARA ADOLESCENTE",
+        "RTA - RESIDENCIA DE VIDA FAMILIAR PARA ADOLESCENTES",
+    ),
+];
+
+/// Clave de una residencia con las equivalencias de nombres: CREAD = CTD, las variantes de RFA
+/// («RFA Residencia Familiar AADD Chacabuco» = «RFA Chacabuco») y RTA («... ADOLESCENTE» = «... ADOLESCENTES»).
 pub fn residencia(s: &str) -> String {
     let n = normalizar(s);
     let mut t: Vec<&str> = n.split(' ').filter(|p| !p.is_empty()).collect();
@@ -143,6 +155,13 @@ pub fn residencia(s: &str) -> String {
         Some("RFA") => {
             let resto = t[1..].iter().copied().filter(|p| !matches!(*p, "RESIDENCIA" | "FAMILIAR" | "AADD" | "ADD" | "ADOLESCENCIA"));
             return std::iter::once("RFA").chain(resto).collect::<Vec<_>>().join(" ");
+        }
+        Some("RTA") => {
+            for token in &mut t[1..] {
+                if *token == "ADOLESCENTE" {
+                    *token = "ADOLESCENTES";
+                }
+            }
         }
         _ => {}
     }

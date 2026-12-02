@@ -4,6 +4,16 @@
 Reglas de negocio: [plan](Plan_ejecucion_Informe_Residencia.md). Reglas del repositorio: [`AGENTS.md`](../../AGENTS.md).
 Guía de uso y pruebas: [`residencia/docs/operacion.md`](../../residencia/docs/operacion.md).
 
+## Actualización · correcciones y optimizaciones (2 de diciembre de 2026)
+
+Se aplicaron correcciones y optimizaciones sobre `residencia/`:
+- **1A (Bitácoras / `W`):** `evidencia::bitacoras` acredita por fila toda entrada con `identity_status = VERIFICADA`, `origin = CENTRO`, `origin_verified = true`, fecha válida `<= corte` y texto en `<Observación Centro>` no vacío ni marcador (`---`), sin bloquear `W` por advertencias ajenas (ej. respuesta/fecha del Tribunal). Se ignoran filas sin texto en `<Observación Centro>`.
+- **2B (Equivalencias):** `texto::residencia` unifica `RTA - RESIDENCIA DE VIDA FAMILIAR PARA ADOLESCENTE` y `... ADOLESCENTES`. Se incorpora soporte para equivalencias configurables mediante `equivalencias_residencias.csv` junto a la base y la hoja `Equivalencias` del libro de Control.
+- **3A (Regla de alerta de color):** Se agrega/reutiliza al final de `CUMPLIMIENTO` y `ESPERA` la columna `REGLA ALERTA COLOR` explicando la regla aplicada (rojo `Q=SI` acreditado/heredado y/o amarillo `SOLO EN INFORME`), evitando duplicar columnas en meses siguientes.
+- **4A (`Desc. Trámite` y `raw_json`):** `evidencia::historia` prioriza `raw_json["Desc. Trámite"]`, acepta `VACIA_COMPROBADA`, y `evidencia::personas` / `waffle::faltantes` leen `raw_json` sin sensibilidad a mayúsculas/tildes (`"Nombre"`, `"Fec. Nacimiento"`). `orden.rs` asocia `Pide cuenta búsqueda` a la orden correspondiente y tolera paréntesis y `"Sí"`/`"Si"`.
+- **5C (`NNA con Orden de Busqueda`):** Nuevo módulo `ordenes_hoja.rs` que completa filas existentes (preservando `QUIÉN DILIGENCIA`, `CAUSAL`, `OBSERVACIONES` y valores previos sensibles) y agrega nuevas filas para NNA con orden vigente/detectada, incluyendo la hoja actualizada en posición 3 del Operativo además del Control.
+- **6A (`filters_json` y continuidad Mes 2):** `waffle.rs` ignora claves técnicas de ámbito en `filters_json` para reactivar `SOLO EN INFORME`; `corrida.rs` guarda `Vínculos` tras normalizar nombres y `0-0`; `operativo.ps1` escribe numeración y `REGLA ALERTA COLOR` en bloque, agrupa rangos de formato condicional y descuenta notas de columnas sin destino al trasladar; `ui/revisar.rs` pre-indexa la tabla de revisión.
+
 ## Actualización de Codex · prototipo para pruebas
 
 | Campo | Valor |

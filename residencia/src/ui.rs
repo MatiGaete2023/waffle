@@ -9,9 +9,12 @@ mod revisar;
 mod theme;
 
 use crate::corrida::{self, Corrida, Fuentes, Insumos, Operador};
+use crate::decision::Accion;
+use crate::entrada::plantilla::Estado;
 use crate::salida::Entrega;
 use chrono::NaiveDate;
 use egui::{Context, Key, RichText};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -79,6 +82,14 @@ enum Mensaje {
     Fin(Resultado),
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct FilaIndice {
+    pub cambia: bool,
+    pub con_alerta: bool,
+    pub q_revisar: bool,
+    pub incompleta: bool,
+}
+
 #[derive(Default)]
 struct Revision {
     filtro: Filtro,
@@ -89,6 +100,30 @@ struct Revision {
     autor: String,
     antecedente: String,
     candidata: Option<(String, usize)>,
+    indice: BTreeMap<(Estado, u32), FilaIndice>,
+}
+
+fn indexar_revision(c: &Corrida) -> BTreeMap<(Estado, u32), FilaIndice> {
+    let mut indice: BTreeMap<(Estado, u32), FilaIndice> = BTreeMap::new();
+    for d in &c.decisiones {
+        let e = indice.entry(d.destino).or_default();
+        e.cambia |= d.resultado.cambia();
+        e.q_revisar |= d.campo == "Q" && d.resultado.accion == Accion::Revisar;
+        if matches!(d.campo.as_str(), "Q" | "V" | "W")
+            && (d.resultado.cobertura.contains("insuficiente")
+                || d.resultado.motivo.contains("Ninguna fuente")
+                || d.resultado.motivo.contains("no está completa")
+                || d.resultado.alertas.iter().any(|a| a.contains("cobertura")))
+        {
+            e.incompleta = true;
+        }
+    }
+    for a in &c.alertas {
+        if let Some(destino) = a.destino {
+            indice.entry(destino).or_default().con_alerta = true;
+        }
+    }
+    indice
 }
 
 #[derive(Default)]
@@ -166,6 +201,7 @@ impl App {
     fn invalidar_vista(&mut self) {
         self.corrida = None;
         self.entrega = None;
+        self.revision.indice.clear();
     }
 
     fn invalidar_fuentes(&mut self) {
@@ -293,6 +329,7 @@ impl App {
         match corrida::evaluar(insumos, corte, &self.operador) {
             Ok(c) => {
                 self.revision.seleccion = self.revision.seleccion.min(c.filas.len().saturating_sub(1));
+                self.revision.indice = indexar_revision(&c);
                 self.corrida = Some(Box::new(c));
                 self.paso = Paso::Revisar;
             }

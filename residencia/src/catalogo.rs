@@ -14,11 +14,38 @@ pub struct Residencia {
 }
 
 #[derive(Default)]
-pub struct Catalogo(BTreeMap<String, Residencia>, BTreeSet<String>);
+pub struct Catalogo {
+    mapa: BTreeMap<String, Residencia>,
+    conflictos: BTreeSet<String>,
+    equivalencias: BTreeMap<String, String>,
+}
 
 impl Catalogo {
     /// La hoja de cupos manda; las residencias de las hojas principales completan las que falten.
     pub fn nuevo(auxiliar: Option<&Auxiliar>, base: &Base) -> Self {
+        Self::nuevo_con_equivalencias(auxiliar, base, &[])
+    }
+
+    pub fn nuevo_con_equivalencias(auxiliar: Option<&Auxiliar>, base: &Base, equivalencias: &[(String, String)]) -> Self {
+        let mut eq = BTreeMap::new();
+        for (variante, equivalente) in equivalencias {
+            let v = crate::texto::residencia(variante);
+            let e = crate::texto::residencia(equivalente);
+            if !v.is_empty() && !e.is_empty() && v != e {
+                eq.insert(v, e);
+            }
+        }
+        let resolver_clave = |nombre: &str| {
+            let mut actual = crate::texto::residencia(nombre);
+            for _ in 0..4 {
+                let Some(siguiente) = eq.get(&actual) else { break };
+                if siguiente == &actual {
+                    break;
+                }
+                actual = siguiente.clone();
+            }
+            actual
+        };
         let mut mapa = BTreeMap::new();
         let mut conflictos = BTreeSet::new();
         if let Some(a) = auxiliar {
@@ -38,7 +65,7 @@ impl Catalogo {
                         ubicacion: de(Columna::Ubicacion),
                         jurisdiccion: de(Columna::Jurisdiccion),
                     };
-                    let clave = crate::texto::residencia(&r.nombre);
+                    let clave = resolver_clave(&r.nombre);
                     if clave.is_empty() {
                         continue;
                     }
@@ -53,42 +80,55 @@ impl Catalogo {
         }
         for hoja in &base.hojas {
             for fila in &hoja.filas {
-                agregar(&mut mapa, Residencia {
+                let r = Residencia {
                     nombre: fila.texto(hoja, Columna::Residencia),
                     codigo: String::new(),
                     tipo: fila.texto(hoja, Columna::TipoResidencia),
                     ubicacion: fila.texto(hoja, Columna::Ubicacion),
                     jurisdiccion: fila.texto(hoja, Columna::Jurisdiccion),
-                });
+                };
+                let clave = resolver_clave(&r.nombre);
+                if !clave.is_empty() {
+                    mapa.entry(clave).or_insert(r);
+                }
             }
         }
-        Catalogo(mapa, conflictos)
+        Catalogo { mapa, conflictos, equivalencias: eq }
+    }
+
+    pub fn clave_canonica(&self, nombre: &str) -> String {
+        let mut actual = crate::texto::residencia(nombre);
+        for _ in 0..4 {
+            let Some(siguiente) = self.equivalencias.get(&actual) else { break };
+            if siguiente == &actual {
+                break;
+            }
+            actual = siguiente.clone();
+        }
+        actual
+    }
+
+    pub fn conflictos(&self) -> Vec<String> {
+        self.conflictos.iter().cloned().collect()
     }
 
     /// `None` ante empate, poca similitud o residencia desconocida.
     pub fn resolver(&self, derivacion: &str) -> Option<&Residencia> {
-        let clave = crate::texto::residencia(derivacion);
+        let clave = self.clave_canonica(derivacion);
         if clave.is_empty() {
             return None;
         }
-        if let Some(r) = self.0.get(&clave) {
-            return (!self.1.contains(&clave)).then_some(r);
+        if let Some(r) = self.mapa.get(&clave) {
+            return (!self.conflictos.contains(&clave)).then_some(r);
         }
         let mut puntajes: Vec<(f64, &Residencia)> =
-            self.0.values().map(|r| (similitud_palabras(&clave, &crate::texto::residencia(&r.nombre)), r)).collect();
+            self.mapa.values().map(|r| (similitud_palabras(&clave, &self.clave_canonica(&r.nombre)), r)).collect();
         puntajes.sort_by(|a, b| b.0.total_cmp(&a.0));
         let (mejor, residencia) = *puntajes.first()?;
         let segunda = puntajes.get(1).map_or(0.0, |p| p.0);
         (mejor >= 0.80 - 1e-9
             && mejor - segunda >= 0.20 - 1e-9
-            && !self.1.contains(&crate::texto::residencia(&residencia.nombre)))
+            && !self.conflictos.contains(&self.clave_canonica(&residencia.nombre)))
             .then_some(residencia)
-    }
-}
-
-fn agregar(mapa: &mut BTreeMap<String, Residencia>, r: Residencia) {
-    let clave = crate::texto::residencia(&r.nombre);
-    if !clave.is_empty() {
-        mapa.entry(clave).or_insert(r);
     }
 }

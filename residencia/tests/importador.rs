@@ -251,6 +251,19 @@ fn un_listado_con_filtros_no_cubre_el_listado_completo() {
     let r = i.cobertura(&listado, dia("2026-10-31"));
     assert_eq!(r.estado, Cobertura::Parcial);
     assert!(r.motivos.iter().any(|m| m.contains("filtros")), "{:?}", r.motivos);
+
+    let ambito_waffle = cambiar_consulta(
+        &espera().1,
+        "q-espera",
+        ",{},",
+        ",\"{\"\"screen\"\":\"\"seguimiento\"\",\"\"tab\"\":\"\"Espera\"\",\"\"tribunal\"\":\"\"FICTICIO\"\",\"\"modality\"\":\"\"1\"\"}\",",
+        "filters_json",
+        r#"{"screen":"seguimiento","tab":"Espera","tribunal":"FICTICIO","modality":"1"}"#,
+        "ambito",
+    );
+    let i2 = importar(&[("ambito.zip".into(), ambito_waffle)]);
+    assert!(i2.rechazadas.is_empty(), "{:?}", i2.rechazadas);
+    assert_eq!(i2.cobertura(&listado, dia("2026-10-31")).estado, Cobertura::Completa);
 }
 
 #[test]

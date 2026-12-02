@@ -56,10 +56,10 @@ ninguna alerta: quedan en el control. No abras ni cierres ventanas de Excel ocul
 
 ## Requisitos y límites
 
-- Windows y **Excel de escritorio** para exportar. Unas 300 filas con 30 traslados y 20 altas tardaron 48 s en el
-  equipo de desarrollo.
+- Windows y **Excel de escritorio** para exportar. Unas 300 filas con 30 traslados y 20 altas se exportan en bloque para mayor rapidez.
 - La exportación se detiene si la hoja está protegida, contiene una **tabla de Excel** o tiene fórmulas hacia otra hoja.
-- El operativo contiene CUMPLIMIENTO, ESPERA y Resumen. El control trae su propio Resumen, el listado de órdenes y el catálogo como valores.
+- El operativo contiene `CUMPLIMIENTO`, `ESPERA`, `NNA con Orden de Busqueda` (actualizada con los datos disponibles) y `Resumen`, además de la columna `REGLA ALERTA COLOR` al final de `CUMPLIMIENTO` y `ESPERA`. El control trae su propio `Resumen`, `Equivalencias`, el listado de órdenes y el catálogo como valores.
+- Se pueden agregar equivalencias de residencias adicionales en un archivo `equivalencias_residencias.csv` junto a la planilla base (columnas `VARIANTE,RESIDENCIA EQUIVALENTE`), o en la hoja `Equivalencias` del control del mes anterior.
 - Si una exportación se interrumpe por un cierre forzado o un corte de luz, puede quedar una carpeta
   `~residencia-…` en el destino (contiene datos personales): no es una entrega; bórrala a mano y revisa si quedó Excel abierto en el
   Administrador de tareas.

@@ -236,6 +236,7 @@ impl Captura {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn registro(&mut self, consulta: &str, tab: &str, tipo: &str, s: Sujeto, persona: (&str, &str), nacimiento: &str, edad: &str, derivacion: &str) {
         let crudo = json!({
             "RIT": "P-1-2026", "TRIBUNAL": "Juzgado Ficticio", "RUT": persona.1, "NOMBRE": persona.0,

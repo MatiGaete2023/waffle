@@ -36,7 +36,7 @@ impl App {
                     .map(|campo| format!("{campo}: {}", c.decisiones.iter().filter(|d| d.campo == *campo && d.resultado.cambia()).count()))
                     .collect();
                 ui.label(format!("Celdas modificadas · {}", campos.join(" · ")));
-                let con_si = c.filas.iter().filter(|f| f.valores.get(&Columna::Orden).is_some_and(|v| v.texto() == "SI")).count();
+                let con_si = c.filas.iter().filter(|f| f.valores.get(&Columna::Orden).is_some_and(|v| crate::texto::normalizar(&v.texto()) == "SI")).count();
                 ui.label(format!("Filas con SI en orden de búsqueda: {con_si}"));
                 ui.label(
                     RichText::new(format!(
@@ -59,7 +59,7 @@ impl App {
                             |d| d.display().to_string(),
                         ));
                     });
-                    ui.label("Se crean «Informe Residencia AAAAMMDD» y «Control Residencia AAAAMMDD» en una carpeta nueva. Requiere Excel de escritorio.");
+                    ui.label("Se crean «Informe Residencia AAAAMMDD» (CUMPLIMIENTO, ESPERA, NNA con Orden de Busqueda y Resumen) y «Control Residencia AAAAMMDD» en una carpeta nueva. Requiere Excel de escritorio.");
                     if ui.add_enabled(self.confirmado, egui::Button::new("Exportar los dos libros")).clicked() {
                         self.exportar(ctx);
                     }

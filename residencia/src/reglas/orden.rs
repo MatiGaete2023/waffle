@@ -70,6 +70,8 @@ pub struct Analizada {
     /// `None`: no se pudo atribuir a una persona.
     pub persona: Option<String>,
     pub estado: Estado,
+    /// Seguimientos «Pide cuenta búsqueda» vinculados a esta orden (no la cierran).
+    pub pide_cuenta: Vec<Tramite>,
 }
 
 pub struct Analisis {
@@ -84,6 +86,7 @@ pub struct Analisis {
 }
 
 const ORDEN: &str = "orden de busqueda";
+const PIDE_CUENTA: &str = "pide cuenta busqueda";
 const CIERRES: [&str; 2] = ["termino de busqueda", "deja sin efecto busqueda"];
 
 fn folio(t: &Tramite) -> Option<u64> {
@@ -117,7 +120,7 @@ fn mencionadas<'a>(c: &'a Contexto, t: &Tramite) -> Vec<&'a str> {
     c.personas
         .iter()
         .filter(|p| {
-            let nombre = normalizar(&p.nombre);
+            let nombre = crate::texto::nombre(&p.nombre);
             nombre.contains(' ') && texto.contains(&format!(" {nombre} "))
         })
         .map(|p| p.id.as_str())
@@ -156,11 +159,21 @@ pub fn analizar(c: &Contexto) -> Analisis {
     tramites.dedup_by(|a, b| mismo(a, b));
     let mut ordenes: Vec<Analizada> = Vec::new();
     if let Some(inv) = &c.inventario {
-        ordenes.extend(inv.abiertas.iter().map(|(p, o)| Analizada { orden: o.clone(), persona: Some(p.clone()), estado: Estado::Abierta }));
+        ordenes.extend(inv.abiertas.iter().map(|(p, o)| Analizada {
+            orden: o.clone(),
+            persona: Some(p.clone()),
+            estado: Estado::Abierta,
+            pide_cuenta: Vec::new(),
+        }));
     }
     for t in tramites.iter().filter(|t| clave_waffle(&t.descripcion) == ORDEN) {
         if !ordenes.iter().any(|o| o.orden.fecha == t.fecha && o.orden.folio == t.folio) {
-            ordenes.push(Analizada { orden: (*t).clone(), persona: atribuida(c, t), estado: Estado::Abierta });
+            ordenes.push(Analizada {
+                orden: (*t).clone(),
+                persona: atribuida(c, t),
+                estado: Estado::Abierta,
+                pide_cuenta: Vec::new(),
+            });
         }
     }
     ordenes.sort_by_key(|o| orden_tramite(&o.orden));
@@ -168,6 +181,9 @@ pub fn analizar(c: &Contexto) -> Analisis {
     let mut alertas = Vec::new();
     for cierre in tramites.iter().filter(|t| CIERRES.contains(&clave_waffle(&t.descripcion).as_str())) {
         aplicar_cierre(c, &mut ordenes, cierre, &mut alertas);
+    }
+    for pide in tramites.iter().filter(|t| clave_waffle(&t.descripcion) == PIDE_CUENTA) {
+        asociar_pide_cuenta(c, &mut ordenes, pide);
     }
 
     let hasta_corte = h.hasta.is_some_and(|x| x >= c.corte);
@@ -305,11 +321,39 @@ fn proponer(ordenes: &mut [Analizada], posibles: &[usize], cierre: &Tramite, ale
     ordenes[i].estado = Estado::Propuesta { cierre: cierre.clone() };
 }
 
+fn asociar_pide_cuenta(c: &Contexto, ordenes: &mut [Analizada], pide: &Tramite) {
+    let previas: Vec<usize> = (0..ordenes.len()).filter(|&i| posterior(pide, &ordenes[i].orden)).collect();
+    if previas.is_empty() {
+        return;
+    }
+    let citados = folios_citados(pide);
+    if !citados.is_empty() {
+        let hallada: Vec<usize> = previas.iter().copied().filter(|&i| folio(&ordenes[i].orden).is_some_and(|f| citados.contains(&f))).collect();
+        if let [i] = hallada[..] {
+            ordenes[i].pide_cuenta.push(pide.clone());
+            return;
+        }
+    }
+    let persona = atribuida(c, pide);
+    let posibles: Vec<usize> = match &persona {
+        Some(p) => previas.iter().copied().filter(|&i| ordenes[i].persona.as_ref().is_none_or(|x| x == p)).collect(),
+        None => previas,
+    };
+    let Some(maximo) = posibles.iter().map(|&i| orden_tramite(&ordenes[i].orden)).max() else {
+        return;
+    };
+    let cercanas: Vec<usize> = posibles.into_iter().filter(|&i| orden_tramite(&ordenes[i].orden) == maximo).collect();
+    if let [i] = cercanas[..] {
+        ordenes[i].pide_cuenta.push(pide.clone());
+    }
+}
+
 const REGLA: &str = "Q · orden de búsqueda";
 
 pub fn resolver(c: &Contexto, a: &Analisis, persona: &str, base: &Valor, es_alta: bool) -> Resultado {
     let si = || Valor::Texto("SI".into());
     let no = || Valor::Texto("NO".into());
+    let base_norm = normalizar(&base.texto());
     let h = &c.historia;
     let propias: Vec<&Analizada> = a.ordenes.iter().filter(|o| o.persona.as_deref() == Some(persona)).collect();
     let sin_atribuir: Vec<&Analizada> = a
@@ -331,7 +375,7 @@ pub fn resolver(c: &Contexto, a: &Analisis, persona: &str, base: &Valor, es_alta
     let mut r = if let Some(o) = propias.iter().find(|o| matches!(o.estado, Estado::Abierta) && vigente(o)) {
         acreditado = true;
         let motivo = format!("Orden abierta al corte: {}.", cita(&o.orden));
-        let mut r = if base.texto().trim() == "SI" {
+        let mut r = if base_norm == "SI" {
             Resultado::conservar(base, REGLA, motivo)
         } else {
             Resultado::escribir(base, si(), REGLA, motivo)
@@ -370,7 +414,7 @@ pub fn resolver(c: &Contexto, a: &Analisis, persona: &str, base: &Valor, es_alta
         let motivo = format!("{}. {}", detalle.join("; "), a.cobertura);
         let conflicto = a.alertas.iter().any(|x| x.contains("contradice") || x.contains("folio que no identifica"));
         let r = if a.suficiente && !conflicto {
-            if base.texto().trim() == "NO" {
+            if base_norm == "NO" {
                 let mut r = Resultado::conservar(base, REGLA, motivo);
                 r.propuesto = no();
                 r
@@ -381,7 +425,7 @@ pub fn resolver(c: &Contexto, a: &Analisis, persona: &str, base: &Valor, es_alta
             Resultado::revisar(base, no(), REGLA, format!("Cierres sin cobertura suficiente para escribir NO. {motivo}"))
         };
         r.con_fuentes(fuentes)
-    } else if base.texto().trim() == "SI" {
+    } else if base_norm == "SI" {
         Resultado::conservar(base, REGLA, "Sin orden atribuible en las fuentes.").con_alerta(format!(
             "SI heredado pendiente de verificación: el SI viene de la planilla o del listado manual, y los paquetes de este mes no muestran ninguna orden de búsqueda atribuida a esta persona ni su cierre. {} Se conserva el SI. Qué hacer: confirma en la causa si la orden sigue vigente; si ya no lo está, corrige Q a mano.",
             a.periodo

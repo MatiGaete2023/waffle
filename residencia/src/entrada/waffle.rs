@@ -338,7 +338,7 @@ impl Consulta<'_> {
         if let Some(h) = hasta.filter(|h| *h < corte) {
             limitar(format!("su período termina el {}, antes del corte.", dmy(h)));
         }
-        if matches!(pregunta, Pregunta::Listado { .. }) && self.filtros.as_object().is_some_and(|f| !f.is_empty()) {
+        if matches!(pregunta, Pregunta::Listado { .. }) && self.tiene_filtro_restrictivo() {
             limitar(format!("el listado se pidió con filtros: {}.", self.filtros));
         }
         if matches!(pregunta, Pregunta::Historia { .. }) && self.fila.get("history_complete") != "true" {
@@ -350,6 +350,36 @@ impl Consulta<'_> {
             ));
         }
         estado
+    }
+
+    fn tiene_filtro_restrictivo(&self) -> bool {
+        const CLAVES_AMBITO: [&str; 12] = [
+            "screen",
+            "tab",
+            "tribunal",
+            "tribunal_nombre",
+            "modality",
+            "modality_code",
+            "modalidad",
+            "capture_tables",
+            "meses",
+            "source_system",
+            "court_code",
+            "court_name",
+        ];
+        let Some(obj) = self.filtros.as_object() else {
+            return false;
+        };
+        obj.iter().any(|(k, v)| {
+            !CLAVES_AMBITO.contains(&k.as_str())
+                && match v {
+                    Value::Null => false,
+                    Value::String(s) => !s.trim().is_empty(),
+                    Value::Array(a) => !a.is_empty(),
+                    Value::Object(o) => !o.is_empty(),
+                    _ => true,
+                }
+        })
     }
 }
 
@@ -551,7 +581,15 @@ impl Importacion {
                     });
                 }
             }
-            if i.datos["FEC. NACIMIENTO"].as_str().is_none_or(|s| s.trim().is_empty()) {
+            let tiene_nacimiento = i.datos.as_object().is_some_and(|obj| {
+                obj.iter().any(|(k, v)| {
+                    matches!(
+                        crate::texto::normalizar(k).as_str(),
+                        "FEC NACIMIENTO" | "FECHA NACIMIENTO" | "FECHA DE NACIMIENTO"
+                    ) && v.as_str().is_some_and(|s| !s.trim().is_empty())
+                })
+            });
+            if !tiene_nacimiento {
                 salida.push(Faltante {
                     ingreso: i.clave,
                     campo: Campo::H,

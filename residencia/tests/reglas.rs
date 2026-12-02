@@ -389,3 +389,28 @@ fn el_si_heredado_se_explica_con_el_periodo_leido_y_que_hacer() {
         assert!(alerta.contains(parte), "{parte}: {alerta}");
     }
 }
+
+#[test]
+fn pide_cuenta_se_vincula_a_la_orden_sin_cerrarla_y_tolera_parentesis_y_si_con_tilde() {
+    let h = historia(
+        true,
+        vec![tr("2026-10-01", "10", ORDEN, "Respecto de Persona Ficticia A"), tr("2026-10-18", "14", PIDE_CUENTA, "folio 10")],
+    );
+    let mut ctx = Contexto {
+        corte: d(CORTE),
+        historia: h,
+        personas: vec![Persona { id: "A".into(), nombre: "Persona Ficticia A (apodo)".into() }],
+        unica_confirmada: None,
+        inventario: None,
+    };
+    let analisis = orden::analizar(&ctx);
+    assert_eq!(analisis.ordenes.len(), 1);
+    assert!(matches!(analisis.ordenes[0].estado, Estado::Abierta));
+    assert_eq!(analisis.ordenes[0].pide_cuenta.len(), 1);
+    assert_eq!(analisis.ordenes[0].pide_cuenta[0].fecha, d("2026-10-18"));
+    let res = orden::resolver(&ctx, &analisis, "A", &t("Sí"), false);
+    assert_eq!(res.accion, Accion::Conservar);
+    assert_eq!(res.aplicado.texto(), "Sí");
+    ctx.unica_confirmada = Some("A".into());
+    let _ = ctx;
+}

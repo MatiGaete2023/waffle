@@ -14,6 +14,7 @@ pub const RESUMEN: &str = "Resumen";
 pub const VINCULOS: &str = "Vínculos";
 pub const INVENTARIO: &str = "Inventario órdenes";
 pub const SIN_DESTINO: &str = "Campos sin destino";
+pub const EQUIVALENCIAS: &str = "Equivalencias";
 
 /// Datos de una fila entregada, para revalidar el vínculo el mes siguiente.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -55,8 +56,41 @@ pub struct ControlPrevio {
     pub vinculos: Vec<VinculoPrevio>,
     pub inventario: Vec<EntradaInventario>,
     pub sin_destino: Vec<CampoSinDestino>,
+    pub equivalencias: Vec<(String, String)>,
     pub ordenes: Option<Auxiliar>,
     pub catalogo: Option<Auxiliar>,
+}
+
+/// Lee pares `(variante, equivalente)` desde `equivalencias_residencias.csv` si existe junto a la base.
+pub fn leer_equivalencias_archivo(carpeta_base: &Path) -> Vec<(String, String)> {
+    let ruta = carpeta_base.join("equivalencias_residencias.csv");
+    let Ok(contenido) = std::fs::read_to_string(&ruta) else {
+        return Vec::new();
+    };
+    let contenido = contenido.strip_prefix('\u{feff}').unwrap_or(&contenido);
+    let mut salida = Vec::new();
+    for (idx, linea) in contenido.lines().enumerate() {
+        let linea = linea.trim();
+        if linea.is_empty() || linea.starts_with('#') {
+            continue;
+        }
+        let sep = if linea.contains(';') { ';' } else { ',' };
+        let partes: Vec<String> = linea
+            .split(sep)
+            .map(|p| p.trim().trim_matches('"').replace("\"\"", "\"").trim().to_owned())
+            .collect();
+        if partes.len() < 2 {
+            continue;
+        }
+        let primera = normalizar(&partes[0]);
+        if idx == 0 && matches!(primera.as_str(), "VARIANTE" | "ORIGEN") {
+            continue;
+        }
+        if !partes[0].is_empty() && !partes[1].is_empty() {
+            salida.push((partes[0].clone(), partes[1].clone()));
+        }
+    }
+    salida
 }
 
 pub fn leer(ruta: &Path) -> Result<ControlPrevio, String> {
@@ -132,6 +166,19 @@ pub fn leer(ruta: &Path) -> Result<ControlPrevio, String> {
             valor: r.get("VALOR").cloned().unwrap_or_default(),
         })
         .collect();
+    if nombres.iter().any(|n| n == EQUIVALENCIAS) {
+        for r in registros(EQUIVALENCIAS)? {
+            let origen = normalizar(&texto(&r, "ORIGEN"));
+            if origen == "INTEGRADA" {
+                continue;
+            }
+            let variante = texto(&r, "VARIANTE");
+            let equivalente = texto(&r, "RESIDENCIA EQUIVALENTE");
+            if !variante.is_empty() && !equivalente.is_empty() {
+                c.equivalencias.push((variante, equivalente));
+            }
+        }
+    }
     let mut auxiliar = |es: fn(&str) -> bool| -> Result<Option<Auxiliar>, String> {
         let Some(nombre) = nombres.iter().find(|n| es(n) && *n != INVENTARIO) else { return Ok(None) };
         Ok(Some(Auxiliar { nombre: nombre.clone(), filas: filas(nombre)? }))

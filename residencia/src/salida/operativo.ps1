@@ -48,7 +48,8 @@ try {
     try { $formulas = $h.UsedRange.SpecialCells(-4123) } catch {}
     if ($formulas) {
       foreach ($celda in $formulas.Cells) {
-        if ([string]$celda.Formula -match '!') { throw "La celda $($celda.Address($false, $false)) de $nombre tiene una formula hacia otra hoja." }
+        $sinTexto = ([string]$celda.Formula) -replace '"[^"]*"', ''
+        if ($sinTexto -match '!') { throw "La celda $($celda.Address($false, $false)) de $nombre tiene una formula hacia otra hoja." }
       }
     }
     # Retira solo los resaltados puestos por esta aplicacion.
@@ -61,6 +62,20 @@ try {
     $hoja[[string]$nombre] = $h
   }
   $notasAntes = Get-Notas $libro
+  # Notas en columnas sin destino de filas trasladadas se descartan al eliminar la fila origen.
+  foreach ($x in $p.copiar) {
+    $de = $hoja[[string]$x.de_hoja]
+    foreach ($cm in $de.Comments) {
+      $cel = $cm.Parent
+      if ($cel.Row -eq [int]$x.de_fila) {
+        $copiada = $false
+        foreach ($b in $x.bloques) {
+          if ($cel.Column -ge [int]$b.desde -and $cel.Column -le [int]$b.hasta) { $copiada = $true; break }
+        }
+        if (-not $copiada) { $notasAntes-- }
+      }
+    }
+  }
   Test-Cancelacion
 
   # 1. Filas nuevas al final de los registros (lo que haya debajo se desplaza).
@@ -120,10 +135,58 @@ try {
     Test-Cancelacion
     foreach ($f in $x.filas) { [void]$hoja[[string]$x.hoja].Rows.Item([int]$f).Delete() }
   }
+  # Numeracion correlativa en bloque.
+  foreach ($x in $p.numeracion) {
+    $h = $hoja[[string]$x.hoja]
+    $n = [int]$x.cantidad
+    if ($n -gt 0) {
+      $mat = New-Object 'object[,]' $n, 1
+      for ($i = 0; $i -lt $n; $i++) { $mat[$i, 0] = [double]($i + 1) }
+      $rango = $h.Range($h.Cells.Item([int]$x.desde, [int]$x.col), $h.Cells.Item([int]$x.desde + $n - 1, [int]$x.col))
+      $rango.NumberFormat = '0'
+      $rango.Value2 = $mat
+    }
+  }
+  # Columna con la regla aplicada para alertas de color.
+  foreach ($x in $p.columnas_alerta) {
+    $h = $hoja[[string]$x.hoja]
+    $col = [int]$x.col
+    $enc = [int]$x.encabezado_fila
+    $filasA = @($x.filas)
+    if ($x.crear) {
+      $h.Cells.Item($enc, $col - 1).Copy($h.Cells.Item($enc, $col))
+      Set-Celda $h.Cells.Item($enc, $col) ([string]$x.titulo)
+      if ($filasA.Count -gt 0) {
+        $ultimaF = [int]$filasA[$filasA.Count - 1].fila
+        $modelo = $h.Range($h.Cells.Item([int]$x.desde, $col - 1), $h.Cells.Item($ultimaF, $col - 1))
+        $dest = $h.Range($h.Cells.Item([int]$x.desde, $col), $h.Cells.Item($ultimaF, $col))
+        [void]$modelo.Copy($dest)
+        [void]$dest.ClearContents()
+        [void]$dest.ClearComments()
+      }
+      $h.Columns.Item($col).ColumnWidth = 44
+      $h.Columns.Item($col).WrapText = $true
+    }
+    if ($filasA.Count -gt 0) {
+      if ($x.contigua) {
+        $n = $filasA.Count
+        $mat = New-Object 'object[,]' $n, 1
+        for ($i = 0; $i -lt $n; $i++) { $mat[$i, 0] = [string]$filasA[$i].texto }
+        $rango = $h.Range($h.Cells.Item([int]$x.desde, $col), $h.Cells.Item([int]$x.desde + $n - 1, $col))
+        $rango.NumberFormat = '@'
+        $rango.Value2 = $mat
+      } else {
+        foreach ($fa in $filasA) {
+          $cel = $h.Cells.Item([int]$fa.fila, $col)
+          if ([string]$fa.texto -eq '') { [void]$cel.ClearContents() } else { $cel.NumberFormat = '@'; Set-Celda $cel ([string]$fa.texto) }
+        }
+      }
+    }
+  }
   # 6. Resaltados como formato condicional identificable: no alteran el formato base.
   foreach ($x in $p.colores) {
     $h = $hoja[[string]$x.hoja]
-    $rango = $h.Range($h.Cells.Item([int]$x.fila, 1), $h.Cells.Item([int]$x.fila, [int]$x.columnas))
+    $rango = $h.Range($h.Cells.Item([int]$x.desde, 1), $h.Cells.Item([int]$x.hasta, [int]$x.columnas))
     $color = if ([string]$x.color -eq 'orden') { 13421823 } else { 10092543 }
     $regla = $rango.FormatConditions.Add(2, 0, "=N(""residencia:$($x.color)"")=0")
     $regla.SetFirstPriority()
@@ -141,10 +204,65 @@ try {
       [void]$h.Range($h.Cells.Item([int]$x.encabezado, 1), $h.Cells.Item([int]$x.ultima, [int]$x.columnas)).AutoFilter()
     }
   }
-  # 7. Solo las dos hojas operativas, Cumplimiento primero.
+  # 7. Solo las hojas operativas, ordenes (si existe) y Resumen.
+  $nombreOrdenes = if ($p.ordenes) { [string]$p.ordenes.nombre } else { '' }
   for ($i = $libro.Worksheets.Count; $i -ge 1; $i--) {
     $h = $libro.Worksheets.Item($i)
-    if (-not $hoja.ContainsKey($h.Name)) { $h.Visible = -1; [void]$h.Delete() }
+    if (-not $hoja.ContainsKey($h.Name) -and $h.Name -cne $nombreOrdenes) { $h.Visible = -1; [void]$h.Delete() }
+  }
+  if ($p.ordenes) {
+    $ho = $null
+    for ($i = 1; $i -le $libro.Worksheets.Count; $i++) {
+      if ($libro.Worksheets.Item($i).Name -ceq $nombreOrdenes) { $ho = $libro.Worksheets.Item($i); break }
+    }
+    if (-not $ho) {
+      $ho = $libro.Worksheets.Add([Type]::Missing, $libro.Worksheets.Item($libro.Worksheets.Count))
+      $ho.Name = $nombreOrdenes
+    } else {
+      $ho.Visible = -1
+    }
+    $filasO = @($p.ordenes.filas)
+    $previasO = $ho.UsedRange.Rows.Count
+    if ($filasO.Count -gt 0) {
+      if ($previasO -ge 2 -and $filasO.Count -gt $previasO) {
+        $modeloO = $ho.Rows.Item($previasO)
+        for ($ri = $previasO + 1; $ri -le $filasO.Count; $ri++) {
+          [void]$modeloO.Copy($ho.Rows.Item($ri))
+          [void]$ho.Rows.Item($ri).ClearContents()
+        }
+      }
+      for ($ri = 0; $ri -lt $filasO.Count; $ri++) {
+        $filaO = @($filasO[$ri])
+        for ($ci = 0; $ci -lt $filaO.Count; $ci++) {
+          $celO = $ho.Cells.Item($ri + 1, $ci + 1)
+          $datoO = $filaO[$ci]
+          switch ([string]$datoO.t) {
+            'fecha' {
+              $celO.NumberFormat = 'dd-mm-yyyy'
+              $serial = [double]$datoO.v
+              if ($libro.Date1904) { $serial -= 1462 } elseif ($serial -lt 61) { $serial -= 1 }
+              Set-Celda $celO $serial
+            }
+            'numero' {
+              if ([string]$celO.NumberFormat -eq '@') { $celO.NumberFormat = '0' }
+              Set-Celda $celO ([double]$datoO.v)
+            }
+            'texto' {
+              if ([string]$datoO.v -match '^[=+\-@]|^[\d\s.,/:-]+[kK]?$') { $celO.NumberFormat = '@' }
+              Set-Celda $celO ([string]$datoO.v)
+            }
+            default { [void]$celO.ClearContents() }
+          }
+        }
+      }
+      if ($previasO -gt $filasO.Count) {
+        [void]$ho.Rows.Item("$($filasO.Count + 1):$previasO").ClearContents()
+      }
+      if ($previasO -le 1) {
+        $ho.Rows.Item(1).Font.Bold = $true
+        $ho.UsedRange.Columns.ColumnWidth = 18
+      }
+    }
   }
   # Hoja de resumen del informe (la misma del control, sin la huella del propio informe).
   $conResumen = [bool]$p.resumen
@@ -164,6 +282,12 @@ try {
   }
   $primera = $libro.Worksheets.Item([string]$p.hojas[0])
   if ($primera.Index -ne 1) { [void]$primera.Move($libro.Worksheets.Item(1)) }
+  $segunda = $libro.Worksheets.Item([string]$p.hojas[1])
+  if ($segunda.Index -ne 2) { [void]$segunda.Move($libro.Worksheets.Item(2)) }
+  if ($p.ordenes) {
+    $tercera = $libro.Worksheets.Item($nombreOrdenes)
+    if ($tercera.Index -ne 3) { [void]$tercera.Move($libro.Worksheets.Item(3)) }
+  }
   [void]$primera.Activate()
   try { $xl.Calculation = -4105 } catch {}
   Test-Cancelacion
@@ -172,12 +296,14 @@ try {
 
   # 8. Reapertura: hojas y notas tal como las ve Excel.
   $libro = $xl.Workbooks.Open([string]$p.copia, 0, $true)
-  $esperadas = 2 + [int][bool]$p.resumen
+  $conOrdenes = [int][bool]$p.ordenes
+  $esperadas = 2 + $conOrdenes + [int][bool]$p.resumen
   if ($libro.Worksheets.Count -ne $esperadas) { throw "El operativo no quedo con $esperadas hojas." }
-  if ($p.resumen -and $libro.Worksheets.Item(3).Name -cne 'Resumen') { throw 'Falta la hoja Resumen.' }
   for ($i = 0; $i -lt 2; $i++) {
     if ($libro.Worksheets.Item($i + 1).Name -cne [string]$p.hojas[$i]) { throw 'El orden de las hojas operativas no es el esperado.' }
   }
+  if ($p.ordenes -and $libro.Worksheets.Item(3).Name -cne $nombreOrdenes) { throw 'Falta la hoja de ordenes.' }
+  if ($p.resumen -and $libro.Worksheets.Item(3 + $conOrdenes).Name -cne 'Resumen') { throw 'Falta la hoja Resumen.' }
   $notasDespues = Get-Notas $libro
   if ($notasDespues -ne $notasAntes) { throw "El numero de notas cambio de $notasAntes a $notasDespues." }
   $version = [string]$xl.Version

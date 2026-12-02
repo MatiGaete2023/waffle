@@ -33,7 +33,7 @@ fn codificado() -> String {
     base64::engine::general_purpose::STANDARD.encode(utf16)
 }
 
-fn celda(hoja: &str, fila: u32, col: usize, v: &Valor) -> Value {
+fn valor_json(v: &Valor) -> Value {
     let (tipo, valor) = match v {
         Valor::Vacio => ("vacio", Value::Null),
         Valor::Texto(s) => ("texto", json!(s)),
@@ -43,7 +43,15 @@ fn celda(hoja: &str, fila: u32, col: usize, v: &Valor) -> Value {
             ("fecha", json!((*d - origen).num_days()))
         }
     };
-    json!({"hoja": hoja, "fila": fila, "col": col + 1, "t": tipo, "v": valor})
+    json!({"t": tipo, "v": valor})
+}
+
+fn celda(hoja: &str, fila: u32, col: usize, v: &Valor) -> Value {
+    let mut obj = valor_json(v);
+    obj["hoja"] = json!(hoja);
+    obj["fila"] = json!(fila);
+    obj["col"] = json!(col + 1);
+    obj
 }
 
 /// Columnas contiguas en origen y destino que se pueden copiar de una vez (base 1).
@@ -68,7 +76,7 @@ pub(super) fn plan(insumos: &Insumos, c: &Corrida, copia: &Path, resumen: &[Vec<
     };
     let (mut insertar, mut altas, mut copiar, mut celdas, mut borrar, mut colores, mut filtros) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    let mut fechas = Vec::new();
+    let (mut fechas, mut numeracion, mut columnas_alerta) = (Vec::new(), Vec::new(), Vec::new());
     for (&estado, hoja) in &hojas {
         let nombre = hoja.nombre.as_str();
         let bajan = salientes(estado).len() as u32;
@@ -79,7 +87,16 @@ pub(super) fn plan(insumos: &Insumos, c: &Corrida, copia: &Path, resumen: &[Vec<
         }
         // Modelo de formato para las altas: el último registro de la hoja.
         let modelo = hoja.filas.last().map(|f| f.numero);
-        let ancho = hoja.titulos.len().max(1);
+        let (col_alerta, crear_alerta) = match hoja.columnas.get(&Columna::ReglaAlerta) {
+            Some(&idx) => (idx + 1, false),
+            None => (hoja.titulos.len().max(1) + 1, true),
+        };
+        let ancho = hoja.titulos.len().max(1).max(col_alerta);
+        let contigua = propias
+            .iter()
+            .enumerate()
+            .all(|(idx, f)| f.fila == hoja.fila_encabezado + 1 + idx as u32);
+        let mut bloques_color: Vec<(u32, u32, &'static str)> = Vec::new();
         for f in &propias {
             // Fila que ocupa antes de eliminar las salientes.
             let previa = match f.origen {
@@ -97,6 +114,9 @@ pub(super) fn plan(insumos: &Insumos, c: &Corrida, copia: &Path, resumen: &[Vec<
                 Some(_) => {}
             }
             for (columna, valor) in &f.cambios {
+                if *columna == Columna::ReglaAlerta || (*columna == Columna::Numero && contigua) {
+                    continue;
+                }
                 if let Some(&col) = hoja.columnas.get(columna) {
                     celdas.push(celda(nombre, previa, col, valor));
                 }
@@ -120,9 +140,36 @@ pub(super) fn plan(insumos: &Insumos, c: &Corrida, copia: &Path, resumen: &[Vec<
                     Color::Orden => "orden",
                     Color::SoloInforme => "informe",
                 };
-                colores.push(json!({"hoja": nombre, "fila": f.fila, "columnas": ancho, "color": color}));
+                match bloques_color.last_mut() {
+                    Some((_, hasta, c_ant)) if *c_ant == color && f.fila == *hasta + 1 => *hasta = f.fila,
+                    _ => bloques_color.push((f.fila, f.fila, color)),
+                }
             }
         }
+        for (desde, hasta, color) in bloques_color {
+            colores.push(json!({"hoja": nombre, "desde": desde, "hasta": hasta, "columnas": ancho, "color": color}));
+        }
+        if contigua && !propias.is_empty() {
+            if let Some(&col_num) = hoja.columnas.get(&Columna::Numero) {
+                numeracion.push(json!({
+                    "hoja": nombre,
+                    "col": col_num + 1,
+                    "desde": hoja.fila_encabezado + 1,
+                    "cantidad": propias.len()
+                }));
+            }
+        }
+        let filas_alerta: Vec<Value> = propias.iter().map(|f| json!({"fila": f.fila, "texto": f.regla_alerta})).collect();
+        columnas_alerta.push(json!({
+            "hoja": nombre,
+            "col": col_alerta,
+            "crear": crear_alerta,
+            "encabezado_fila": hoja.fila_encabezado,
+            "titulo": Columna::ReglaAlerta.titulo(),
+            "contigua": contigua,
+            "desde": hoja.fila_encabezado + 1,
+            "filas": filas_alerta,
+        }));
         if bajan > 0 {
             borrar.push(json!({"hoja": nombre, "filas": salientes(estado)}));
         }
@@ -134,9 +181,14 @@ pub(super) fn plan(insumos: &Insumos, c: &Corrida, copia: &Path, resumen: &[Vec<
         }
         filtros.push(json!({"hoja": nombre, "encabezado": hoja.fila_encabezado, "ultima": ultima, "columnas": ancho}));
     }
+    let ordenes = c.ordenes.as_ref().map(|(aux, _)| {
+        let filas: Vec<Vec<Value>> = aux.filas.iter().map(|f| f.iter().map(valor_json).collect()).collect();
+        json!({"nombre": aux.nombre, "filas": filas})
+    });
     let nombres: Vec<&str> = hojas.values().map(|h| h.nombre.as_str()).collect();
     json!({"copia": copia, "hojas": nombres, "insertar": insertar, "altas": altas, "copiar": copiar,
-        "celdas": celdas, "borrar": borrar, "colores": colores, "filtros": filtros, "formato_fechas": fechas, "resumen": resumen})
+        "celdas": celdas, "borrar": borrar, "numeracion": numeracion, "columnas_alerta": columnas_alerta,
+        "colores": colores, "filtros": filtros, "formato_fechas": fechas, "ordenes": ordenes, "resumen": resumen})
 }
 
 #[cfg(windows)]
@@ -237,6 +289,25 @@ pub(super) fn comprobar(insumos: &Insumos, c: &Corrida, ruta: &Path) -> Result<(
                     return Err(format!("La celda {} de {} fila {} no quedó como se decidió.", columna.titulo(), hoja.nombre, f.fila));
                 }
             }
+            if hoja.columnas.contains_key(&Columna::ReglaAlerta) {
+                let obtenida = real.valor(hoja, Columna::ReglaAlerta).texto();
+                if obtenida.trim() != f.regla_alerta.trim() {
+                    return Err(format!("La regla de alerta de {} fila {} no coincide.", hoja.nombre, f.fila));
+                }
+            }
+        }
+    }
+    if let Some((esp, _)) = &c.ordenes {
+        let Some(real_ord) = &leido.ordenes else {
+            return Err("Falta la hoja de órdenes de búsqueda en el operativo.".into());
+        };
+        if real_ord.filas.len() != esp.filas.len() {
+            return Err(format!(
+                "La hoja «{}» quedó con {} filas y se esperaban {}.",
+                real_ord.nombre,
+                real_ord.filas.len(),
+                esp.filas.len()
+            ));
         }
     }
     let _ = insumos;

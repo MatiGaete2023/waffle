@@ -33,6 +33,7 @@ pub struct Insumos {
     pub importacion: Importacion,
     pub legado: Option<legado::Consolidado>,
     pub previo: Option<ControlPrevio>,
+    pub equivalencias: Vec<(String, String)>,
     /// SHA-256 de la base tal como se cargó.
     pub huella_base: String,
 }
@@ -85,6 +86,7 @@ pub struct FilaSalida {
     pub restaurados: Vec<(usize, Valor)>,
     pub color: Option<Color>,
     pub motivos_color: Vec<String>,
+    pub regla_alerta: String,
 }
 
 #[derive(Clone, Debug)]
@@ -151,6 +153,7 @@ pub struct Corrida {
     pub sin_destino: Vec<CampoSinDestino>,
     pub ordenes: Option<(Auxiliar, Origen)>,
     pub catalogo: Option<(Auxiliar, Origen)>,
+    pub equivalencias: Vec<(String, String)>,
     /// Consultas de cada paquete (o archivos del circuito anterior) para la hoja Cobertura.
     pub cobertura: Vec<Vec<String>>,
     pub fuentes: Vec<String>,
@@ -190,7 +193,18 @@ pub fn cargar(f: &Fuentes) -> Result<Insumos, String> {
         None => None,
     };
     let previo = f.control_previo.as_deref().map(control::leer).transpose()?;
-    Ok(Insumos { fuentes: f.clone(), base, importacion, legado, previo, huella_base })
+    let mut equivalencias = Vec::new();
+    if let Some(p) = &previo {
+        equivalencias.extend(p.equivalencias.iter().cloned());
+    }
+    if let Some(dir) = f.base.parent() {
+        for par in control::leer_equivalencias_archivo(dir) {
+            if !equivalencias.contains(&par) {
+                equivalencias.push(par);
+            }
+        }
+    }
+    Ok(Insumos { fuentes: f.clone(), base, importacion, legado, previo, equivalencias, huella_base })
 }
 
 // ── Registros fuente ────────────────────────────────────────────────────────
@@ -256,7 +270,7 @@ fn identidad_registro(r: &Registro, catalogo: &Catalogo) -> Identidad {
         rut: texto::rut_utilizable(&r.rut()),
         tribunal: texto::tribunal(&r.tribunal()),
         rit: normalizar(&r.rit()),
-        residencia: texto::residencia(catalogo.resolver(&derivacion).map_or(derivacion.as_str(), |x| &x.nombre)),
+        residencia: catalogo.clave_canonica(catalogo.resolver(&derivacion).map_or(derivacion.as_str(), |x| &x.nombre)),
         clave: r.clave.as_ref().map(texto_clave),
     }
 }
@@ -268,7 +282,7 @@ fn identidad_fila(h: &Hoja, f: &FilaBase, catalogo: &Catalogo) -> Identidad {
         rut: texto::rut_utilizable(&f.texto(h, Columna::Rut)),
         tribunal: texto::tribunal(&f.texto(h, Columna::Tribunal)),
         rit: normalizar(&f.texto(h, Columna::Rit)),
-        residencia: texto::residencia(catalogo.resolver(&residencia).map_or(residencia.as_str(), |x| &x.nombre)),
+        residencia: catalogo.clave_canonica(catalogo.resolver(&residencia).map_or(residencia.as_str(), |x| &x.nombre)),
         clave: None,
     }
 }
@@ -277,8 +291,8 @@ fn identificadores(nombre: &str, rut: &str, rit: &str, residencia: &str) -> Iden
     Identificadores { nombre: nombre.into(), rut: rut.into(), rit: rit.into(), residencia: residencia.into() }
 }
 
-fn mismos(a: &Identificadores, b: &Identificadores) -> bool {
-    let n = |x: &Identificadores| (texto::nombre(&x.nombre), texto::rut(&x.rut), normalizar(&x.rit), texto::residencia(&x.residencia));
+fn mismos(a: &Identificadores, b: &Identificadores, catalogo: &Catalogo) -> bool {
+    let n = |x: &Identificadores| (texto::nombre(&x.nombre), texto::rut_utilizable(&x.rut), normalizar(&x.rit), catalogo.clave_canonica(&x.residencia));
     n(a) == n(b)
 }
 
@@ -359,7 +373,7 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
     let previo = insumos.previo.as_ref();
     let ordenes = auxiliar(base.ordenes.as_ref(), previo.and_then(|p| p.ordenes.as_ref()), operador.auxiliares, "NNA con Orden de Busqueda")?;
     let catalogo_aux = auxiliar(base.catalogo.as_ref(), previo.and_then(|p| p.catalogo.as_ref()), operador.auxiliares, "RES-CUPOS-M.EDAD-EMB. PEND")?;
-    let catalogo = Catalogo::nuevo(catalogo_aux.as_ref().map(|(a, _)| a), base);
+    let catalogo = Catalogo::nuevo_con_equivalencias(catalogo_aux.as_ref().map(|(a, _)| a), base, &insumos.equivalencias);
     let paquetes = insumos.legado.is_none();
     let mut c = Corrida {
         corte,
@@ -375,12 +389,22 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
         sin_destino: Vec::new(),
         ordenes,
         catalogo: catalogo_aux,
+        equivalencias: insumos.equivalencias.clone(),
         cobertura: Vec::new(),
         fuentes: Vec::new(),
     };
     let alerta = |c: &mut Corrida, codigo: &'static str, mensaje: String, destino: Option<IdFila>, referencia: &str| {
         c.alertas.push(Alerta { codigo, mensaje, destino, referencia: referencia.into(), causa: None });
     };
+    for clave_conflicto in catalogo.conflictos() {
+        alerta(
+            &mut c,
+            "CATALOGO_CONFLICTO",
+            format!("El catálogo de cupos tiene códigos Mejor Niñez contradictorios para «{clave_conflicto}»; no se asigna código automático."),
+            None,
+            &clave_conflicto,
+        );
+    }
     if c.ordenes.is_none() || c.catalogo.is_none() {
         alerta(&mut c, "FALTAN_AUXILIARES", "Falta el listado de órdenes o el catálogo de cupos. Agrega el control anterior o la última base que los contiene antes de exportar.".into(), None, "");
     }
@@ -489,7 +513,7 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
                 let halladas: Vec<IdFila> = filas
                     .iter()
                     .map(|(id, _)| *id)
-                    .filter(|id| !tomadas.contains(id) && originales(*id).is_some_and(|o| mismos(&o, &v.ids)))
+                    .filter(|id| !tomadas.contains(id) && originales(*id).is_some_and(|o| mismos(&o, &v.ids, &catalogo)))
                     .collect();
                 let [unica] = halladas[..] else { continue };
                 // Una contradicción de causa con la fuente actual impide reutilizar el vínculo.
@@ -575,9 +599,15 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
     // 5. Construcción de cada fila final.
     let mut sin_columna_ficha = false;
     let mut contadores: BTreeMap<Estado, u32> = BTreeMap::new();
+    let mut salientes_por_hoja: BTreeMap<Estado, Vec<u32>> = BTreeMap::new();
     for h in &base.hojas {
-        let salen = planes.iter().filter(|p| p.origen.is_some_and(|o| o.0 == h.estado) && p.estado != h.estado).count() as u32;
-        contadores.insert(h.estado, h.ultima_fila() - salen);
+        let mut salen: Vec<u32> = planes
+            .iter()
+            .filter_map(|p| p.origen.filter(|o| o.0 == h.estado && p.estado != h.estado).map(|o| o.1))
+            .collect();
+        salen.sort_unstable();
+        contadores.insert(h.estado, h.ultima_fila() - salen.len() as u32);
+        salientes_por_hoja.insert(h.estado, salen);
     }
     let mut numeros: BTreeMap<Estado, u32> = BTreeMap::new();
     for plan in &planes {
@@ -585,7 +615,7 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
         let numero = match plan.origen {
             Some((e, n)) if e == plan.estado => {
                 // Baja tantas filas como salgan por encima.
-                let arriba = planes.iter().filter(|p| p.origen.is_some_and(|o| o.0 == e && o.1 < n) && p.estado != e).count();
+                let arriba = salientes_por_hoja.get(&e).map_or(0, |s| s.partition_point(|&x| x < n));
                 n - arriba as u32
             }
             _ => {
@@ -620,7 +650,7 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
                 }
                 // Lo guardado en entregas anteriores vuelve cuando la hoja de destino tiene su columna.
                 if let Some(p) = previo {
-                    for campo in p.sin_destino.iter().filter(|x| mismos(&x.ids, &ids)) {
+                    for campo in p.sin_destino.iter().filter(|x| mismos(&x.ids, &ids, &catalogo)) {
                         let columna = destino.titulos.iter().position(|t| normalizar(t) == normalizar(&campo.columna));
                         if let Some(d) = columna.filter(|d| !mapa.iter().any(|(_, x)| x == d)) {
                             restaurados.push((d, campo.valor.clone()));
@@ -667,6 +697,7 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
             }
             c.decisiones.push(Decision { origen: plan.origen, destino: id_final, referencia: referencia.clone(), clave: clave.clone(), campo: campo.into(), resultado: r });
         };
+        let mut q_acreditado_si = false;
         if let Some(r) = registro {
             let origen = r.origen.clone();
             if es_alta {
@@ -761,6 +792,7 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
                     }
                     None => sin_fuente_q(&previa, "La fuente no permite identificar la causa y la persona."),
                 };
+                q_acreditado_si = resultado.propuesto.texto() == "SI" && resultado.accion != Accion::Revisar;
                 aplicar(&mut c, &mut valores, Columna::Orden, "Q", resultado);
             }
             // V
@@ -794,15 +826,6 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
                 };
                 aplicar(&mut c, &mut valores, Columna::Revision, "W", resultado);
             }
-            if let Some(k) = &r.clave {
-                let ids = identificadores(
-                    &actual(&valores, Columna::Nombre).texto(),
-                    &actual(&valores, Columna::Rut).texto(),
-                    &actual(&valores, Columna::Rit).texto(),
-                    &actual(&valores, Columna::Residencia).texto(),
-                );
-                c.vinculos.push((VinculoPrevio { clave: k.clone(), ids }, id_final));
-            }
         }
         if !es_alta {
             let residencia = valores.get(&Columna::Residencia).map(Valor::texto).unwrap_or_default();
@@ -830,6 +853,16 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
                 }
             }
         }
+        if let Some(k) = registro.and_then(|r| r.clave.as_ref()) {
+            let texto_actual = |col: Columna| valores.get(&col).map(Valor::texto).unwrap_or_default();
+            let ids = identificadores(
+                &texto_actual(Columna::Nombre),
+                &texto_actual(Columna::Rut),
+                &texto_actual(Columna::Rit),
+                &texto_actual(Columna::Residencia),
+            );
+            c.vinculos.push((VinculoPrevio { clave: k.clone(), ids }, id_final));
+        }
         // Correlativo por hoja.
         if destino.columnas.contains_key(&Columna::Numero) {
             let nuevo = Valor::Numero(f64::from(*correlativo));
@@ -838,9 +871,10 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
                 valores.insert(Columna::Numero, nuevo);
             }
         }
-        // Presencia y color.
+        // Presencia, color y regla explicativa de alerta.
         let mut color = None;
         let mut motivos_color = Vec::new();
+        let mut reglas_alerta = Vec::new();
         if let (None, Some((h, f))) = (plan.registro, &fila_origen) {
             let identidad = identidad_fila(h, f, &catalogo);
             let presente = identidades.iter().any(|x| {
@@ -859,20 +893,37 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
             } else if !paquetes || comparable(imp, &identidad.tribunal, corte) {
                 color = Some(Color::SoloInforme);
                 motivos_color.push("SOLO EN INFORME".to_owned());
+                reglas_alerta.push("Amarillo · SOLO EN INFORME (ausente en listado comparable al corte)".to_owned());
                 c.cotejos.push(Cotejo { tipo: "SOLO EN INFORME", detalle: format!("{referencia}: no aparece en el listado comparable. No acredita egreso."), origen: id, destino: Some(id_final) });
             } else {
                 c.cotejos.push(Cotejo { tipo: "NO COMPARABLE", detalle: format!("{referencia}: sin listados completos de Espera y Cumplimiento para su tribunal al corte."), origen: id, destino: Some(id_final) });
             }
         }
-        if valores.get(&Columna::Orden).is_some_and(|v| v.texto().trim().eq_ignore_ascii_case("SI")) {
-            let acreditado = c.decisiones.iter().any(|d| d.destino == id_final && d.campo == "Q" && d.resultado.propuesto.texto() == "SI" && d.resultado.accion != Accion::Revisar);
-            if !acreditado && plan.registro.is_none() {
+        if valores.get(&Columna::Orden).is_some_and(|v| normalizar(&v.texto()) == "SI") {
+            if !q_acreditado_si && plan.registro.is_none() {
                 alerta(&mut c, "SI_HEREDADO", "SI heredado pendiente de verificación: el SI viene de la planilla y esta fila no se pudo vincular a ningún registro de las fuentes de este mes. Se conserva el SI. Qué hacer: confirma en la causa si la orden sigue vigente; si ya no lo está, corrige Q a mano.".into(), Some(id_final), &referencia);
             }
-            motivos_color.insert(0, if acreditado { "ORDEN VIGENTE" } else { "SI HEREDADO PENDIENTE DE VERIFICACIÓN" }.to_owned());
+            motivos_color.insert(0, if q_acreditado_si { "ORDEN VIGENTE" } else { "SI HEREDADO PENDIENTE DE VERIFICACIÓN" }.to_owned());
+            reglas_alerta.insert(
+                0,
+                if q_acreditado_si {
+                    "Rojo · Q=SI (Orden de búsqueda vigente acreditada al corte)"
+                } else {
+                    "Rojo · Q=SI heredado (pendiente de verificación en causa)"
+                }
+                .to_owned(),
+            );
             color = Some(Color::Orden);
         }
-        c.filas.push(FilaSalida { origen: plan.origen, estado: plan.estado, fila: numero, etiqueta, clave, valores, cambios, restaurados, color, motivos_color });
+        let regla_alerta = reglas_alerta.join(" + ");
+        if destino.columnas.contains_key(&Columna::ReglaAlerta) {
+            let nuevo = if regla_alerta.is_empty() { Valor::Vacio } else { Valor::Texto(regla_alerta.clone()) };
+            if valores.get(&Columna::ReglaAlerta).is_none_or(|v| v.texto().trim() != nuevo.texto().trim()) {
+                cambios.insert(Columna::ReglaAlerta, nuevo.clone());
+                valores.insert(Columna::ReglaAlerta, nuevo);
+            }
+        }
+        c.filas.push(FilaSalida { origen: plan.origen, estado: plan.estado, fila: numero, etiqueta, clave, valores, cambios, restaurados, color, motivos_color, regla_alerta });
     }
     if sin_columna_ficha {
         alerta(&mut c, "FUENTE_SIN_COLUMNA", "Alguna fuente no trae la fecha de ficha individual: en esas filas se conserva R.".into(), None, "");
@@ -935,6 +986,17 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
     if let Some(p) = previo {
         let renovadas: BTreeSet<Causa> = c.inventario.iter().map(|e| e.causa.clone()).collect();
         c.inventario.extend(p.inventario.iter().filter(|e| !renovadas.contains(&e.causa)).cloned());
+    }
+    if let Some((aux, origen)) = c.ordenes.take() {
+        let mut por_ingreso = BTreeMap::new();
+        for r in &todos {
+            if let Some(k) = &r.clave {
+                if !r.persona.is_empty() {
+                    por_ingreso.insert(k.clone(), r.persona.clone());
+                }
+            }
+        }
+        c.ordenes = Some((crate::ordenes_hoja::actualizar(&aux, &c.filas, &por_ingreso, &analisis, &catalogo, corte), origen));
     }
     for h in &base.hojas {
         let e = h.estado;
