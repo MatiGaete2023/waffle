@@ -16,6 +16,12 @@ Una entrada por encargo, de diez líneas como máximo, la más reciente arriba:
 
 No se copian salidas completas ni listas de mutaciones: la prueba afirma sus conteos y la CI del commit es la evidencia.
 
+## 2026-12-03 · Publicación de la rama de integración
+
+- Cambió: avance normal de `estudio/integracion-residencia-resiliencia-20261203` a `ec2f71a` en GitHub, autorizado por el usuario.
+- Acredita: batería local repetida sobre `ec2f71a` y verificadores estáticos en verde; sin PII en los archivos de la tanda.
+- Pendiente: CI `workflow_dispatch` con `entrega=true`, promoción a la rama de migración y prueba operativa.
+
 ## 2026-12-03 · Verificación de cierre y continuidad de Residencia
 
 - Cambió: arranque del adaptador Excel, regeneración de Duplicados al reutilizar el Informe del mes anterior y conversión de bases `.xls` mediante una copia temporal.
