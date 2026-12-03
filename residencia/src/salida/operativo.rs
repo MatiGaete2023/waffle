@@ -28,8 +28,12 @@ fn codificado() -> String {
         })
         .filter(|l| !l.is_empty())
         .collect();
-    let utf16: Vec<u8> = compacto.join("
-").encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let fuente = compacto.join("\n");
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    std::io::Write::write_all(&mut gzip, fuente.as_bytes()).expect("buffer gzip");
+    let comprimido = gzip.finish().expect("buffer gzip");
+    let bootstrap = format!("$b=[Convert]::FromBase64String('{}');$m=[IO.MemoryStream]::new($b);$g=[IO.Compression.GZipStream]::new($m,[IO.Compression.CompressionMode]::Decompress);iex ([IO.StreamReader]::new($g).ReadToEnd())", base64::engine::general_purpose::STANDARD.encode(comprimido));
+    let utf16: Vec<u8> = bootstrap.encode_utf16().flat_map(u16::to_le_bytes).collect();
     base64::engine::general_purpose::STANDARD.encode(utf16)
 }
 
@@ -70,6 +74,8 @@ pub(super) struct ExtrasOperativo<'a> {
     pub resumen: Option<&'a [Vec<String>]>,
     pub eliminados: Option<&'a [Vec<Valor>]>,
     pub incluir_regla_alerta: bool,
+    pub incluir_duplicados: bool,
+    pub origen_xls: bool,
 }
 
 pub(super) fn plan(
@@ -79,6 +85,7 @@ pub(super) fn plan(
     extras: &ExtrasOperativo<'_>,
 ) -> Value {
     let incluir_regla_alerta = extras.incluir_regla_alerta;
+    let incluir_duplicados = extras.incluir_duplicados;
     let resumen = extras.resumen;
     let eliminados = extras.eliminados;
     let hojas: BTreeMap<Estado, &Hoja> = insumos.base.hojas.iter().map(|h| (h.estado, h)).collect();
@@ -219,7 +226,8 @@ pub(super) fn plan(
         filas.iter().map(|f| f.iter().map(valor_json).collect::<Vec<Value>>()).collect::<Vec<Vec<Value>>>()
     });
     let nombres: Vec<&str> = hojas.values().map(|h| h.nombre.as_str()).collect();
-    json!({"copia": copia, "hojas": nombres, "insertar": insertar, "altas": altas, "copiar": copiar,
+    let duplicados = if incluir_duplicados { crate::duplicados::detectar(c).iter().map(|d| json!([d.grupo_id,d.criterio,d.alcance,d.hoja,d.fila,d.tribunal,d.rit,d.rut,d.nombre,d.residencia,d.clave,d.observacion])).collect::<Vec<_>>() } else { Vec::new() };
+    json!({"copia": copia, "origen": if extras.origen_xls { copia.with_file_name("~entrada.xls") } else { copia.to_path_buf() }, "origen_xls": extras.origen_xls, "incluir_duplicados": incluir_duplicados, "duplicados": duplicados, "duplicados_encabezados": ["GRUPO_ID","CRITERIO","ALCANCE","HOJA","FILA FINAL","TRIBUNAL","RIT","RUT","NOMBRE NNA","RESIDENCIA","CLAVE INGRESO","OBSERVACIÓN"], "hojas": nombres, "insertar": insertar, "altas": altas, "copiar": copiar,
         "celdas": celdas, "borrar": borrar, "eliminados_origen": eliminados_origen,
         "numeracion": numeracion, "columnas_alerta": columnas_alerta,
         "colores": colores, "filtros": filtros, "formato_fechas": fechas, "ordenes": ordenes,

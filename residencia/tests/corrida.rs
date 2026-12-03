@@ -3,9 +3,9 @@
 mod comun;
 
 use comun::*;
-use informe_residencia::corrida::{self, Color, Corrida, Fuentes, Operador, Vinculo};
-use informe_residencia::decision::Accion;
-use informe_residencia::entrada::plantilla::{Columna, Estado};
+use flow_residencia::corrida::{self, Color, Corrida, Fuentes, Operador, Vinculo};
+use flow_residencia::decision::Accion;
+use flow_residencia::entrada::plantilla::{Columna, Estado};
 use serde_json::Value;
 
 fn corte() -> chrono::NaiveDate {
@@ -306,7 +306,7 @@ fn codigo_de_cupos_se_aplica_a_altas_traslados_y_filas_existentes() {
         assert_eq!(f.valores[&Columna::Rut].texto(), "0-0", "{nombre}");
     }
     assert!(c.alertas.iter().any(|a| a.codigo == "RESIDENCIA_SIN_EQUIVALENCIA"));
-    let resumen = informe_residencia::salida::control::resumen(&c, "ENTREGA", "Informe.xlsx", None, "base");
+    let resumen = flow_residencia::salida::control::resumen(&c, "ENTREGA", "Informe.xlsx", None, "base");
     let total = |campo: &str| resumen.iter().find(|f| f[0].texto() == campo).unwrap()[1].texto();
     assert_eq!(total("Personas distintas (RUT) en el operativo"), "0");
     assert_eq!(total("Filas sin RUT utilizable"), "2");
@@ -600,7 +600,7 @@ fn segundo_mes_sin_rut_mantiene_vinculo_y_usa_equivalencias_csv() {
     base(&base2, vec![fila("Persona Sin Rut", "0-0", "P-1-2099", "Aurora")], vec![], &["Aurora"]);
     let ctrl1 = dir.join("control1.xlsx");
     let ins1 = corrida::cargar(&Fuentes { base: ruta_base, capturas: vec![zip1.clone()], legado: None, control_previo: None }).unwrap();
-    informe_residencia::salida::control::escribir(&ins1, &c1, "E1", "Op.xlsx", "abc", &ctrl1).unwrap();
+    flow_residencia::salida::control::escribir(&ins1, &c1, "E1", "Op.xlsx", "abc", &ctrl1).unwrap();
 
     let c2 = correr(&Fuentes { base: base2, capturas: vec![zip1], legado: None, control_previo: Some(ctrl1) });
     assert!(c2.cotejos.iter().any(|x| x.tipo == "VÍNCULO ANTERIOR"), "{:#?}", c2.cotejos);
@@ -989,7 +989,7 @@ fn regla_n_rit_autocompletado_gestion_overrides_y_depuracion_ordenes() {
     assert!(c.gestion.iter().any(|g| g.categoria == "Próxima mayoría de edad (<=90d)"));
 
     // 6. Overrides del operador en N y Q.
-    use informe_residencia::valor::Valor;
+    use flow_residencia::valor::Valor;
     let mut op = Operador::default();
     op.ajustes.insert((corrida::id_ajuste_fila(f2), "N".into()), (Valor::Texto("DEFINITIVA".into()), "Verificado en causa".into()));
     op.ajustes.insert((corrida::id_ajuste_fila(f1), "Q".into()), (Valor::Texto("NO".into()), "Sin efecto reciente".into()));

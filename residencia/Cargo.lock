@@ -1300,6 +1300,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "flow-residencia"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "calamine",
+ "chrono",
+ "eframe",
+ "egui",
+ "egui_extras",
+ "egui_kittest",
+ "flate2",
+ "flow-csmp",
+ "image",
+ "rfd",
+ "rust_xlsxwriter",
+ "serde_json",
+ "sha2",
+ "unicode-normalization",
+ "zip 2.6.1",
+]
+
+[[package]]
 name = "foldhash"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1812,27 +1834,6 @@ checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.1",
-]
-
-[[package]]
-name = "informe_residencia"
-version = "0.1.0"
-dependencies = [
- "base64",
- "calamine",
- "chrono",
- "eframe",
- "egui",
- "egui_extras",
- "egui_kittest",
- "flow-csmp",
- "image",
- "rfd",
- "rust_xlsxwriter",
- "serde_json",
- "sha2",
- "unicode-normalization",
- "zip 2.6.1",
 ]
 
 [[package]]

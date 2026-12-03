@@ -5,10 +5,10 @@ mod comun;
 
 use calamine::{open_workbook, Data, Reader, Xlsx};
 use comun::*;
-use informe_residencia::corrida::{self, Corrida, Fuentes, Insumos, Operador};
-use informe_residencia::entrada::control;
-use informe_residencia::entrada::plantilla::{Columna, Estado};
-use informe_residencia::salida::{self, control as salida_control, Etapa, Opciones};
+use flow_residencia::corrida::{self, Corrida, Fuentes, Insumos, Operador};
+use flow_residencia::entrada::control;
+use flow_residencia::entrada::plantilla::{Columna, Estado};
+use flow_residencia::salida::{self, control as salida_control, Etapa, Opciones};
 use rust_xlsxwriter::{Note, Workbook};
 use sha2::{Digest, Sha256};
 use std::io::Read;

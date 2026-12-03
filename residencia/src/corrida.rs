@@ -683,6 +683,7 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
     let bitacoras = evidencia::bitacoras(imp, &claves, corte);
     let calendarios = evidencia::calendarios_pendientes(imp, &claves, corte);
     let mut analisis: BTreeMap<Causa, Option<(orden::Contexto, orden::Analisis)>> = BTreeMap::new();
+    let discordantes: BTreeSet<Causa> = imp.tramites().into_iter().filter(|e| e.discordante).map(|e| (e.objeto[0].clone(), e.objeto[1].clone(), e.objeto[2].clone())).collect();
     let mut analisis_bitacora: BTreeMap<(Causa, String), (orden::Contexto, orden::Analisis)> = BTreeMap::new();
     let mut grafias: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
     for h in &base.hojas {
@@ -887,7 +888,7 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
                         Some(k) => {
                             let entrada = analisis.entry(k.clone()).or_insert_with(|| {
                                 let inventario = inventario_previo(previo, k, corte);
-                                let historia = evidencia::historia(imp, k, corte)?;
+                                let historia = evidencia::historia(imp, k, corte, &discordantes)?;
                                 let gente = personas.get(k).cloned().unwrap_or_default();
                                 let unica = (operador.unicos.contains(k) && gente.len() == 1).then(|| gente[0].id.clone());
                                 let ctx = orden::Contexto { corte, historia, personas: gente, unica_confirmada: unica, inventario };
@@ -968,7 +969,7 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
                         let b = bitacoras.get(k).unwrap_or(&vacia);
                         let otros: Vec<bitacora::Intervencion> = todos
                             .iter()
-                            .filter(|o| o.persona == r.persona && o.clave.as_ref().is_some_and(|x| x != k && x.sistema == k.sistema && x.tribunal == k.tribunal))
+                            .filter(|o| !r.persona.is_empty() && o.persona == r.persona && o.clave.as_ref().is_some_and(|x| x != k && x.sistema == k.sistema && x.tribunal == k.tribunal))
                             .filter_map(|o| bitacoras.get(o.clave.as_ref()?))
                             .flat_map(|b| b.intervenciones.clone())
                             .collect();

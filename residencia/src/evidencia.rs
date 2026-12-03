@@ -99,7 +99,7 @@ pub fn personas(i: &Importacion) -> BTreeMap<Causa, Vec<Persona>> {
 }
 
 /// Historia por causa; `None` si ninguna consulta la trae.
-pub fn historia(i: &Importacion, causa: &Causa, corte: NaiveDate) -> Option<Historia> {
+pub fn historia(i: &Importacion, causa: &Causa, corte: NaiveDate, discordantes: &BTreeSet<Causa>) -> Option<Historia> {
     let mut tramites: Vec<Tramite> = Vec::new();
     // (desde, hasta, completa, integral)
     let mut periodos: Vec<(NaiveDate, NaiveDate, bool, bool)> = Vec::new();
@@ -186,7 +186,7 @@ pub fn historia(i: &Importacion, causa: &Causa, corte: NaiveDate) -> Option<Hist
         }
     }
     let mejor = tramos.into_iter().max_by_key(|t| t.1);
-    let discordante = i.tramites().iter().any(|e| e.discordante && (&e.objeto[0], &e.objeto[1], &e.objeto[2]) == (&causa.0, &causa.1, &causa.2));
+    let discordante = discordantes.contains(causa);
     if discordante {
         motivos.push("Un mismo trámite llegó con contenido distinto entre capturas.".into());
     }

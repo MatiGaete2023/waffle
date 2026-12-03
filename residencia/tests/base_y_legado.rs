@@ -1,8 +1,8 @@
 //! T04 · Libro base, catálogo, normalizaciones y consolidación de Excel (P02, P14).
 //! La paridad se porta desde `docs/residencia/Analisis_Codex.md`: el código legado no está disponible.
 
-use informe_residencia::entrada::{legado, plantilla};
-use informe_residencia::texto;
+use flow_residencia::entrada::{legado, plantilla};
+use flow_residencia::texto;
 use rust_xlsxwriter::Workbook;
 use std::path::{Path, PathBuf};
 
