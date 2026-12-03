@@ -1090,7 +1090,12 @@ fn calendario_ingreso(carpeta: &Path, r: &Value, id: &Clave) -> Value {
         }
         Ok(c) => {
             let vacio = c["proyecciones"].as_array().is_none_or(Vec::is_empty);
-            res["coverage"] = json!(if vacio { "VACIA_COMPROBADA" } else { "COMPLETA" });
+            // Decisión 3A: con una fila apartada el calendario conserva sus proyecciones válidas, pero no está completo.
+            let apartadas = c["advertencias"].as_array().is_some_and(|a| !a.is_empty());
+            res["coverage"] = json!(if apartadas { "PARCIAL" } else if vacio { "VACIA_COMPROBADA" } else { "COMPLETA" });
+            if apartadas {
+                res["advertencias"] = c["advertencias"].clone();
+            }
             res["error"] = json!("");
             res["proyecciones"] = c["proyecciones"].clone();
             res["plazo_remision_meses"] = c.get("plazo_remision_meses").cloned().unwrap_or(Value::Null);
@@ -2210,6 +2215,14 @@ pub fn exportar_con(carpetas: &[PathBuf], destino: &Path, op: &Opciones) -> Resu
                 };
                 d.motivo(&qid, codigo);
                 continue;
+            }
+            for a in c["advertencias"].as_array().into_iter().flatten() {
+                if a["codigo"] == super::lecturas::CAL_FILA_ESTADO_FECHA {
+                    d.aviso(&qid, super::lecturas::CAL_FILA_ESTADO_FECHA, &format!(
+                        "Fila {} del calendario ({}) con estado y fecha de informe incoherentes en SITFA: se apartó esa fila y se conservan las demás proyecciones.",
+                        texto(&a["fila"]), texto(&a["estado"])));
+                    d.motivo(&qid, super::lecturas::CAL_FILA_ESTADO_FECHA);
+                }
             }
             d.tabla("calendarios");
             for p in c["proyecciones"].as_array().into_iter().flatten() {
