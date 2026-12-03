@@ -823,8 +823,17 @@ fn bitacoras_repartidas(
                 grupo.spawn(move || {
                     // Historia compartida: esta pestaña ayuda solo tras terminar una parte propia (su extensión quedó
                     // verificada y en Seguimiento) y deja de ayudar tras dos fallas seguidas.
-                    let (mut ayudar, mut fallas, mut cargada) = (false, 0u8, None::<(usize, usize)>);
+                    // Como una parte: lecturas habilitadas en el puente y `lock` en la pestaña (sin él la extensión no
+                    // indexa el listado de `search` y `history_open` se rechaza); `soltar` lo deshace antes de tomar una
+                    // parte o al terminar.
+                    let (mut ayudar, mut fallas, mut cargada, mut bloqueada) = (false, 0u8, None::<(usize, usize)>, false);
                     let mut pausa = super::preferencias::PausaAdaptativa::nueva(op.pausa, op.rapido.limitado());
+                    let soltar = |bloqueada: &mut bool| {
+                        if std::mem::take(bloqueada) {
+                            let _ = con.llamar("unlock", json!({}), Duration::from_secs(8));
+                            con.habilitar_lecturas(false);
+                        }
+                    };
                     let liberar = || {
                         let _candado = cola.lock().unwrap_or_else(|e| e.into_inner());
                         ocupadas.fetch_sub(1, Ordering::SeqCst);
@@ -849,7 +858,13 @@ fn bitacoras_repartidas(
                                 let reloj = std::time::Instant::now();
                                 let buscar = cargada != Some((robo.parte, robo.pagina));
                                 let mut previa: Result<(), String> = Ok(());
-                                if buscar {
+                                if !bloqueada {
+                                    con.habilitar_lecturas(true);
+                                    previa = con.llamar("lock", json!({}), lote::PLAZO).map(|_| ());
+                                    bloqueada = previa.is_ok();
+                                    if !bloqueada { con.habilitar_lecturas(false); }
+                                }
+                                if buscar && previa.is_ok() {
                                     super::preferencias::esperar(pausa.pausa(), cancelar);
                                     previa = con.llamar("search", json!({"pairs": robo.pares, "timeout": 60_000}), lote::PLAZO)
                                         .and_then(|r| lote::cuerpo(&r, false).map(|_| ()));
@@ -872,6 +887,8 @@ fn bitacoras_repartidas(
                             std::thread::sleep(Duration::from_millis(50));
                             continue;
                         };
+                        soltar(&mut bloqueada);
+                        cargada = None;
                         let i = item.indice;
                         let envio = tx.clone();
                         let avance = move |nombre: &str, valor: Value| {
@@ -905,6 +922,7 @@ fn bitacoras_repartidas(
                         let _ = tx.send(Parte::Fin(i, resultado));
                         liberar();
                     }
+                    soltar(&mut bloqueada);
                     vivas.fetch_sub(1, Ordering::SeqCst);
                 });
             }
@@ -3075,6 +3093,11 @@ pub(crate) mod pruebas {
         historia_ms: u64,
         /// La pestaña no puede abrir historias de otra parte (contexto distinto): responde `HISTORY_LINK`.
         historia_ajena_falla: bool,
+        /// Devuelve la historia de 901 con otro RIT visible a la pestaña que no leyó sus bitácoras (cotejo fallido).
+        historia_ajena_otro_rit: bool,
+        /// Compuertas reales: `lock` de la pestaña y lecturas habilitadas en el puente.
+        bloqueada: AtomicBool,
+        habilitada: AtomicBool,
     }
 
     impl Paginado {
@@ -3084,13 +3107,17 @@ pub(crate) mod pruebas {
             Paginado {
                 filas: filas.iter().map(|(t, n)| (t.to_string(), *n)).collect(),
                 pares: Default::default(), lecturas: Default::default(), caer_tras, caida: AtomicBool::new(false),
-                historias: Default::default(), historia_ms: 0, historia_ajena_falla: false,
+                historias: Default::default(), historia_ms: 0, historia_ajena_falla: false, historia_ajena_otro_rit: false,
+                bloqueada: AtomicBool::new(false), habilitada: AtomicBool::new(false),
             }
         }
 
         /// `history_open` como la extensión: solo abre la historia de una causa enlazada en el listado cargado en esta
         /// pestaña (mismo tribunal y misma página); si no, `HISTORY_LINK`.
         fn historia(&self, payload: &Value) -> Result<Value, String> {
+            if !self.bloqueada.load(Ordering::SeqCst) || !self.habilitada.load(Ordering::SeqCst) {
+                return Err("HISTORY_CONTEXT".into());
+            }
             let p = &payload["params"];
             let pares = self.pares.lock().unwrap().clone();
             let tribunal = pares.get("COD_Tribunal_sel").cloned().unwrap_or_default();
@@ -3104,7 +3131,9 @@ pub(crate) mod pruebas {
             }
             std::thread::sleep(Duration::from_millis(self.historia_ms));
             self.historias.fetch_add(1, Ordering::SeqCst);
-            let cuerpo = format!("<html><body><label>RIT:</label> X-{n}-2099 <label>Tribunal:</label> Tribunal ficticio {tribunal}\
+            let ajena = n >= 901_000 && n < 902_000 && self.lecturas.load(Ordering::SeqCst) < 10;
+            let visible = if self.historia_ajena_otro_rit && ajena { n + 1 } else { n };
+            let cuerpo = format!("<html><body><label>RIT:</label> X-{visible}-2099 <label>Tribunal:</label> Tribunal ficticio {tribunal}\
                 <table><tr><th>Folio</th><th>Doc.</th><th>Sel</th><th>Anexo</th><th>Etapa</th><th>Trámite</th><th>Desc. Trámite</th>\
                 <th>Referencia</th><th>Fecha Tram</th></tr><tr><td>1</td><td></td><td></td><td></td><td>E</td><td>T</td><td>D</td>\
                 <td>R</td><td>01/10/2026</td></tr></table></body></html>").into_bytes();
@@ -3154,7 +3183,14 @@ pub(crate) mod pruebas {
                 "capabilities" => Ok(json!({"tipo": "CSMP_RUS_CAPACIDADES", "version": "2.9.0", "escritura_rus": false,
                     "protocolos": {"bitacoras_lectura": 1, "descarga_conjunta": 1, "pdf_seleccion": 1, "pdf_copia_fija": 1,
                         "calendario_lectura": 1, "historia_lectura": 1, "historico_lectura": 2}})),
-                "lock" | "unlock" => Ok(json!({"ok": true})),
+                "lock" => {
+                    if self.bloqueada.swap(true, Ordering::SeqCst) { return Err("SITFA_BUSY".into()); }
+                    Ok(json!({"ok": true}))
+                }
+                "unlock" => {
+                    self.bloqueada.store(false, Ordering::SeqCst);
+                    Ok(json!({"ok": true}))
+                }
                 "prepare" => {
                     let respuesta = SitfaFicticio::nuevo("seguimiento", &[]).llamar("prepare", payload, plazo)?;
                     let mut pares = BTreeMap::new();
@@ -3190,6 +3226,10 @@ pub(crate) mod pruebas {
                 "history_open" => self.historia(&payload),
                 otro => Err(format!("comando no previsto en el SITFA paginado: {otro}")),
             }
+        }
+
+        fn habilitar_lecturas(&self, integral: bool) {
+            self.habilitada.store(integral, Ordering::SeqCst);
         }
     }
 
@@ -3362,6 +3402,30 @@ pub(crate) mod pruebas {
         let reparto: Value = serde_json::from_slice(&std::fs::read(respaldo.join(super::super::telemetria::REPARTO)).unwrap()).unwrap();
         let fallidas: u64 = reparto["historia_ayuda"].as_array().unwrap().iter().filter_map(|a| a["fallidas"].as_u64()).sum();
         assert!((1..=2).contains(&fallidas), "dejó de ayudar tras dos fallas: {reparto}");
+        let _ = std::fs::remove_dir_all(&base);
+
+        // La otra pestaña trae una historia que no pasa el cotejo (RIT visible distinto): la dueña la vuelve a pedir.
+        let partes = planificar_unidades(&alcance, &resumen_sintetico(&consultas, Paginado::POR_PAGINA as u64));
+        let pestanas: Vec<Paginado> = (0..2).map(|_| Paginado { historia_ms: 60, historia_ajena_otro_rit: true, ..Paginado::nuevo(&filas, None) }).collect();
+        let canales: Vec<(&(dyn Conexion + Sync), Catalogo)> =
+            pestanas.iter().map(|p| (p as &(dyn Conexion + Sync), catalogo.clone())).collect();
+        let base = carpeta("historia-compartida-otro-rit");
+        let respaldo = base.join("respaldo");
+        std::fs::create_dir_all(&respaldo).unwrap();
+        let mut estado = json!({});
+        let (_, carpetas) = bitacoras_repartidas(
+            &pestanas[0], &catalogo, partes, canales, &op, &respaldo, &base, &mut estado, &respaldo.join(PROCESO),
+            &AtomicBool::new(false), &mut |_| {},
+        ).unwrap();
+        let mut leidas = 0;
+        for c in &carpetas {
+            let h: Value = serde_json::from_slice(&std::fs::read(c.join("historia").join("historias.json")).unwrap()).unwrap();
+            assert_eq!(h["estado"], "COMPLETA", "{h}");
+            leidas += h["causas"].as_object().unwrap().values().filter(|c| c["estado"] == "LEIDA").count();
+        }
+        assert_eq!(leidas, 11);
+        let ajenas: u64 = pestanas.iter().map(|p| p.historias.load(Ordering::SeqCst) as u64).sum::<u64>() - 11;
+        assert!(ajenas >= 1, "la otra pestaña trajo al menos una historia que no pasó el cotejo");
         let _ = std::fs::remove_dir_all(&base);
     }
 

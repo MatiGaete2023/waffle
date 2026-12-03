@@ -669,7 +669,8 @@ impl LectorHistoria {
         ayuda.ofrecer(parte, numero, pares.clone(), ofrecidas);
         loop {
             if cancelar.load(Ordering::SeqCst) || self.fallo_persistencia { break; }
-            let tope = if self.rapido { self.control_pausa.tope() } else { 1 };
+            // En modo rápido, una más que el tope: la siguiente se anticipa mientras se procesa la actual.
+            let tope = if self.rapido { self.control_pausa.tope() + 1 } else { 1 };
             let propias = ayuda.tomar_propias(parte, tope);
             if propias.is_empty() { break; }
             for (i, clave) in propias.iter().enumerate() {
@@ -685,6 +686,9 @@ impl LectorHistoria {
                 self.leer(conexion, cancelar, &clave, &[], Some(respuesta));
                 if LEIDAS.contains(&self.estado["causas"][&clave]["estado"].as_str().unwrap_or("")) {
                     self.leidas_por_otra_pestana += 1;
+                } else if self.estado["causas"][&clave]["estado"] == "FALLIDA" {
+                    // No pasó el cotejo (identidad, tribunal, huella): la dueña la pide una vez con su pestaña.
+                    self.leer(conexion, cancelar, &clave, &[], None);
                 }
             } else {
                 self.leer(conexion, cancelar, &clave, &[], None);

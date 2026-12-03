@@ -19,7 +19,7 @@ No se copian salidas completas ni listas de mutaciones: la prueba afirma sus con
 ## 2026-12-03 · Historia compartida entre pestañas
 
 - Cambió: `historia.rs` (`AyudaHistoria`: oferta por página, la dueña toma del frente y las otras del final; recoge las ajenas y vuelve a pedir las fallidas), `bitacoras.rs` (opción `ayuda_historia` y pares de la página), `flujo_paquete.rs` (pestañas libres repiten la búsqueda y piden `history_open`; telemetría `historia_ayuda`) y `telemetria.rs`.
-- Acredita: `pestanas_libres_leen_historias_enteras_de_la_parte_lenta` (12 historias, cada una pedida una vez, ninguna pestaña con las 10 de la parte grande; falla si se desactiva la ayuda) e `historia_que_otra_pestana_no_abre_la_lee_su_duena` (11 leídas, 1–2 fallas ajenas). `probar_app.sh todo`, clippy y verificadores en verde.
+- Acredita: `pestanas_libres_leen_historias_enteras_de_la_parte_lenta` (12 historias, cada una pedida una vez, ninguna pestaña con las 10 de la parte grande; falla si se desactiva la ayuda) e `historia_que_otra_pestana_no_abre_la_lee_su_duena` (11 leídas con fallas ajenas y con un RIT visible distinto). El SITFA paginado exige `lock` y lecturas habilitadas, como la extensión y el puente. `probar_app.sh todo`, clippy y verificadores en verde.
 - Pendiente: CI y corrida real.
 
 ## 2026-12-03 · Documentación del repositorio al día
