@@ -317,7 +317,7 @@ pub fn guardar_favorito(nombre: &str, texto: &str) -> Result<(), String> {
     atomic_write(&ruta_favoritos(), &serde_json::to_vec_pretty(&datos).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
 }
 
-fn huella_archivo(ruta: &Path) -> Result<String, String> {
+pub(crate) fn huella_archivo(ruta: &Path) -> Result<String, String> {
     let datos = std::fs::read(ruta).map_err(|e| format!("No se pudo leer el adjunto {}: {e}", ruta.display()))?;
     Ok(format!("{:x}", Sha256::digest(datos)))
 }
@@ -344,6 +344,7 @@ pub fn borrador_manual(a: &Actual) -> Result<Borrador, String> {
         cuerpo: a.cuerpo.clone(),
         incluir: true,
         adjuntos,
+        origen_personalizado: true,
         ..Default::default()
     })
 }

@@ -1506,6 +1506,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "flow-residencia"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "calamine",
+ "chrono",
+ "flate2",
+ "flow-csmp",
+ "rust_xlsxwriter",
+ "serde_json",
+ "sha2",
+ "unicode-normalization",
+ "zip 2.6.1",
+]
+
+[[package]]
 name = "flow-tabular"
 version = "0.2.0"
 dependencies = [
@@ -1535,6 +1551,7 @@ dependencies = [
  "flow-csmp",
  "flow-dominio",
  "flow-meta4",
+ "flow-residencia",
  "getrandom 0.4.3",
  "image",
  "quick-xml 0.42.0",

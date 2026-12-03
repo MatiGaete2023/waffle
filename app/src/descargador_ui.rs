@@ -238,6 +238,7 @@ struct Flujo {
     /// Un resultado por hoja cuando se pide «Un paquete por hoja».
     resultados: Vec<Value>,
     abrir_en_trabajo: Option<PathBuf>,
+    abrir_en_residencia: Option<PathBuf>,
 }
 
 impl Flujo {
@@ -468,7 +469,8 @@ impl Flujo {
         ui: &mut Ui,
         p: &Pal,
         conectado: bool,
-        catalogo: &Catalogo,
+        ocupado: bool,
+        catalogo: Option<&Catalogo>,
         lote: &SeleccionLote,
         plan: Option<&PlanLote>,
         destino: &str,
@@ -486,7 +488,7 @@ impl Flujo {
             .color(p.muted),
         );
         let activa = self.activa();
-        let seguimiento = catalogo.pantalla == Pantalla::Seguimiento;
+        let seguimiento = catalogo.is_some_and(|c| c.pantalla == Pantalla::Seguimiento);
         let plan = plan.filter(|_| seguimiento && !lote.pestanas.is_empty());
         let puede = conectado && plan.is_some() && !destino.trim().is_empty() && conexion.is_some();
         if activa {
@@ -508,7 +510,7 @@ impl Flujo {
                 }
                 let boton = ui.add_enabled_ui(puede, |ui| theme::primary(ui, p, "Consultar y crear paquete")).inner;
                 if boton.clicked() {
-                    if let (Some(conexion), Some(plan)) = (conexion.clone(), plan.cloned()) {
+                    if let (Some(conexion), Some(plan), Some(catalogo)) = (conexion.clone(), plan.cloned(), catalogo) {
                         let alcance = LoteBitacoras {
                             tribunales: lote.tribunales.clone(),
                             modalidades: lote.modalidades.clone(),
@@ -526,8 +528,9 @@ impl Flujo {
                     }
                 }
                 if ui.add_enabled(conectado, egui::Button::new("Retomar paquete…")).clicked() {
-                    if let (Some(conexion), Some(carpeta)) = (
+                    if let (Some(conexion), Some(catalogo), Some(carpeta)) = (
                         conexion.clone(),
+                        catalogo,
                         rfd::FileDialog::new().set_title("Carpeta «Paquete CSMP …» a retomar").pick_folder(),
                     ) {
                         let mut opciones = opciones.clone();
@@ -537,7 +540,7 @@ impl Flujo {
                     }
                 }
                 if ui
-                    .button("Re-empaquetar desde respaldo…")
+                    .add_enabled(!ocupado, egui::Button::new("Re-empaquetar desde respaldo…"))
                     .on_hover_text("Reconstruye Captura_CSMP.zip usando el respaldo/ local (sin conectar a SITFA), incluyendo historia si fue descargada")
                     .clicked()
                 {
@@ -547,12 +550,12 @@ impl Flujo {
                         self.reempaquetar(ui.ctx(), carpeta, opciones.historia_en_paquete, opciones.consolidado);
                     }
                 }
-                if !seguimiento {
+                if catalogo.is_some() && !seguimiento {
                     ui.label(
                         RichText::new("Consultar y crear paquete requiere Seguimiento; las otras consultas siguen en Avanzado.")
                             .color(p.muted),
                     );
-                } else if !puede {
+                } else if catalogo.is_some() && !puede {
                     ui.label(RichText::new("Conecta la extensión Integral, elige el alcance y la carpeta de destino.").color(p.muted));
                 }
             });
@@ -584,6 +587,9 @@ impl Flujo {
                         if theme::primary(ui, p, "Abrir en Trabajo").clicked() {
                             self.abrir_en_trabajo = Some(ruta.clone());
                         }
+                        if ui.button("Abrir en Residencia").clicked() {
+                            self.abrir_en_residencia = Some(ruta.clone());
+                        }
                         if let Some(carpeta) = ruta.parent() {
                             if ui.button("Abrir carpeta").clicked() {
                                 crate::ui::abrir_en_sistema(carpeta);
@@ -613,6 +619,9 @@ impl Flujo {
                 if let Some(ruta) = r["path"].as_str().map(PathBuf::from) {
                     if theme::primary(ui, p, "Abrir en Trabajo").clicked() {
                         self.abrir_en_trabajo = Some(ruta.clone());
+                    }
+                    if ui.button("Abrir en Residencia").clicked() {
+                        self.abrir_en_residencia = Some(ruta.clone());
                     }
                     if let Some(carpeta) = ruta.parent() {
                         if ui.button("Abrir carpeta del paquete").clicked() {
@@ -678,6 +687,7 @@ struct Contexto {
     paquete: Option<Value>,
     /// El paquete recién creado que la persona pidió abrir en Trabajo (lo recoge `App`).
     abrir_en_trabajo: Option<PathBuf>,
+    abrir_en_residencia: Option<PathBuf>,
     error: Option<String>,
     /// Filas revisadas (`diary_progress`: página, registros, «RIT · estado») y avisos del lote en curso.
     filas: Vec<(String, String)>,
@@ -703,6 +713,7 @@ impl Contexto {
             bitacoras: None,
             paquete: None,
             abrir_en_trabajo: None,
+            abrir_en_residencia: None,
             error: None,
             filas: Vec::new(),
             avisos: Vec::new(),
@@ -1051,6 +1062,9 @@ impl Contexto {
                     if theme::primary(ui, p, "Abrir en Trabajo").on_hover_text("Abre este paquete en Trabajo para analizarlo y exportar su Excel").clicked() {
                         self.abrir_en_trabajo = Some(ruta.clone());
                     }
+                    if ui.button("Abrir en Residencia").clicked() {
+                        self.abrir_en_residencia = Some(ruta.clone());
+                    }
                     if let Some(carpeta) = ruta.parent() {
                         if ui.button("Abrir carpeta del paquete").clicked() {
                             crate::ui::abrir_en_sistema(carpeta);
@@ -1275,8 +1289,9 @@ impl Ejecucion {
     ) {
         let solo_lite = self.salida_solo_lite(edicion, catalogo.pantalla);
         let conectado = puente.as_ref().is_some_and(|b| b.conectado());
-        let disponible_flujo = conectado && edicion == Edicion::Integral && remoto && !self.activa() && !self.contexto.activa();
-        self.flujo.mostrar(ui, p, disponible_flujo, catalogo, lote, plan_visible, &self.destino, f64::from(self.pausa), opciones_paquete, conexion.clone());
+        let ocupado = self.activa() || self.contexto.activa();
+        let disponible_flujo = conectado && edicion == Edicion::Integral && remoto && !ocupado;
+        self.flujo.mostrar(ui, p, disponible_flujo, ocupado, Some(catalogo), lote, plan_visible, &self.destino, f64::from(self.pausa), opciones_paquete, conexion.clone());
         ui.add_space(8.0);
         theme::seccion(ui, p, "Avanzado · pasos sueltos");
         let activa = self.activa();
@@ -1672,6 +1687,10 @@ impl Descargador {
         self.ejecucion.contexto.abrir_en_trabajo.take().or_else(|| self.ejecucion.flujo.abrir_en_trabajo.take())
     }
 
+    pub fn paquete_para_residencia(&mut self) -> Option<PathBuf> {
+        self.ejecucion.contexto.abrir_en_residencia.take().or_else(|| self.ejecucion.flujo.abrir_en_residencia.take())
+    }
+
     /// Estado resumido de la conexión con Chrome para la barra de estado global.
     pub fn estado_barra(&self) -> (bool, &'static str) {
         let conectado = self.conexion.puente.as_ref().is_some_and(|b| b.conectado());
@@ -2037,6 +2056,14 @@ impl Descargador {
                     theme::card(p).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(RichText::new("Carga un catálogo desde Chrome o un JSON en «1. Conexión y Alcance» para ejecutar lotes o crear paquetes.").color(p.muted));
+                        if self.edicion == Edicion::Integral {
+                            let opciones = flujo_paquete::Opciones {
+                                historia_en_paquete: self.ejecucion.contexto.historia_en_paquete,
+                                consolidado: self.ejecucion.contexto.consolidado,
+                                ..Default::default()
+                            };
+                            self.ejecucion.flujo.mostrar(ui, p, false, ejecutando, None, &self.lote, None, "", 0.0, opciones, None);
+                        }
                     });
                     ui.add_space(8.0);
                 }
@@ -2496,6 +2523,8 @@ mod pruebas_interfaz {
         h.run();
         h.get_by_label("2. Ejecución y Paquete").click();
         h.run();
+        assert!(h.state().catalogo.is_none());
+        assert!(!h.get_by_label("Re-empaquetar desde respaldo…").is_disabled());
         assert!(h.get_by_label("Descarga conjunta CSMP").is_disabled());
         assert!(h.get_by_label("Retomar flujo…").is_disabled());
     }
@@ -2797,7 +2826,7 @@ mod pruebas_interfaz {
         let mut h = Harness::builder().with_size(egui::Vec2::new(1200.0, 700.0)).build_ui_state(
             move |ui, f: &mut Flujo| {
                 f.mostrar(
-                    ui, &pal, true, &catalogo_pantalla, &lote_pantalla, None, "C:/destino", 0.0,
+                    ui, &pal, true, false, Some(&catalogo_pantalla), &lote_pantalla, None, "C:/destino", 0.0,
                     flujo_paquete::Opciones::default(), None,
                 );
             },
@@ -2879,7 +2908,7 @@ mod pruebas_interfaz {
         };
         let mut h = Harness::builder().with_size(egui::Vec2::new(1200.0, 700.0)).build_ui_state(
             move |ui, f: &mut Flujo| {
-                f.mostrar(ui, &pal, true, &catalogo_pantalla, &lote_pantalla, None, "", 0.0, flujo_paquete::Opciones::default(), None);
+                f.mostrar(ui, &pal, true, false, Some(&catalogo_pantalla), &lote_pantalla, None, "", 0.0, flujo_paquete::Opciones::default(), None);
             },
             flujo,
         );

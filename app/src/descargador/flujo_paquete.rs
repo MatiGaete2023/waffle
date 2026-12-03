@@ -349,7 +349,7 @@ fn relativa(texto: &str) -> PathBuf {
     PathBuf::from(texto.replace('\\', "/"))
 }
 
-/// `_proceso`: valida el control de un paquete antes de retomarlo.
+/// `_proceso`: valida el control y las carpetas del respaldo.
 fn leer_control(raiz: &Path) -> Result<Control, String> {
     let respaldo = raiz.join("respaldo");
     let ruta = respaldo.join(PROCESO);
@@ -357,9 +357,6 @@ fn leer_control(raiz: &Path) -> Result<Control, String> {
     let estado: Value = serde_json::from_slice(&datos).map_err(|_| CONTROL_AJENO.to_string())?;
     if !estado.is_object() || !estado["carpetas"].is_object() {
         return Err(CONTROL_INVALIDO.into());
-    }
-    if estado["estado"] == "COMPLETO" {
-        return Err(YA_COMPLETO.into());
     }
     for carpeta in estado["carpetas"].as_object().map(|c| c.values()).into_iter().flatten() {
         let Some(relativa_texto) = carpeta.as_str() else {
@@ -1048,6 +1045,46 @@ fn publicar_captura(nuevo: &Path, objetivo: &Path, respaldo: &Path) -> Result<()
     Ok(())
 }
 
+fn exportar_y_publicar_captura(
+    lotes: &[PathBuf],
+    objetivo: &Path,
+    respaldo: &Path,
+    mut opciones: OpcionesPaquete,
+    historia_ok: &mut bool,
+    cancelar: &AtomicBool,
+    emitir: &mut dyn FnMut(Evento),
+) -> Result<paquete::Exportado, String> {
+    let temporal = respaldo.join(format!(".captura-{}", ahora().format("%Y%m%d%H%M%S%6f")));
+    std::fs::create_dir_all(&temporal).map_err(|e| format!("No se pudo preparar el paquete: {e}"))?;
+    let nuevo = temporal.join(ZIP);
+    let resultado = match paquete::exportar_con(lotes, &nuevo, &opciones) {
+        Ok(e) => Ok(e),
+        Err(_) if opciones.historia.is_some() => {
+            emitir(Evento::Aviso(HISTORIA_AVISO.into()));
+            *historia_ok = false;
+            opciones.historia = None;
+            opciones.historias_extra.clear();
+            let _ = std::fs::remove_file(&nuevo);
+            paquete::exportar_con(lotes, &nuevo, &opciones)
+        }
+        Err(e) => Err(e),
+    };
+    let resultado = match resultado {
+        Ok(e) => e,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&temporal);
+            return Err(e);
+        }
+    };
+    if let Err(e) = checkpoint(cancelar) {
+        let _ = std::fs::remove_dir_all(&temporal);
+        return Err(e);
+    }
+    publicar_captura(&nuevo, objetivo, respaldo)?;
+    let _ = std::fs::remove_dir_all(&temporal);
+    Ok(resultado)
+}
+
 /// Etiqueta efímera de UNA ejecución del paquete. Chrome conserva solo páginas de búsqueda de
 /// la primera fase y únicamente las puede restituir durante la segunda, por igualdad exacta de pares.
 /// Nunca persiste el HTML ni la clave del ámbito ni los incluye en manifiestos.
@@ -1461,52 +1498,28 @@ fn correr(
         } else {
             Vec::new()
         };
-        let ruta_historia = historias_existentes.first().cloned();
         let mut avisos = Vec::new();
         if !informes_completos {
             avisos.push(("CALENDARIO_INCOMPLETO".to_string(), CALENDARIO_INCOMPLETO.to_string()));
         }
         let mut lotes = vec![consultas.clone()];
         lotes.extend(carpetas_informes.iter().cloned());
-        let opciones_paquete = |historia: Option<&Path>| OpcionesPaquete {
-            bitacoras: manifiestos.clone(),
+        let opciones_paquete = OpcionesPaquete {
+            bitacoras: manifiestos,
             emparejar: true,
-            historia: historia.map(Path::to_path_buf),
-            historias_extra: if historia.is_some() { historias_existentes.iter().skip(1).cloned().collect() } else { Vec::new() },
+            historia: historias_existentes.first().cloned(),
+            historias_extra: historias_existentes.into_iter().skip(1).collect(),
             historico: op.historico.then(|| carpetas_bit[0].clone()),
             historicos_extra: if op.historico { carpetas_bit.iter().skip(1).cloned().collect() } else { Vec::new() },
             meses: op.meses,
-            avisos: avisos.clone(),
+            avisos,
             consolidado: op.consolidado,
             bitacoras_omitidas: !op.bitacoras,
         };
         let objetivo = raiz.join(ZIP);
-        let temporal = respaldo.join(format!(".captura-{}", ahora().format("%Y%m%d%H%M%S%6f")));
-        std::fs::create_dir_all(&temporal).map_err(|e| format!("No se pudo preparar el paquete: {e}"))?;
-        let nuevo = temporal.join(ZIP);
-        let resultado = match paquete::exportar_con(&lotes, &nuevo, &opciones_paquete(ruta_historia.as_deref())) {
-            Ok(e) => Ok(e),
-            Err(_) if ruta_historia.is_some() => {
-                emitir(Evento::Aviso(HISTORIA_AVISO.into()));
-                historia_ok = false;
-                let _ = std::fs::remove_file(&nuevo);
-                paquete::exportar_con(&lotes, &nuevo, &opciones_paquete(None))
-            }
-            Err(e) => Err(e),
-        };
-        let resultado = match resultado {
-            Ok(e) => e,
-            Err(e) => {
-                let _ = std::fs::remove_dir_all(&temporal);
-                return Err(e);
-            }
-        };
-        if let Err(e) = checkpoint(cancelar) {
-            let _ = std::fs::remove_dir_all(&temporal);
-            return Err(e);
-        }
-        publicar_captura(&nuevo, &objetivo, &respaldo)?;
-        let _ = std::fs::remove_dir_all(&temporal);
+        let resultado = exportar_y_publicar_captura(
+            &lotes, &objetivo, &respaldo, opciones_paquete, &mut historia_ok, cancelar, emitir,
+        )?;
         let historico_fallido = op.historico && resultado.historico_incompleto;
         if historico_fallido {
             emitir(Evento::Aviso(HISTORICO_AVISO.into()));
@@ -1588,12 +1601,10 @@ pub fn reempaquetar_desde_respaldo(
     let control = respaldo.join(PROCESO);
     let respaldo_canonico = respaldo.canonicalize().map_err(|_| CONTROL_AJENO.to_string())?;
     let mut op = Opciones::desde_json(estado.get("opciones").ok_or(OPCIONES_INVALIDAS)?)?;
-    op.historia_en_paquete = historia_en_paquete;
+    op.historia_en_paquete = op.historia && historia_en_paquete;
     op.consolidado = consolidado;
     if !op.bitacoras {
         op = Opciones { calendarios: false, historia: false, historia_en_paquete: false, historico: false, reutilizar: false, ..op };
-    } else if historia_en_paquete {
-        op.historia = true;
     }
     estado["opciones"] = op.a_json();
 
@@ -1642,7 +1653,8 @@ pub fn reempaquetar_desde_respaldo(
         }
     }
 
-    fase(&mut estado, &control, "paquete", cancelar, emitir)?;
+    checkpoint(cancelar)?;
+    emitir(Evento::Fase("paquete".into()));
     let manifiesto = manifiestos.first().cloned().unwrap_or_default();
     let historias: Vec<PathBuf> = carpetas_bit.iter().map(|c| c.join("historia").join("historias.json")).collect();
     let resumenes_historia: Vec<Option<Value>> = if op.historia {
@@ -1661,14 +1673,13 @@ pub fn reempaquetar_desde_respaldo(
     } else {
         Vec::new()
     };
-    let ruta_historia = historias_existentes.first().cloned();
     let mut lotes = vec![consultas.clone()];
-    lotes.extend(carpetas_informes.iter().cloned());
-    let opciones_paquete = |historia: Option<&Path>| OpcionesPaquete {
-        bitacoras: manifiestos.clone(),
+    lotes.extend(carpetas_informes);
+    let opciones_paquete = OpcionesPaquete {
+        bitacoras: manifiestos,
         emparejar: true,
-        historia: historia.map(Path::to_path_buf),
-        historias_extra: if historia.is_some() { historias_existentes.iter().skip(1).cloned().collect() } else { Vec::new() },
+        historia: historias_existentes.first().cloned(),
+        historias_extra: historias_existentes.into_iter().skip(1).collect(),
         historico: op.historico.then(|| carpetas_bit[0].clone()),
         historicos_extra: if op.historico { carpetas_bit.iter().skip(1).cloned().collect() } else { Vec::new() },
         meses: op.meses,
@@ -1677,37 +1688,15 @@ pub fn reempaquetar_desde_respaldo(
         bitacoras_omitidas: !op.bitacoras,
     };
     let objetivo = raiz.join(ZIP);
-    let temporal = respaldo.join(format!(".captura-{}", ahora().format("%Y%m%d%H%M%S%6f")));
-    std::fs::create_dir_all(&temporal).map_err(|e| format!("No se pudo preparar el paquete: {e}"))?;
-    let nuevo = temporal.join(ZIP);
-    let resultado = match paquete::exportar_con(&lotes, &nuevo, &opciones_paquete(ruta_historia.as_deref())) {
-        Ok(e) => Ok(e),
-        Err(_) if ruta_historia.is_some() => {
-            emitir(Evento::Aviso(HISTORIA_AVISO.into()));
-            historia_ok = false;
-            let _ = std::fs::remove_file(&nuevo);
-            paquete::exportar_con(&lotes, &nuevo, &opciones_paquete(None))
-        }
-        Err(e) => Err(e),
-    };
-    let resultado = match resultado {
-        Ok(e) => e,
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(&temporal);
-            return Err(e);
-        }
-    };
-    if let Err(e) = checkpoint(cancelar) {
-        let _ = std::fs::remove_dir_all(&temporal);
-        return Err(e);
-    }
-    publicar_captura(&nuevo, &objetivo, &respaldo)?;
-    let _ = std::fs::remove_dir_all(&temporal);
+    let resultado = exportar_y_publicar_captura(
+        &lotes, &objetivo, &respaldo, opciones_paquete, &mut historia_ok, cancelar, emitir,
+    )?;
     let historico_incompleto = op.historico && resultado.historico_incompleto;
     if historico_incompleto {
         emitir(Evento::Aviso(HISTORICO_AVISO.into()));
     }
     let parcial = historico_incompleto || (op.historia && !historia_ok) || resultado.aviso_cobertura.is_some();
+    estado["fase"] = json!("paquete");
     estado["estado"] = json!(if parcial { "PARCIAL" } else { "COMPLETO" });
     estado["paquete"] = json!(objetivo.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
     anotar(&mut estado, &format!("re-empaquetado desde respaldo ({})", if parcial { "PARCIAL" } else { "COMPLETO" }));
@@ -1905,6 +1894,9 @@ pub fn retomar(
 ) -> Result<Resultado, String> {
     let raiz = carpeta.canonicalize().map_err(|_| CONTROL_AJENO.to_string())?;
     let mut control = leer_control(&raiz)?;
+    if control.datos["estado"] == "COMPLETO" {
+        return Err(YA_COMPLETO.into());
+    }
     let alcance = alcance_guardado(&raiz, &control.datos)?;
     let plan = if let Some(v) = control.datos.get("consultas_planificadas") {
         let perfiles = v.as_array().filter(|p| !p.is_empty()).ok_or(CONTROL_INVALIDO)?;
@@ -3604,6 +3596,11 @@ mod pruebas_flujo {
         let raiz = res.paquete.parent().unwrap().to_path_buf();
         let cap_sin = crate::captura::leer_captura(&std::fs::read(&res.paquete).unwrap()).unwrap();
         assert_eq!(cap_sin.estado("historia_tramites"), "NO_SOLICITADA");
+
+        let ruta_control = raiz.join("respaldo").join(PROCESO);
+        let mut control = leer_control(&raiz).unwrap().datos;
+        control["estado"] = json!("COMPLETO");
+        escribir_control(&ruta_control, &control).unwrap();
 
         let res_con = reempaquetar_desde_respaldo(&raiz, true, false, &cancelar, &mut |_| {}).unwrap();
         let cap_con = crate::captura::leer_captura(&std::fs::read(&res_con.paquete).unwrap()).unwrap();

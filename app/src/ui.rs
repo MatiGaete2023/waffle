@@ -24,10 +24,11 @@ pub enum Vista {
     Anonimizador,
     Descargador,
     Meta4,
+    Residencia,
     Ajustes,
 }
 
-pub(crate) const VISTAS: [(Vista, &str, &str); 9] = [
+pub(crate) const VISTAS: [(Vista, &str, &str); 10] = [
     (Vista::Descargador, "↓", "Descargador"),
     (Vista::Meta4, "📅", "Meta 4"),
     (Vista::Trabajo, "📋", "Trabajo"),
@@ -37,6 +38,7 @@ pub(crate) const VISTAS: [(Vista, &str, &str); 9] = [
     (Vista::Contactos, "👥", "Contactos"),
     (Vista::Anonimizador, "🛡", "Anonimizador"),
     (Vista::Ajustes, "⚙", "Ajustes"),
+    (Vista::Residencia, "⌂", "Residencia"),
 ];
 
 pub struct Producto {
@@ -99,23 +101,23 @@ impl Default for ViewCache {
 
 // Un canal de resultados y otro de progreso. No se hace join en el hilo de egui.
 #[derive(Clone)]
-struct Progreso {
+pub(crate) struct Progreso {
     tx: std::sync::mpsc::Sender<String>,
     ctx: egui::Context,
 }
 impl Progreso {
-    fn emitir(&self, estado: impl Into<String>) {
+    pub(crate) fn emitir(&self, estado: impl Into<String>) {
         let _ = self.tx.send(estado.into());
         self.ctx.request_repaint();
     }
 }
-struct BackgroundJob<T> {
+pub(crate) struct BackgroundJob<T> {
     progreso: std::sync::mpsc::Receiver<String>,
     resultado: std::sync::mpsc::Receiver<Result<T, String>>,
-    estado: String,
+    pub(crate) estado: String,
 }
 impl<T: Send + 'static> BackgroundJob<T> {
-    fn iniciar(ctx: &egui::Context, estado: &str, f: impl FnOnce(Progreso) -> T + Send + 'static) -> Self {
+    pub(crate) fn iniciar(ctx: &egui::Context, estado: &str, f: impl FnOnce(Progreso) -> T + Send + 'static) -> Self {
         let (tx, progreso) = std::sync::mpsc::channel();
         let (fin, resultado) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
@@ -128,7 +130,7 @@ impl<T: Send + 'static> BackgroundJob<T> {
         });
         Self { progreso, resultado, estado: estado.into() }
     }
-    fn sondear(&mut self) -> Option<Result<T, String>> {
+    pub(crate) fn sondear(&mut self) -> Option<Result<T, String>> {
         for estado in self.progreso.try_iter() { self.estado = estado; }
         match self.resultado.try_recv() {
             Ok(r) => Some(r),
@@ -430,6 +432,10 @@ pub struct App {
     plantilla_error: Option<String>,
     /// Plantilla que usa «Gestión particular».
     plantilla_particular: String,
+    plantilla_nueva: String,
+    plantilla_con_nomina: bool,
+    vista_previa_correo: Option<Borrador>,
+    borradores_eliminados: Vec<(usize, Borrador)>,
     filtro_contactos: String,
     filtro_umbrales: String,
     // anonimizador
@@ -449,6 +455,7 @@ pub struct App {
     huella_programa: Option<String>,
     descargador: crate::descargador_ui::Descargador,
     meta4: crate::meta4_ui::Meta4Vista,
+    residencia: crate::residencia_ui::ResidenciaVista,
     // ajustes
     texto_sel: String,
     // estado
@@ -527,6 +534,10 @@ impl App {
             plantilla_edicion: None,
             plantilla_error: None,
             plantilla_particular: "especial".into(),
+            plantilla_nueva: String::new(),
+            plantilla_con_nomina: false,
+            vista_previa_correo: None,
+            borradores_eliminados: Vec::new(),
             nuevo_mail: String::new(),
             filtro_contactos: String::new(),
             filtro_umbrales: String::new(),
@@ -544,6 +555,7 @@ impl App {
             anon_inf: None,
             descargador: Default::default(),
             meta4: Default::default(),
+            residencia: Default::default(),
             texto_sel: "ESPERA.E05_PROYECTO_Y_CORREO".into(),
             avisos: vec![],
             screenshot: screenshot.map(|path| Screenshot { path, frames: 0, pedido: false }),
@@ -886,6 +898,8 @@ impl App {
         self.sel = (n > 0).then_some(0);
         let (preparados_b, preparados_p) = self.work.as_ref().map(|w| (w.preparados.borradores.clone(), w.preparados.proyectos.clone())).unwrap_or_default();
         self.borradores = preparados_b;
+        self.borradores_eliminados.clear();
+        self.vista_previa_correo = None;
         self.huellas_cache.clear();
         self.bsel = (!self.borradores.is_empty()).then_some(0);
         self.proyectos = preparados_p;
@@ -1026,6 +1040,10 @@ impl App {
                 self.vista = Vista::Descargador;
             }
             "meta4" => self.vista = Vista::Meta4,
+            "residencia" => {
+                self.residencia.ejemplo();
+                self.vista = Vista::Residencia;
+            }
             "ajustes" => self.vista = Vista::Ajustes,
             "oscuro" => self.cfg.tema_oscuro = true,
             _ => {}
@@ -1190,6 +1208,7 @@ impl App {
             }
         }
         self.sondear_producto();
+        self.residencia.sondear();
         let p = self.p();
         if let Some(job_estado) = self.producto_job.as_ref().map(|(job, _)| job.estado.clone()) {
             if ctx.input(|i| i.viewport().close_requested()) {
@@ -1228,7 +1247,7 @@ impl App {
                 });
             return;
         }
-        if ctx.input(|i| i.viewport().close_requested()) && !self.guardar_pendiente() {
+        if ctx.input(|i| i.viewport().close_requested()) && (!self.residencia.solicitar_cierre() || !self.guardar_pendiente()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         let vista_anterior = self.vista;
@@ -1362,6 +1381,10 @@ impl App {
                 Vista::Meta4 => {
                     egui::ScrollArea::vertical().id_salt("vista meta4").auto_shrink([false, false]).show(ui, |ui| self.meta4.mostrar(ui, &p));
                 }
+                Vista::Residencia => {
+                    egui::ScrollArea::vertical().id_salt("vista residencia").auto_shrink([false, false])
+                        .show(ui, |ui| self.residencia.mostrar(ui, &p));
+                }
                 Vista::Ajustes => self.v_ajustes(ui, &p),
             });
         if self.paleta_abierta {
@@ -1371,6 +1394,14 @@ impl App {
         if self.vista != vista_anterior && !self.guardar_pendiente() { self.vista = vista_anterior; ctx.request_repaint(); }
         if let Some(paquete) = self.descargador.paquete_para_trabajo() {
             self.abrir(paquete);
+        }
+        if let Some(paquete) = self.descargador.paquete_para_residencia() {
+            if self.guardar_pendiente() {
+                match self.residencia.agregar_paquete(paquete) {
+                    Ok(()) => self.vista = Vista::Residencia,
+                    Err(e) => self.aviso(e, true),
+                }
+            }
         }
         if self.confirmar_reinicio {
             self.dialogo_reinicio(ctx, &p);
@@ -2576,11 +2607,13 @@ impl App {
                         .show_ui(ui, |ui| {
                             if ui.selectable_label(r.res.is_empty(), "Automático").clicked() {
                                 r.res.clear();
+                                r.res_sis_automatica = false;
                                 cambio = true;
                             }
                             for (k, l) in TIPOS {
                                 if ui.selectable_label(r.res == k, l).clicked() {
                                     r.res = k.into();
+                                    r.res_sis_automatica = false;
                                     cambio = true;
                                 }
                             }
@@ -2770,7 +2803,8 @@ impl App {
                                         .default_open(nombre == "Última del centro")
                                         .show(ui, |ui| {
                                             for evento in entradas {
-                                                ui.label(format!("{} · {}", evento.fecha.format("%d/%m/%Y"), evento.texto));
+                                                let origen = if evento.al_tribunal { "Gestión del Centro con cargo al tribunal · " } else { "" };
+                                                ui.label(format!("{} · {origen}{}", evento.fecha.format("%d/%m/%Y"), evento.texto));
                                             }
                                         });
                                 }
@@ -2931,6 +2965,7 @@ impl App {
         ui.label(RichText::new("Borradores listos para revisar: en Borradores de Outlook o como .eml sin enviar. Nunca se envían.").size(12.8).color(p.muted));
         ui.add_space(4.0);
         self.correo_manual(ui, p);
+        self.correo_desde_plantilla(ui, p);
         let mut accion: Option<&'static str> = None;
         let mut guardar_destino = false;
         let mut particular = false;
@@ -3050,6 +3085,16 @@ impl App {
         let mut conciliar_incierto: Option<String> = None;
         let mut usar_sugerencia: Option<(usize, String, String)> = None;
         let mut correo_editado = false;
+        let mut eliminar = None;
+        ui.horizontal(|ui| {
+            let hay_no_marcados = self.borradores.iter().any(|b| !b.incluir);
+            if ui.add_enabled(hay_no_marcados, egui::Button::new("Eliminar no marcados")).clicked() {
+                self.eliminar_borradores(|_, b| !b.incluir);
+            }
+            if ui.add_enabled(!self.borradores_eliminados.is_empty(), egui::Button::new("↩ Deshacer eliminación")).clicked() {
+                self.deshacer_eliminacion_borradores();
+            }
+        });
         egui::SidePanel::left("correos_lista")
             .resizable(true)
             .default_width(320.0)
@@ -3071,6 +3116,9 @@ impl App {
                             ui.horizontal(|ui| {
                                 correo_editado |= ui.checkbox(&mut b.incluir, "").changed();
                                 ui.add(egui::Label::new(RichText::new(&b.titulo).strong().size(13.0)).truncate()).on_hover_text(&b.titulo);
+                                if ui.small_button("×").on_hover_text("Eliminar borrador").clicked() {
+                                    eliminar = Some(j);
+                                }
                             });
                             let falta = b.para.trim().is_empty();
                             let para = if falta { "⚠ Falta destinatario".to_string() } else { b.para.clone() };
@@ -3142,6 +3190,9 @@ impl App {
                             if theme::primary(ui, p, "💾  Guardar este borrador").clicked() {
                                 guardar_uno = Some(j);
                             }
+                            if theme::danger_button(ui, p, "Eliminar borrador").clicked() {
+                                eliminar = Some(j);
+                            }
                             if b.nomina.is_some() && ui.button("📎 Guardar solo la nómina").clicked() {
                                 guardar_nomina = Some(j);
                             }
@@ -3201,6 +3252,10 @@ impl App {
                     }
             });
         });
+        if let Some(idx) = eliminar {
+            self.eliminar_borradores(|i, _| i == idx);
+            return;
+        }
         if correo_editado { self.marcar_sucio(); }
         if let Some((idx, nombre_contacto, correo)) = usar_sugerencia {
             self.aplicar_sugerencia_alias(idx, &nombre_contacto, &correo);
@@ -3282,7 +3337,7 @@ impl App {
         // Volver a preparar conserva lo editado en cada borrador (mismo tipo y título).
         let mut out = Vec::new();
         for mut b in nuevos {
-            if let Some(v) = self.borradores.iter().find(|v| v.kind == b.kind && v.titulo == b.titulo && v.guardado.is_none()) {
+            if let Some(v) = self.borradores.iter().find(|v| !v.personalizado() && v.kind == b.kind && v.titulo == b.titulo && v.guardado.is_none()) {
                 if v.para_automatico.as_deref() != Some(v.para.as_str()) {
                     b.para = v.para.clone();
                     b.para_automatico = None;
@@ -3293,6 +3348,8 @@ impl App {
             }
             out.push(b);
         }
+        out.extend(self.borradores.iter().filter(|b| b.personalizado()).cloned());
+        self.borradores_eliminados.clear();
         let n = out.len();
         let sin = out.iter().filter(|b| b.para.trim().is_empty()).count();
         self.borradores = out;
@@ -3305,6 +3362,113 @@ impl App {
             let extra = if sin > 0 { format!("; {sin} sin destinatario (complétalos o agrega el contacto)") } else { String::new() };
             self.aviso(format!("{n} borradores preparados{extra}."), false);
         }
+    }
+
+    fn eliminar_borradores(&mut self, quitar: impl Fn(usize, &Borrador) -> bool) {
+        let mut eliminados = Vec::new();
+        let mut restantes = Vec::with_capacity(self.borradores.len());
+        let mut seleccion = None;
+        for (i, b) in self.borradores.drain(..).enumerate() {
+            if quitar(i, &b) {
+                eliminados.push((i, b));
+            } else {
+                if Some(i) == self.bsel {
+                    seleccion = Some(restantes.len());
+                }
+                restantes.push(b);
+            }
+        }
+        self.borradores = restantes;
+        if !eliminados.is_empty() {
+            self.bsel = seleccion.or_else(|| (!self.borradores.is_empty()).then_some(0));
+            self.borradores_eliminados = eliminados;
+            self.marcar_sucio();
+        }
+    }
+
+    fn deshacer_eliminacion_borradores(&mut self) {
+        if let Some(&(i, _)) = self.borradores_eliminados.first() {
+            for (i, b) in self.borradores_eliminados.drain(..) {
+                self.borradores.insert(i.min(self.borradores.len()), b);
+            }
+            self.bsel = Some(i.min(self.borradores.len() - 1));
+            self.marcar_sucio();
+        }
+    }
+
+    fn correo_desde_plantilla(&mut self, ui: &mut egui::Ui, p: &Pal) {
+        egui::CollapsingHeader::new("+ Nuevo borrador desde plantilla").show(ui, |ui| {
+            let plantillas = &self.cfg.plantillas;
+            let titulo = plantillas.get(&self.plantilla_nueva).filter(|t| !t.archivada)
+                .map_or("Elige una plantilla", |t| t.nombre.as_str()).to_owned();
+            ui.horizontal_wrapped(|ui| {
+                egui::ComboBox::from_id_salt("plantilla de borrador nuevo").selected_text(titulo).show_ui(ui, |ui| {
+                    for (clave, plantilla) in plantillas.iter().filter(|(_, t)| !t.archivada) {
+                        if ui.selectable_value(&mut self.plantilla_nueva, clave.clone(), &plantilla.nombre).changed() {
+                            self.vista_previa_correo = None;
+                        }
+                    }
+                });
+                let filas: Vec<_> = self.work.iter().flat_map(|w| w.registros.iter())
+                    .enumerate().filter(|(_, r)| r.seleccionada && !r.excluido).map(|(i, _)| i).collect();
+                ui.add_enabled(!filas.is_empty(), egui::Checkbox::new(&mut self.plantilla_con_nomina, "Adjuntar nómina de filas marcadas"));
+                let activa = plantillas.get(&self.plantilla_nueva).is_some_and(|t| !t.archivada);
+                if ui.add_enabled(activa, egui::Button::new("Preparar vista previa")).clicked() {
+                    let filas = if self.plantilla_con_nomina { filas.as_slice() } else { &[] };
+                    self.vista_previa_correo = productos::borrador_plantilla(self.work.as_ref(), &self.cfg, &self.plantilla_nueva, filas);
+                    if let Some(b) = &mut self.vista_previa_correo {
+                        b.adjunto_obligatorio = false;
+                    }
+                }
+            });
+            let Some(b) = &mut self.vista_previa_correo else { return };
+            egui::Grid::new("vista previa plantilla de correo").num_columns(2).show(ui, |ui| {
+                for (etiqueta, campo) in [("Para", &mut b.para), ("CC", &mut b.cc), ("Asunto", &mut b.asunto)] {
+                    ui.label(etiqueta);
+                    if ui.add(egui::TextEdit::singleline(campo).desired_width(f32::INFINITY)).changed() && etiqueta == "Para" {
+                        b.para_automatico = None;
+                    }
+                    ui.end_row();
+                }
+            });
+            ui.label(format!("CC obligatorio: {CC_OBLIGATORIO}"));
+            ui.add(egui::TextEdit::multiline(&mut b.cuerpo).desired_rows(6).desired_width(f32::INFINITY));
+            let mut error = None;
+            if ui.button("Adjuntar archivos…").clicked() {
+                if let Some(archivos) = rfd::FileDialog::new().pick_files() {
+                    for archivo in archivos {
+                        let ruta = archivo.to_string_lossy().into_owned();
+                        if !b.adjuntos.iter().any(|(a, _)| *a == ruta) {
+                            match crate::manual::huella_archivo(&archivo) {
+                                Ok(huella) => b.adjuntos.push((ruta, huella)),
+                                Err(e) => error = Some(e),
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(nomina) = &b.nomina {
+                ui.label(format!("Nómina adjunta · {} filas", nomina.rows.len()));
+            }
+            b.adjuntos.retain(|(ruta, _)| ui.horizontal(|ui| {
+                let nombre = std::path::Path::new(ruta).file_name().and_then(|n| n.to_str()).unwrap_or(ruta);
+                ui.label(nombre);
+                !ui.small_button("Quitar").clicked()
+            }).inner);
+            if theme::primary(ui, p, "+ Agregar al lote de borradores").clicked() {
+                b.cc = config::cc_obligatorio(&b.cc);
+                let mut borrador = self.vista_previa_correo.take().unwrap();
+                if let Some(w) = &self.work {
+                    crate::preparados::sellar_borrador(w, &self.cfg, &mut borrador);
+                }
+                self.borradores.push(borrador);
+                self.bsel = Some(self.borradores.len() - 1);
+                self.marcar_sucio();
+            }
+            if let Some(error) = error {
+                self.aviso(error, true);
+            }
+        });
     }
 
     fn preparar_tipo(&mut self, kind: &str) {
@@ -5199,6 +5363,49 @@ mod pruebas_worker_a2 {
 
 #[cfg(test)]
 mod pruebas_correos_d2a {
+    #[test]
+    fn plantilla_sin_trabajo_y_borradores_eliminados_se_pueden_recuperar() {
+        use super::*;
+        use egui_kittest::{kittest::Queryable, Harness};
+
+        let (_candado, _) = crate::prueba_entorno::perfil_aislado();
+        let mut app = App::new(None);
+        app.cfg = Config::default();
+        app.plantilla_nueva = "programa_espera".into();
+        app.work = None;
+        let pal = app.p();
+        let mut h = Harness::builder().with_size(egui::vec2(1200.0, 750.0))
+            .build_ui_state(move |ui, app: &mut App| app.correo_desde_plantilla(ui, &pal), app);
+        h.run();
+        h.get_by_label("+ Nuevo borrador desde plantilla").click();
+        h.run();
+        assert!(h.get_by_label("Adjuntar nómina de filas marcadas").is_disabled());
+        h.get_by_label("Preparar vista previa").click();
+        h.run();
+        h.state_mut().vista_previa_correo.as_mut().unwrap().cc = "copia@example.test".into();
+        h.get_by_label("+ Agregar al lote de borradores").click();
+        h.run();
+        let app = h.state_mut();
+        assert!(app.work.is_none());
+        assert_eq!(app.borradores.len(), 1);
+        assert!(app.borradores[0].origen_personalizado);
+        assert!(app.borradores[0].nomina.is_none());
+        assert!(app.borradores[0].cc.contains(CC_OBLIGATORIO));
+        app.work = Some(Trabajo::default());
+        app.preparar_correos();
+        assert_eq!(app.borradores.len(), 1);
+        app.borradores[0].incluir = false;
+        app.huellas_cache = vec![Some("huella anterior".into())];
+        app.eliminar_borradores(|_, b| !b.incluir);
+        assert!(app.borradores.is_empty());
+        assert!(app.huellas_cache.is_empty());
+        app.deshacer_eliminacion_borradores();
+        assert_eq!(app.borradores.len(), 1);
+        assert!(!app.borradores[0].incluir);
+        assert_eq!(app.bsel, Some(0));
+        assert!(app.borradores[0].cc.contains("copia@example.test"));
+    }
+
     use super::*;
 
     fn crear_trabajo_prueba(programa: &str, tribunal: &str) -> Trabajo {

@@ -1,5 +1,15 @@
 # Estado de Flow Rust
 
+## Integración Flow Rust y Residencia · 3 de diciembre de 2026
+
+La tanda se valida en `estudio/integracion-residencia-resiliencia-20261203`. Su destino es `estudio/paridad-python-rust-20261119`. La extensión Integral incluida es **2.13.0**.
+
+- **Descargador.** La fase de bitácoras reparte las consultas por peso y reasigna tramos ante la caída de una pestaña. El histórico conserva los códigos de error, reintenta fallas transitorias y reinicia la suspensión al cambiar de tribunal. Una fila incoherente del calendario queda como `CAL_FILA_ESTADO_FECHA`, con cobertura parcial y las proyecciones válidas conservadas (**3.A**). El reempaquetado de un respaldo local funciona sin conexión ni catálogo.
+- **Asistente.** Correos incorpora plantillas activas, nómina opcional de Trabajo y edición de destinatarios, adjuntos y texto (**1.B**). Se pueden quitar borradores y deshacer la eliminación. Los borradores personalizados se conservan al recalcular.
+- **Diferencias declaradas frente a Flow Python.** **BIT-01** reconoce la evidencia del bloque del Centro en registros de bitácora verificados, incluso «Al tribunal» y con advertencias de respuesta. **MOT-01** usa la fecha de ingreso y la ausencia de egreso del mismo programa de Protección para proponer «Ingreso Efectivo» en Espera y marcar `RES = NOMENCL`. Los valores manuales de RES conservan prioridad.
+- **Residencia.** La vista de Flow Studio carga paquetes desde el Descargador, muestra cobertura por fuente, permite revisar duplicados y exporta con Excel de escritorio. Revisión interna incluye `Duplicados` en Informe y Control. Envío institucional limpio conserva las tres hojas del Informe y mantiene `Duplicados` en el Control (**2.C**).
+- **Cierre.** Pendientes la CI de integración, la entrega Windows y el contraste operativo con SITFA y Office del usuario. Las secciones siguientes registran el avance previo de la rama de migración.
+
 Actualizado: 1 de diciembre de 2026. Las **Tandas 1 y 2** (`E-P0-C1`, `E-P0-B1`, `E-P1-A1`, `E-P1-A2`, `E-P1-B2`, `E-P1-C2`), `E-Q11`, **E-P2-OPT**, el **Plan Waffle** y la **Auditoría Integral + Modernización UI Opción A + Consolidado Lite solo columnas originales** (correcciones de seguridad/PII `PII-1..3`/`SEC-1..8`/`SEC-12..13`, estabilidad/concurrencia en `puente.rs`/extensión/núcleo, optimizaciones `OnceLock`/`IndexMap`/XLS, rediseño `egui 0.31+` con barra de estado global y 3 sub-pestañas en Descargador, y `exportar_libro_solo_originales` para modo Lite) están implementados y verificados en local (270/270 pruebas Rust y 6 verificadores en verde; pendiente CI remota de este commit). Es la única fuente del estado: se edita en el mismo commit que cierra cada encargo.
 
 - Aplicación: `app/` (`flow_rust.exe`). Referencia funcional: rama `flow-python` en `MatiGaete2023/waffle` (fijada en `be9d9aee717d`).

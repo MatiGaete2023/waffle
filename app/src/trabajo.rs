@@ -27,6 +27,7 @@ pub struct Registro {
     pub revisada: bool,
     pub seleccionada: bool,
     pub res: String,
+    pub(crate) res_sis_automatica: bool,
     /// Programas que la propuesta afirma como otro programa vigente (botón «Marcar como consignada»).
     pub otros_programas: Vec<String>,
     /// Campos de revisión que solo viven en Excel (`FECHA_OBS`, `TT`, `CC`).
@@ -66,6 +67,7 @@ impl Default for Registro {
             revisada: false,
             seleccionada: false,
             res: String::new(),
+            res_sis_automatica: false,
             otros_programas: Vec::new(),
             campos: BTreeMap::new(),
             gestiones_correo: BTreeMap::new(),
@@ -82,6 +84,25 @@ impl Default for Registro {
 }
 
 impl Registro {
+    pub(crate) fn res_manual(&self) -> &str {
+        if self.res_sis_automatica && self.res == "NOMENCL" { "" } else { &self.res }
+    }
+
+    pub(crate) fn marcar_res_sis(&mut self) {
+        if self.res_sis_automatica {
+            if self.res == "NOMENCL" {
+                self.res.clear();
+            }
+            self.res_sis_automatica = false;
+        }
+        if !self.excluido && self.res.is_empty() && matches!(self.resolucion.as_str(), "" | "auto")
+            && self.eventos.iter().any(|e| e == motor::ESPERA_INGRESO_EFECTIVO_SIS)
+        {
+            self.res = "NOMENCL".into();
+            self.res_sis_automatica = true;
+        }
+    }
+
     pub fn observacion(&self) -> &str {
         self.editada.as_deref().unwrap_or(&self.propuesta)
     }
@@ -430,10 +451,11 @@ impl Trabajo {
                 reg.sync_local = v.sync_local.clone();
                 reg.sync_decisiones = v.sync_decisiones.clone();
                 reg.resolucion = v.resolucion.clone();
-                if !v.res.is_empty() {
+                if !v.res_manual().is_empty() {
                     reg.res = v.res.clone();
                 }
             }
+            reg.marcar_res_sis();
             registros.push(reg);
         }
         self.registros = registros;
@@ -534,7 +556,10 @@ impl Trabajo {
             let r = &mut self.registros[p.fila];
             match accion {
                 AccionMasiva::Revisada(v) => r.revisada = *v,
-                AccionMasiva::Res(res) => r.res = res.clone(),
+                AccionMasiva::Res(res) => {
+                    r.res = res.clone();
+                    r.res_sis_automatica = false;
+                }
             }
         }
         let n = previas.len();
@@ -640,6 +665,7 @@ impl Trabajo {
             reg.avisos = r.avisos;
             reg.excluido = excluido;
             reg.otros_programas = r.otros_programas;
+            reg.marcar_res_sis();
         }
         Ok(peers)
     }
@@ -762,7 +788,7 @@ impl Trabajo {
             if r.editada.is_some()
                 || r.revisada
                 || r.seleccionada
-                || !r.res.is_empty()
+                || !r.res_manual().is_empty()
                 || !r.campos.is_empty()
                 || !r.gestiones_correo.is_empty()
                 || !r.anulaciones.is_empty()
@@ -776,7 +802,7 @@ impl Trabajo {
                 s.decisiones.insert(
                     r.fila_excel,
                     Decision {
-                        editada: r.editada.clone(), revisada: r.revisada, seleccionada: r.seleccionada, res: r.res.clone(), propuesta: r.propuesta.clone(),
+                        editada: r.editada.clone(), revisada: r.revisada, seleccionada: r.seleccionada, res: r.res_manual().into(), propuesta: r.propuesta.clone(),
                         campos: r.campos.clone(), gestiones_correo: r.gestiones_correo.clone(), sync_correo: r.sync_correo.clone(),
                         anulaciones: r.anulaciones.clone(), sync_anulaciones: r.sync_anulaciones.clone(), sync_decisiones: r.sync_decisiones.clone(),
                         resolucion: r.resolucion.clone(),
@@ -824,7 +850,9 @@ impl Trabajo {
                 r.sync_local = d.sync_local.clone();
                 if !d.res.is_empty() {
                     r.res = d.res.clone();
+                    r.res_sis_automatica = false;
                 }
+                r.marcar_res_sis();
                 n += 1;
             }
         }
@@ -920,6 +948,117 @@ mod tests {
         assert!(w.paquete.as_ref().unwrap().fuente.bitacoras_omitidas());
         assert!(w.avisos.iter().any(|a| a == AVISO), "{:?}", w.avisos);
         assert!(!w.registros.is_empty());
+    }
+
+    #[test]
+    fn mot01_y_bit01_usan_la_evidencia_verificada_del_zip() {
+        use std::io::{Cursor, Read, Write};
+        use serde_json::{json, Value};
+
+        let fixture = include_bytes!("../../residencia/tests/datos/captura_espera.zip");
+        let mut zip = zip::ZipArchive::new(Cursor::new(fixture)).unwrap();
+        let mut archivos = BTreeMap::new();
+        for i in 0..zip.len() {
+            let mut archivo = zip.by_index(i).unwrap();
+            let mut bytes = Vec::new();
+            archivo.read_to_end(&mut bytes).unwrap();
+            archivos.insert(archivo.name().to_owned(), bytes);
+        }
+        let armar = |programa: &str, egreso: &str| {
+            let mut archivos = archivos.clone();
+            let mut manifiesto: Value = serde_json::from_slice(&archivos["manifest.json"]).unwrap();
+            for tabla in ["registros", "bitacoras", "incidencias", "historico_proteccion"] {
+                let ruta = format!("data/{tabla}.csv");
+                let mut lector = csv::Reader::from_reader(archivos[&ruta].as_slice());
+                let cabecera = lector.headers().unwrap().clone();
+                let campo = |k| cabecera.iter().position(|h| h == k).unwrap();
+                let mut filas: Vec<Vec<String>> = lector.records().map(|f| f.unwrap().iter().map(str::to_owned).collect()).collect();
+                match tabla {
+                    "registros" => {
+                        for f in &mut filas {
+                            let d = json!({"RIT":"P-1-2099","TRIBUNAL":"Laja","NOMBRE":"Persona Ficticia","DERIVACION":"PRM Ficticio","T ESPERA":"70"});
+                            f[campo("raw_json")] = d.to_string();
+                            f[campo("normalized_json")] = d.to_string();
+                        }
+                    }
+                    "bitacoras" => {
+                        let f = filas.first_mut().unwrap();
+                        f[campo("event_type")] = "Al tribunal".into();
+                        f[campo("event_at")] = "2026-10-31".into();
+                        f[campo("time_precision")] = "DIA".into();
+                        f[campo("origin_verified")] = "false".into();
+                        f[campo("text")] = "Gestión sintética del Centro.".into();
+                        f[campo("response")] = "Respuesta sintética con advertencia.".into();
+                    }
+                    "incidencias" => {
+                        let mut f = vec![String::new(); cabecera.len()];
+                        f[campo("capture_id")] = manifiesto["capture_id"].as_str().unwrap().into();
+                        f[campo("query_id")] = "q-bit-A1-espera".into();
+                        f[campo("incident_id")] = "bit01-sintetica".into();
+                        f[campo("phase")] = "bitacoras".into();
+                        f[campo("code")] = "BITACORA_ADVERTENCIA".into();
+                        f[campo("severity")] = "WARNING".into();
+                        f[campo("message")] = "Advertencia sintética de respuesta del tribunal.".into();
+                        f[campo("recoverable")] = "true".into();
+                        filas.push(f);
+                    }
+                    _ => {
+                        let f = filas.first_mut().unwrap();
+                        f[campo("program_name")] = programa.into();
+                        f[campo("egreso_date")] = egreso.into();
+                        f[campo("raw_json")] = json!({"Fecha Ingreso":"12/10/2026","Fecha egreso":egreso}).to_string();
+                    }
+                }
+                let mut salida = csv::Writer::from_writer(Vec::new());
+                salida.write_record(&cabecera).unwrap();
+                let recuento = filas.len();
+                for f in filas { salida.write_record(f).unwrap(); }
+                let bytes = salida.into_inner().unwrap();
+                let item = manifiesto["files"].as_array_mut().unwrap().iter_mut().find(|f| f["path"] == ruta).unwrap();
+                item["bytes"] = json!(bytes.len());
+                item["rows"] = json!(recuento);
+                item["sha256"] = json!(format!("{:x}", Sha256::digest(&bytes)));
+                archivos.insert(ruta, bytes);
+            }
+            archivos.insert("manifest.json".into(), serde_json::to_vec(&manifiesto).unwrap());
+            let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            for (ruta, bytes) in archivos {
+                zip.start_file(ruta, zip::write::SimpleFileOptions::default()).unwrap();
+                zip.write_all(&bytes).unwrap();
+            }
+            zip.finish().unwrap().into_inner()
+        };
+        let cfg = Config::default();
+        let corte = "2026-10-31".parse().unwrap();
+        let abrir = |programa, egreso| Trabajo::abrir(PathBuf::from("sis-sintetico.zip"), armar(programa, egreso), Some(Mode::Espera), corte, &cfg).unwrap();
+        let mut w = abrir("  prm  ficticio  ", "");
+        assert_eq!(w.registros.len(), 1);
+        let r = &w.registros[0];
+        let cuerpo = "Atendido que en Sistema SIS se registra ingreso efectivo a la derivación \"PRM Ficticio\", se remite proyecto de resolución a fin de aplicar nomenclatura \"Ingreso Efectivo\", a fin de regularizar informáticamente la causa.";
+        assert_eq!(r.propuesta, format!("{}{cuerpo}", prefijo_observacion("Persona Ficticia", "PRM Ficticio")));
+        assert_eq!(r.eventos, [motor::ESPERA_INGRESO_EFECTIVO_SIS]);
+        assert_eq!(r.acciones, ["NOMENCL"]);
+        assert_eq!(r.res, "NOMENCL");
+        let id = w.id_registro(r).unwrap();
+        let cronologia = w.paquete.as_ref().unwrap().contextos[&id].cronologia.as_ref().unwrap();
+        assert!(cronologia.ultimas.iter().chain(&cronologia.posteriores).chain(&cronologia.orden_incierto)
+            .any(|e| e.al_tribunal && e.texto == "Gestión sintética del Centro."));
+        assert!(!cronologia.sin_autoria.iter().any(|e| e.al_tribunal));
+        assert!(!abrir("PRM Otro Ficticio", "").registros[0].eventos.iter().any(|e| e == motor::ESPERA_INGRESO_EFECTIVO_SIS));
+        assert!(!abrir("PRM Ficticio", "13/10/2026").registros[0].eventos.iter().any(|e| e == motor::ESPERA_INGRESO_EFECTIVO_SIS));
+        let proyectos = productos::preparar_proyectos(&w, &cfg, false);
+        assert_eq!(proyectos.len(), 1);
+        assert_eq!(proyectos[0].vars["NOMENCLATURA"], "Ingreso Efectivo");
+        assert!(productos::texto_proyecto(&proyectos[0]).iter().any(|p| p.contains("Ingreso Efectivo")));
+        let (_candado, perfil) = crate::prueba_entorno::perfil_aislado();
+        let ruta = crate::producto_excel::exportar(&w, &perfil.join("mot01"), None).unwrap();
+        let hojas = lectura::read_sheets(&std::fs::read(ruta).unwrap()).unwrap();
+        let filas = &hojas.iter().find(|h| h.rows.first().is_some_and(|r| r.iter().any(|v| v.display() == "RES"))).unwrap().rows;
+        let res = filas[0].iter().position(|v| v.display() == "RES").unwrap();
+        assert_eq!(filas[1][res].display(), "NOMENCL");
+        w.aplicar_masivo(&[0], &AccionMasiva::Res("PC_IE".into())).unwrap();
+        w.analizar(&cfg);
+        assert_eq!(w.registros[0].res, "PC_IE");
     }
 
     /// F08: la gestión de correo de una fila y su línea base de sincronización sobreviven a la sesión.

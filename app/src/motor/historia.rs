@@ -16,6 +16,19 @@ pub(super) use escritos::{
 
 const SERVICIO: &str = "ing serv proteccion especializada y otras redes";
 const INGRESO_EFECTIVO: &str = "ingreso efectivo";
+pub(crate) const ESPERA_INGRESO_EFECTIVO_SIS: &str = "HISTORIA.ESPERA_INGRESO_EFECTIVO_SIS";
+
+pub(super) fn ingreso_efectivo_sis(ctx: &mut Ctx, programa: &str) -> Option<String> {
+    let historico = ctx.captura?.historico.as_ref().filter(|h| h.verificada)?;
+    let clave = clave_texto(programa);
+    if clave.is_empty() || ctx.cfg.desactivadas.contains(ESPERA_INGRESO_EFECTIVO_SIS)
+        || !historico.ingresos_vigentes.iter().any(|(nombre, fecha)| *fecha <= ctx.hoy && clave_texto(nombre) == clave)
+    {
+        return None;
+    }
+    ctx.eventos.push(ESPERA_INGRESO_EFECTIVO_SIS.into());
+    Some(format!("Atendido que en Sistema SIS se registra ingreso efectivo a la derivación \"{programa}\", se remite proyecto de resolución a fin de aplicar nomenclatura \"Ingreso Efectivo\", a fin de regularizar informáticamente la causa."))
+}
 const PRORROGA: &str = "prorroga";
 const CIERRES: [&str; 2] = ["conciliacion", "dictacion de sentencia"];
 const EGRESO_SERVICIO: [&str; 1] = ["egreso de servicio proteccion especializada y otras redes"];

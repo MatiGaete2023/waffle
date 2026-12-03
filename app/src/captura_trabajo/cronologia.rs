@@ -2,7 +2,7 @@
 
 use crate::{config::Config, motor::Resultado, util};
 use chrono::{DateTime, Months, NaiveDate, Utc};
-use flow_rust::captura::{revision::Revision, Fila};
+use flow_rust::captura::Fila;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Entrada {
@@ -11,7 +11,7 @@ pub struct Entrada {
     instante: Option<DateTime<Utc>>,
     id: String,
     centro: bool,
-    al_tribunal: bool,
+    pub al_tribunal: bool,
     sin_respuesta: bool,
 }
 
@@ -87,7 +87,7 @@ impl Cronologia {
             || resultado
                 .eventos
                 .iter()
-                .any(|regla| regla == "COMUN.NO_SEGUIMIENTO")
+                .any(|regla| regla == "COMUN.NO_SEGUIMIENTO" || regla == crate::motor::ESPERA_INGRESO_EFECTIVO_SIS)
         {
             return;
         }
@@ -122,7 +122,6 @@ impl Cronologia {
 
 pub(super) fn leer(
     filas: &[Fila<'_>],
-    revision: &Revision,
     corte: NaiveDate,
     leida: bool,
 ) -> Cronologia {
@@ -151,7 +150,7 @@ pub(super) fn leer(
                 texto: f.get("text").to_owned(),
                 instante,
                 id: f.get("event_id").to_owned(),
-                centro: revision.acredita_centro(f),
+                centro: super::es_gestion_centro(f),
                 al_tribunal: crate::util::normalizar(f.get("event_type")) == "al tribunal",
                 sin_respuesta: f.get("response").trim().is_empty(),
             })

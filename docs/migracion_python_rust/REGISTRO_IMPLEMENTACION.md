@@ -16,6 +16,13 @@ Una entrada por encargo, de diez líneas como máximo, la más reciente arriba:
 
 No se copian salidas completas ni listas de mutaciones: la prueba afirma sus conteos y la CI del commit es la evidencia.
 
+## 2026-12-03 · Tanda de integración Flow Rust y Residencia
+
+- Cambió: reempaquetado local, plantillas y gestión de borradores, acreditación de bitácora, regla Espera SIS y vista integrada de Residencia.
+- Acredita: pruebas sintéticas de ZIP y reempaquetado, Correos, exportación RES y nomenclatura, duplicados y cobertura.
+- Diferencias declaradas: 3.A, BIT-01 y MOT-01, registradas en [ESTADO.md](ESTADO.md).
+- Pendiente: CI de integración, entrega Windows y prueba operativa.
+
 ## 2026-11-27 · Tres pestañas en el Descargador Integral
 - Cambió: Descarga con tres pestañas en el flujo habitual, incluidos listados, empaquetado, descarga conjunta y recuperación.
 - Reúne los listados en un lote estándar, valida alcance y huellas y conserva fases de respaldo, comprobantes y diagnósticos.

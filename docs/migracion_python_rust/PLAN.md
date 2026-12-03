@@ -2,6 +2,10 @@
 
 Vigente desde el 24 de noviembre de 2026. Reemplaza al [plan del 20 de noviembre](historico/PLAN_20261120.md) y a los [encargos](historico/ENCARGOS_IA.md). El estado de cada capacidad está en [ESTADO.md](ESTADO.md).
 
+## Tanda de integración · 3 de diciembre de 2026
+
+El [plan técnico de integración](informes/INFORME_AUDITORIA_Y_PLAN_MULTIAGENTE_20261203.md) fija las decisiones 1.B, 2.C, 3.A, BIT-01 y MOT-01. El orquestador retomó el encargo A tras integrar B y seleccionar la implementación de C. Quedan la CI de integración, la entrega Windows con `entrega=true` y el contraste operativo del usuario.
+
 ## Tanda 3 · Decisiones del 27 de noviembre de 2026
 
 El [plan técnico del 27](PLAN_TANDA_3_20261127.md) conserva las decisiones D1-A a D6-C y los criterios de cada encargo. El orden de integración es B, C y A.

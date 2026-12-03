@@ -26,6 +26,7 @@ mod personalizar;
 mod preparados;
 mod productos;
 mod revision_ui;
+mod residencia_ui;
 mod sincronizar;
 mod theme;
 mod trabajo;

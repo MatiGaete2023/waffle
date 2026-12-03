@@ -33,6 +33,7 @@ flate2 = "1"
 quick-xml = "0.42"
 # E-R0: Meta 4 y el Anonimizador del workspace histórico, reutilizados por ruta.
 flow-csmp = { path = "../crates/flow-csmp" }
+flow-residencia = { path = "../residencia", default-features = false }
 flow-meta4 = { path = "../rust/crates/flow-meta4" }
 flow-anonimo = { path = "../rust/crates/flow-anonimo" }
 flow-dominio = { path = "../rust/crates/flow-dominio" }

@@ -200,6 +200,16 @@ pub struct Borrador {
     /// Archivos adjuntos (ruta y huella de lo que se revisó), además de la nómina.
     #[serde(default)]
     pub adjuntos: Vec<(String, String)>,
+    #[serde(default)]
+    pub origen_personalizado: bool,
+}
+
+impl Borrador {
+    pub fn personalizado(&self) -> bool {
+        self.origen_personalizado || !matches!(self.kind.as_str(),
+            "programa_espera" | "programa_vencido" | "programa_por_vencer" | "medidas"
+            | "cumplimiento" | "espera" | "informes")
+    }
 }
 
 fn render_vars(t: &str, vars: &BTreeMap<&str, String>) -> String {
@@ -459,6 +469,7 @@ pub fn preparar_borradores(w: &Trabajo, cfg: &Config, o: &OpcionesCorreo) -> Vec
                 incluir: true,
                 dependencia: String::new(),
                 adjuntos: Vec::new(),
+                origen_personalizado: false,
             });
         }
     }
@@ -501,6 +512,7 @@ pub fn preparar_borradores(w: &Trabajo, cfg: &Config, o: &OpcionesCorreo) -> Vec
                 incluir: true,
                 dependencia: String::new(),
                 adjuntos: Vec::new(),
+                origen_personalizado: false,
             });
         }
     }
@@ -511,34 +523,39 @@ pub fn preparar_borradores(w: &Trabajo, cfg: &Config, o: &OpcionesCorreo) -> Vec
 pub fn borrador_plantilla(w: Option<&Trabajo>, cfg: &Config, kind: &str, filas: &[usize]) -> Option<Borrador> {
     let tpl = cfg.plantillas.get(kind).filter(|t| !t.archivada)?;
     let fecha = crate::util::hoy().format("%d/%m/%Y").to_string();
-    let (trib, trib_nombre) = match (w, filas.first().and_then(|&i| w.and_then(|w| w.registros.get(i)))) {
-        (Some(w), Some(r)) => {
+    let refs: Vec<_> = w.iter().flat_map(|w| filas.iter().filter_map(|&i| w.registros.get(i))).collect();
+    let (trib, trib_nombre, programa) = match (w, refs.first()) {
+        (Some(w), Some(&r)) => {
             let k = w.tribunal_clave(r);
-            let n = cfg.tribunal_nombre(&k, &w.value(r, "tribunal"));
-            (k, n)
+            let programa = w.value(r, "programa");
+            let mismo_tribunal = refs.iter().all(|r| w.tribunal_clave(r) == k);
+            let mismo_programa = refs.iter().all(|r| clave(&w.value(r, "programa")) == clave(&programa));
+            let n = if mismo_tribunal { cfg.tribunal_nombre(&k, &w.value(r, "tribunal")) } else { "[TRIBUNAL]".into() };
+            (if mismo_tribunal { k } else { String::new() }, n, if mismo_tribunal && mismo_programa { programa } else { String::new() })
         }
-        _ => (String::new(), "[TRIBUNAL]".to_string()),
+        _ => (String::new(), "[TRIBUNAL]".to_string(), String::new()),
     };
     let mut vars = BTreeMap::new();
     vars.insert("TRIBUNAL", trib_nombre.clone());
     vars.insert("FECHA", fecha);
     vars.insert("PERIODO", cfg.periodo.clone());
     vars.insert("ALCANCE_MODALIDADES", "todas las modalidades".to_string());
-    vars.insert("PROGRAMA", String::new());
-    let nomina = w.filter(|_| !filas.is_empty()).map(|w| {
-        let refs: Vec<&Registro> = filas.iter().filter_map(|&i| w.registros.get(i)).collect();
-        nomina_para(w, "medidas", &refs)
-    });
-    let para_trib = tribunal_para(cfg, &trib, &trib_nombre);
+    vars.insert("PROGRAMA", programa.clone());
+    let nomina = w.filter(|_| !refs.is_empty()).map(|w| nomina_para(w, "medidas", &refs));
+    let para = match tpl.destino.as_str() {
+        "programa" if !programa.is_empty() => cfg.contacto_programa(&programa),
+        "tribunal" if !trib.is_empty() => tribunal_para(cfg, &trib, &trib_nombre),
+        _ => String::new(),
+    };
     Some(Borrador {
         kind: kind.into(),
         titulo: format!("{} · {}", tpl.nombre, trib_nombre),
-        para_automatico: Some(para_trib.clone()),
-        para: para_trib,
+        para_automatico: Some(para.clone()),
+        para,
         cc: cfg.cc(),
         asunto: render_vars(&tpl.asunto, &vars),
         cuerpo: con_firma(&render_vars(&tpl.cuerpo, &vars), cfg),
-        programa: String::new(),
+        programa,
         tribunal: trib_nombre,
         nomina,
         adjunto_obligatorio: tpl.adjunto,
@@ -547,6 +564,7 @@ pub fn borrador_plantilla(w: Option<&Trabajo>, cfg: &Config, kind: &str, filas: 
         incluir: true,
         dependencia: String::new(),
         adjuntos: Vec::new(),
+        origen_personalizado: true,
     })
 }
 
@@ -677,6 +695,9 @@ fn nomenclatura(regs: &[&Registro]) -> String {
     for r in ordenadas {
         if let Some(texto) = entre_comillas.captures(r.observacion()) {
             return texto[1].split_whitespace().collect::<Vec<_>>().join(" ");
+        }
+        if r.eventos.iter().any(|e| e == crate::motor::ESPERA_INGRESO_EFECTIVO_SIS) {
+            return "Ingreso Efectivo".into();
         }
         let texto = normalizar(r.observacion());
         let egreso = texto.contains("egreso");

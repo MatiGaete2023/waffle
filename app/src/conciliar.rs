@@ -295,7 +295,8 @@ pub fn conciliar(nuevo: &mut Trabajo, previo: &Trabajo, respuestas: &Respuestas,
         r.editada = anterior.editada.clone();
         r.revisada = anterior.revisada;
         r.seleccionada = anterior.seleccionada;
-        r.res = anterior.res.clone();
+        r.res = anterior.res_manual().into();
+        r.res_sis_automatica = false;
         r.resolucion = anterior.resolucion.clone();
         r.sync_decisiones = anterior.sync_decisiones.clone();
         if exclusion_manual(anterior) { r.excluido = anterior.excluido; }
@@ -315,8 +316,11 @@ pub fn conciliar(nuevo: &mut Trabajo, previo: &Trabajo, respuestas: &Respuestas,
     }
     for (&n, &i) in &mapa {
         let anterior = &previo.registros[i];
-        if exclusion_manual(anterior) { nuevo.registros[n].excluido = anterior.excluido; }
-        nuevo.registros[n].res = anterior.res.clone();
+        let r = &mut nuevo.registros[n];
+        if exclusion_manual(anterior) { r.excluido = anterior.excluido; }
+        r.res = anterior.res_manual().into();
+        r.res_sis_automatica = false;
+        r.marcar_res_sis();
     }
     if mismos_bytes {
         nuevo.copia = previo.copia.clone();

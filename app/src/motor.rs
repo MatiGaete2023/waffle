@@ -9,6 +9,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::OnceLock;
+pub(crate) use historia::ESPERA_INGRESO_EFECTIVO_SIS;
 
 mod historia;
 
@@ -371,6 +372,10 @@ fn espera(ctx: &mut Ctx, f: &Fila, trib: &str) -> String {
     }
     if let Some(finalizada) = historia::causa_finalizada(ctx, &f.text("rit")) {
         return componer(&pfx, &[finalizada]);
+    }
+    if let Some(texto) = historia::ingreso_efectivo_sis(ctx, programa.trim()) {
+        marcar_duplicidad(ctx);
+        return format!("{pfx}{texto}");
     }
     if let Some(fnac) = nac {
         let dm = (fecha_mayoria(fnac) - ctx.hoy).num_days();
@@ -806,7 +811,7 @@ pub fn acciones(eventos: &[String], vence_hoja2: Option<NaiveDate>, hoy: NaiveDa
         a.push("programa_por_vencer");
     }
     // Observaciones que remiten un proyecto para aplicar una nomenclatura (informe ingresado, causa finalizada).
-    if eventos.iter().any(|e| e == "HISTORIA.C10_ESCRITO" || e == "HISTORIA.P_FINALIZADA") {
+    if eventos.iter().any(|e| matches!(e.as_str(), "HISTORIA.C10_ESCRITO" | "HISTORIA.P_FINALIZADA" | ESPERA_INGRESO_EFECTIVO_SIS)) {
         a.push("NOMENCL");
     }
     a

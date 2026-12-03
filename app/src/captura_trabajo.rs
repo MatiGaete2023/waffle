@@ -4,7 +4,7 @@ use crate::lectura::{self, Sheet};
 use crate::motor::{Cols, Mode};
 use crate::util::Cell;
 use chrono::NaiveDate;
-use flow_rust::captura::{self, revision::Revision, Captura, Fila};
+use flow_rust::captura::{self, Captura, Fila};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -289,6 +289,8 @@ pub struct ResumenHistorico {
     pub verificada: bool,
     /// Programas vigentes: fecha de egreso «--» y causal «SIN INFORMACION» en la misma fila.
     pub vigentes: Vec<String>,
+    /// Derivaciones con una fecha de ingreso efectivo acreditada y sin egreso.
+    pub ingresos_vigentes: Vec<(String, NaiveDate)>,
     pub filas: usize,
     pub discordante: bool,
 }
@@ -664,6 +666,31 @@ fn fecha_evento(f: Fila<'_>) -> Option<NaiveDate> {
     dia_iso(f.get("event_at"))
 }
 
+/// BIT-01: los campos de la izquierda pertenecen al Centro, incluso cuando la respuesta es del tribunal.
+fn es_gestion_centro(f: Fila<'_>) -> bool {
+    f.get("identity_status") == "VERIFICADA"
+        && matches!(f.get("scope"), "" | "INGRESO")
+        && (["text", "event_type", "author"].iter().any(|k| !f.get(k).trim().is_empty())
+            || (f.get("origin") == "CENTRO" && fecha_evento(f).is_some())
+            || serde_json::from_str::<Value>(f.get("raw_json")).is_ok_and(|raw| {
+                ["Tipo Observación", "Etapa", "Fecha Centro", "Usuario Centro", "Observación Centro"]
+                    .iter().any(|k| raw[k].as_str().is_some_and(|v| !v.trim().is_empty()))
+            }))
+}
+
+fn ingreso_vigente_sis(f: Fila<'_>) -> Option<NaiveDate> {
+    let sin_fecha = |s: &str| {
+        s.trim().chars().all(|c| "-\u{2010}\u{2011}\u{2012}\u{2013}\u{2014}\u{2212}".contains(c))
+    };
+    let raw: Value = serde_json::from_str(f.get("raw_json")).ok()?;
+    let egreso = raw["Fecha egreso"].as_str().or_else(|| raw["Fecha Egreso"].as_str()).unwrap_or_default();
+    if !sin_fecha(f.get("egreso_date")) || !sin_fecha(egreso) {
+        return None;
+    }
+    let fecha = raw["Fecha ingreso"].as_str().or_else(|| raw["Fecha Ingreso"].as_str())?.trim();
+    crate::util::parse_date_text(fecha)
+}
+
 fn dia_iso(fecha: &str) -> Option<NaiveDate> {
     fecha.get(..10)?.parse().ok()
 }
@@ -739,7 +766,6 @@ fn contextos(fuente: &Captura, corte: NaiveDate) -> HashMap<String, ContextoFila
         corte,
     );
     let fechas_calendario_91 = calendario_91(fuente, corte);
-    let revision = Revision::al_corte(fuente, corte);
     let solicitada = fuente.estado("bitacoras") != "NO_SOLICITADA";
     let mut eventos_bitacora: HashMap<_, Vec<_>> = HashMap::new();
     let mut notas_por_ingreso: HashMap<_, Vec<_>> = HashMap::new();
@@ -750,7 +776,7 @@ fn contextos(fuente: &Captura, corte: NaiveDate) -> HashMap<String, ContextoFila
         eventos_bitacora.entry(clave).or_default().push(evento);
         if let Some(fecha) = fecha_evento(evento).filter(|fecha| *fecha <= corte) {
             if dia_iso(evento.get("captured_at")).is_some_and(|dia| dia <= corte)
-                && revision.acredita_centro(evento)
+                && es_gestion_centro(evento)
             {
                 notas_por_ingreso
                     .entry(clave)
@@ -922,6 +948,7 @@ fn contextos(fuente: &Captura, corte: NaiveDate) -> HashMap<String, ContextoFila
                 )
                 && filas.iter().all(|f| f.get("ownership") == "VERIFICADA");
             let mut vigentes: Vec<String> = Vec::new();
+            let mut ingresos_vigentes = Vec::new();
             for f in filas.iter().filter(|_| verificada) {
                 let fecha = f.get("egreso_date").trim();
                 let sin_fecha = fecha.chars().count() == 2
@@ -933,6 +960,9 @@ fn contextos(fuente: &Captura, corte: NaiveDate) -> HashMap<String, ContextoFila
                     .split_whitespace()
                     .collect::<Vec<_>>()
                     .join(" ");
+                if let Some(ingreso) = ingreso_vigente_sis(*f).filter(|fecha| *fecha <= corte && !nombre.is_empty()) {
+                    ingresos_vigentes.push((nombre.clone(), ingreso));
+                }
                 if sin_fecha
                     && !nombre.is_empty()
                     && clave_texto(f.get("egreso_cause")) == "sin informacion"
@@ -946,6 +976,7 @@ fn contextos(fuente: &Captura, corte: NaiveDate) -> HashMap<String, ContextoFila
                 leido: q.leido.clone(),
                 verificada,
                 vigentes,
+                ingresos_vigentes,
                 filas: filas.len(),
                 discordante: q.discordante,
             });
@@ -984,7 +1015,7 @@ fn contextos(fuente: &Captura, corte: NaiveDate) -> HashMap<String, ContextoFila
                         "COMPLETA" | "PARCIAL" | "VACIA_COMPROBADA"
                     )
                 });
-                Arc::new(cronologia::leer(filas, &revision, corte, leida))
+                Arc::new(cronologia::leer(filas, corte, leida))
             });
             ctx.cronologia = Some(Arc::clone(cronologia));
         }
