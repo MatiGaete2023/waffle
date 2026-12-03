@@ -1,12 +1,12 @@
 # Informe Integral de Auditoría, Soluciones Técnicas y Plan de Ejecución Multiagente (Flow Rust + Residencia)
 
-- **Fecha:** 3 de diciembre de 2026 (Actualizado tras decisiones del usuario `1B · 2C · 3A · 4A` y cierre de Fase 0)
+- **Fecha:** 3 de diciembre de 2026 (Actualizado con decisiones `1B · 2C · 3A · 4A`, cierre de **Agente B `4b78b16`**, y nuevas reglas de dominio **`BIT-01`** y **`MOT-01`**)
 - **Repositorio:** `MatiGaete2023/waffle`
 - **Ramas auditadas:**
   1. `estudio/agente-a-resiliencia-ui-20261202` (`HEAD 0761554`, base común `d2c245e`) — Flow Rust (Descargador v2.13.0, Asistente, Meta 4, Anonimizador, UI «Flow Studio»).
   2. `Residencia` (`HEAD 142e343`, base común `d2c245e`) — Prototipo independiente `informe_residencia` (`residencia/`).
-- **Rama base unificada publicada (Fase 0 — COMPLETADA):**
-  - `origin/estudio/integracion-residencia-resiliencia-20261203` (`HEAD 0897f6f69b551938244f197b35bb837d6cfdc84b`)
+- **Rama de integración publicada (Fase 0 + Agente B COMPLETADOS):**
+  - `origin/estudio/integracion-residencia-resiliencia-20261203` (`0897f6f` Fase 0 → `4b78b16` Agente B auditado e integrado)
 - **Evidencia real analizada (anónima):**
   - `Captura_CSMP.diagnostico_cobertura.json` (1.103 consultas, 366 con cobertura no completa).
   - `proceso.json` (corrida 17 tribunales · modalidad Residencia · Espera + Cumplimiento · 4 pestañas · `09:17:56` → `09:38:46`).
@@ -15,14 +15,16 @@
   - `EXPORT_CONVERSACION_IA.md` (estado y contexto del hand-off anterior).
 
 > [!IMPORTANT]
-> ### Decisiones Aprobadas por el Usuario (`1B · 2C · 3A · 4A`) y Estado de Fase 0
+> ### Decisiones Aprobadas por el Usuario (`1B · 2C · 3A · 4A · BIT-01 · MOT-01`) y Estado Actual
 >
-> | Decisión | Opción aprobada | Alcance cerrado para los agentes |
+> | Decisión / Regla | Estado | Alcance cerrado para los agentes |
 > |---|---|---|
-> | **1. Correos (Punto 6)** | **1.B — Solo plantillas de correo** | Selector sobre **todas** las plantillas activas no archivadas de `self.cfg.plantillas` (Ajustes), sin exigir filas en Trabajo, con vista previa editable (`Para`, `CC` con `ucc_concepcion@pjud.cl` fijo, `Asunto`, `Cuerpo`), nómina opcional desde Trabajo, adjuntos libres y botón **`+ Agregar al lote de borradores`**. **No** se agrega lector externo de archivos Excel en `Correos`. |
-> | **2. Pestaña `Duplicados` (Punto 3)** | **2.C — Solo en `Revisión interna` (+ Control + UI)** | En `Informe Residencia AAAAMMDD.xlsx`, la pestaña `Duplicados` se incluye **exclusivamente** bajo el perfil **`Revisión interna`**. El perfil **`Envío institucional limpio`** se mantiene estrictamente limpio con sus **3 hojas originales** (`CUMPLIMIENTO`, `ESPERA`, `NNA con Orden de Busqueda`). `Control Residencia AAAAMMDD.xlsx` y la UI (`VistaRevision::Duplicados`) muestran `Duplicados` **siempre**. |
-> | **3. `CAL_ESTADO_FECHA` (Punto 1/2)** | **3.A — Tolerar por fila (`CAL_FILA_ESTADO_FECHA`)** | En `lecturas.rs:821-825`, aislar solo la fila incoherente del calendario como advertencia **`CAL_FILA_ESTADO_FECHA`** conservando el resto de proyecciones válidas de ese ingreso, documentándolo como **diferencia declarada** respecto de Flow Python y ajustando el comparador de oráculo correspondiente. |
-> | **4. Fase 0 (Orquestación)** | **4.A — Ejecutada y publicada ahora** | **COMPLETADA** en `origin/estudio/integracion-residencia-resiliencia-20261203` (`0897f6f69b551938244f197b35bb837d6cfdc84b`): base unificada + crate compartido **`crates/flow-csmp/`** extraído + fixes Linux/CI (`R-09`, `R-10`) + pruebas `--locked` y verificadores en verde. Los 3 agentes pueden partir de inmediato en Morphy. |
+> | **1. Correos (Punto 6)** | **1.B — En curso (Agente A)** | Selector sobre **todas** las plantillas activas no archivadas de `self.cfg.plantillas` (Ajustes), sin exigir filas en Trabajo, con vista previa editable (`Para`, `CC` con `ucc_concepcion@pjud.cl` fijo, `Asunto`, `Cuerpo`), nómina opcional desde Trabajo, adjuntos libres y botón **`+ Agregar al lote de borradores`**. **No** se agrega lector externo de archivos Excel en `Correos`. |
+> | **2. Pestaña `Duplicados` (Punto 3)** | **2.C — ✅ Núcleo integrado (`4b78b16`), UI en Agente A** | En `Informe Residencia AAAAMMDD.xlsx`, la pestaña `Duplicados` se incluye **exclusivamente** bajo el perfil **`Revisión interna`**. El perfil **`Envío institucional limpio`** se mantiene estrictamente limpio con sus **3 hojas originales** (`CUMPLIMIENTO`, `ESPERA`, `NNA con Orden de Busqueda`). `Control Residencia AAAAMMDD.xlsx` y la UI (`VistaRevision::Duplicados`) muestran `Duplicados` **siempre**. |
+> | **3. `CAL_ESTADO_FECHA` (Punto 1/2)** | **3.A — En curso (Agente C)** | En `lecturas.rs:821-825`, aislar solo la fila incoherente del calendario como advertencia **`CAL_FILA_ESTADO_FECHA`** conservando el resto de proyecciones válidas de ese ingreso, documentándolo como **diferencia declarada** respecto de Flow Python y ajustando el comparador de oráculo correspondiente. |
+> | **4. Fase 0 + Agente B** | **4.A — ✅ COMPLETADO (`0897f6f` + `4b78b16`)** | Base unificada + `crates/flow-csmp` + librería `flow-residencia` + fixes `R-01..R-12` + `duplicados.rs` + pruebas paralelas y `clippy -D warnings` (0 warnings) ya publicados en `origin/estudio/integracion-residencia-resiliencia-20261203`. |
+> | **5. Bitácoras en Asistente (`BIT-01`)** | **Aprobada — Agente A** | Toda fila de bitácora con dato en **`Observación Centro`** o en **`Tipo Observación` / `Etapa` / `Fecha Centro` / `Usuario Centro`** acredita gestión realizada por el Centro (incluso con `BITACORA_ADVERTENCIA` por respuesta del Tribunal). **`Tipo Observación = "Al tribunal"`** significa gestión realizada por el Centro **con cargo** al tribunal, nunca origen ajeno al Centro. |
+> | **6. Motor Espera ↔ SIS (`MOT-01`)** | **Aprobada — Agente C (captura `Fecha Ingreso`) + Agente A (regla motor + `RES = NOMENCL`)** | Si un registro está en **Espera** en RUS pero en **`Ingreso Histórico Protección`** el mismo programa/derivación figura con **`Fecha Ingreso`** informada y **sin `Fecha Egreso`**, el motor emite la observación de regularización SIS (`nomenclatura "Ingreso Efectivo"`) y marca la columna **`RES`** con **`NOMENCL`** (valor canónico `TIPOS_RES` para proyecto de nomenclatura). |
 
 ---
 
@@ -258,41 +260,60 @@ Se incorpora un panel desplegable **`+ Nuevo borrador desde plantilla`** en la v
    - Añade el nuevo borrador al `Vec<Borrador>`, lo selecciona automáticamente en el editor del lote y lo etiqueta con **`origen_personalizado: true`** (`A-01`) para que volver a pulsar **«Preparar borradores»** recalcule solo los automáticos **sin sobrescribir** los agregados desde plantilla.
    - Todos los borradores pasan por el mismo circuito seguro (`outlook::guardar_outlook_lote` con **`mail.Save()` únicamente** y CC fijo `ucc_concepcion@pjud.cl`, o exportación `.eml`).
 
+### 7.3 Nuevas Reglas de Dominio del Asistente y Descargador (`BIT-01` y `MOT-01` · Decisión expresa del usuario)
+
+#### A. `BIT-01` — Acreditación de gestión del Centro en bitácoras y significado de `"Al tribunal"` (**Agente A**)
+- **Regla de negocio (SITFA):** en la tabla de bitácora RUS, el bloque izquierdo (`Tipo Observación`, `Etapa`, `Fecha Centro`, `Usuario Centro`, `Observación Centro`) corresponde siempre a gestiones realizadas por el **Centro**, y el bloque derecho (`Fecha Tribunal`, `Usuario Tribunal`, `Observación Tribunal`) a la respuesta del **Tribunal**.
+  - Si existe texto bajo **`Observación Centro`** (`text` no vacío) o datos bajo **`Tipo Observación`**, **`Etapa`**, **`Fecha Centro`** y **`Usuario Centro`**, **es una gestión realizada por el Centro**.
+  - Cuando **`Tipo Observación`** dice **`"Al tribunal"`**, significa que la observación realizada por el **Centro es con cargo al tribunal** (espera respuesta del tribunal); **nunca** debe desacreditar la autoría del Centro ni enviarla a «Origen del centro sin acreditar».
+- **Causa raíz en el código actual:** `crates/flow-csmp/src/revision/v1.rs:228` anula `centro` cuando existe cualquier `BITACORA_ADVERTENCIA` (como el desajuste en columnas del Tribunal de `lecturas.rs:250-252`), y el Asistente (`app/src/captura_trabajo.rs:753`, `app/src/captura_trabajo/cronologia.rs:154`) solo consultaba `revision.acredita_centro(f)`.
+- **Implementación exacta (`app/src/captura_trabajo.rs`, `app/src/captura_trabajo/cronologia.rs`, `app/src/ui.rs`):**
+  1. Incorporar `es_gestion_centro(evento: Fila<'_>, revision: &Revision) -> bool`: devuelve `true` si `revision.acredita_centro(evento)` **o** si la fila verificada proviene de los campos del Centro (`!evento.get("text").trim().is_empty()` o presencia de `event_type`/`stage`/`event_at`/`author` con `origin == "CENTRO"` y `origin_verified == "true"`), independientemente de que `event_type` sea `"Al tribunal"` o exista `BITACORA_ADVERTENCIA` en la respuesta del tribunal.
+  2. Usar `es_gestion_centro` tanto al construir `notas_por_ingreso` (`captura_trabajo.rs:753`) como en `cronologia::leer` (`cronologia.rs:154`).
+  3. En la pestaña `Bitácora` de `app/src/ui.rs`, rotular las entradas con `al_tribunal == true` de forma explícita como gestión del **Centro con cargo (Al tribunal)** y mantener el aviso ámbar si llevan ≥30 días sin respuesta del tribunal.
+
+#### B. `MOT-01` — Espera en RUS + Ingreso efectivo vigente en «Ingreso Histórico Protección» (SIS) → `NOMENCL` (**Agente C + Agente A**)
+- **Regla de negocio:** cuando un registro aparece en **`Mode::Espera`** en RUS, pero en el apartado **`Ingreso Histórico Protección`** (tabla `historico_proteccion`) el **mismo programa o derivación** figura con **`Fecha Ingreso`** informada y **sin `Fecha Egreso`**, significa que el NNA ya registró ingreso efectivo en Sistema SIS y solo falta regularizar informáticamente la causa en SITFA.
+- **Parte 1 — Descargador (`Agente C · Paso C5b` · `lecturas.rs`, `historico.rs`, `paquete.rs`):**
+  - En `app/src/descargador/lecturas.rs::leer_historico` (`:615-629`), extraer también la columna opcional **`"Fecha Ingreso"`** (`col_ingreso = cabecera.iter().position(|c| *c == normalizar("Fecha ingreso"))`, tolerando ausencia en HTML antiguos) y emitir `"Fecha ingreso": valor_o_vacio`.
+  - En `app/src/descargador/historico.rs::capturar` (`:176`), persistir `"fecha_ingreso": f["Fecha ingreso"]` en `historico.json` (manteniéndolo opcional en `cargar` para compatibilidad retroactiva).
+  - En `app/src/descargador/paquete.rs:1724`, incluir `"Fecha ingreso": f["fecha_ingreso"]` dentro del `raw_json` de `historico_proteccion.csv` (**sin cambiar las columnas CSV del contrato `CSMP_CAPTURE`** ni romper `crates/flow-csmp` ni `residencia/`).
+- **Parte 2 — Asistente y Motor (`Agente A · Paso A2b` · `captura_trabajo.rs`, `motor.rs`, `motor/historia.rs`, `trabajo.rs`, `producto_excel.rs`, `productos.rs`):**
+  - En `app/src/captura_trabajo.rs:913-952` (`ResumenHistorico`), leer `"Fecha ingreso"` / `"Fecha Ingreso"` desde `raw_json` (verificando que no esté vacía ni sea guiones `--`/`---`) junto con `egreso_date` vacío o guiones (`sin_fecha_egreso`), exponiendo los programas verificados con **ingreso efectivo vigente** (`ingresos_vigentes: Vec<String>`).
+  - En `app/src/motor/historia.rs` + `app/src/motor.rs::espera`, agregar la regla **`HISTORIA.ESPERA_INGRESO_EFECTIVO_SIS`** (extensión aprobada expresamente por el usuario; la constante de texto vive en `motor/historia.rs`, **fuera** de `config.rs::TEXTOS` para mantener `tools/verificar_textos_umbrales.py` y `src/nurus/personal/textos_base.json` 100 % intactos y sin tocar `src/`):
+    - Si `Mode::Espera` y `ctx.captura.historico` verificado contiene el mismo programa/derivación en `ingresos_vigentes` (cotejo normalizado de derivación/programa), emitir con el prefijo estándar (`Nombre + Siglas programa: `):
+      > `{PREFIJO}Atendido que en Sistema SIS se registra ingreso efectivo a la derivación "{PROGRAMA}", se remite proyecto de resolución a fin de aplicar nomenclatura "Ingreso Efectivo", a fin de regularizar informáticamente la causa.`
+  - En `app/src/motor.rs::acciones` (`:809`), agregar `"HISTORIA.ESPERA_INGRESO_EFECTIVO_SIS"` para activar **`"NOMENCL"`**.
+  - En `app/src/trabajo.rs` (al construir/recalcular registros), si el motor emite `"HISTORIA.ESPERA_INGRESO_EFECTIVO_SIS"` y el usuario no definió override manual de `RES`, pre-marcar **`r.res = "NOMENCL".into()`** (el valor canónico de `TIPOS_RES` aceptado por la validación de Excel en `producto_excel.rs` y `copia_excel.rs`, y que en `productos.rs:665` extrae automáticamente `{{NOMENCLATURA}} = "Ingreso Efectivo"` para el proyecto de resolución Word).
+
 ---
 
 ## 8. Plan de Ejecución Paso a Paso con 3 Agentes + Orquestador en Morphy (Punto 7)
 
-### 8.1 Estado de la Base Unificada (Fase 0 — COMPLETADA) y Propiedad de Archivos
+### 8.1 Estado de la Integración y Propiedad de Archivos
 
 ```mermaid
 flowchart TB
-    BASE["✅ FASE 0 COMPLETADA · origin/estudio/integracion-residencia-resiliencia-20261203\nCommit 0897f6f69b551938244f197b35bb837d6cfdc84b\n(agente-a 0761554 + Residencia 142e343 + crates/flow-csmp)"]
-    BASE --> C["Agente C · Descargador (LPT + Históricos + 3A)\nRama: estudio/agente-c-descargador-lotes-20261203\nArchivos: flujo_paquete.rs, bitacoras.rs,\nhistorico.rs, paquete.rs, lecturas.rs, descargador_ui.rs"]
-    BASE --> B["Agente B · Núcleo Residencia + Duplicados (2C) + Lib\nRama: estudio/agente-b-residencia-core-20261203\nArchivos: residencia/Cargo.toml, residencia/src/*,\nresidencia/tests/* (usa crates/flow-csmp ya extraído)"]
-    BASE --> A["Agente A · Correos (1B) + UI Residencia Flow Studio\nRama: estudio/agente-a-asistente-ui-20261203\nArchivos: app/Cargo.toml, app/src/ui.rs, productos.rs,\npreparados.rs, app/src/residencia_ui.rs"]
-    C & B & A --> ORQ["Orquestador (Antigravity)\nRevisión informes firmados → Integración secuencial (B → C → A)\n→ probar_app.sh todo + verificadores → CI entrega=true (.exe + SHA256.txt)"]
+    BASE["✅ FASE 0 + AGENTE B COMPLETADOS · origin/estudio/integracion-residencia-resiliencia-20261203\nCommits 0897f6f (Fase 0 + flow-csmp) → 4b78b16 (Agente B auditado + endurecido)"]
+    BASE --> C["Agente C · Descargador (LPT + Históricos + 3A + MOT-01 Fecha Ingreso)\nRama: estudio/agente-c-descargador-lotes-20261203\nArchivos: flujo_paquete.rs, bitacoras.rs,\nhistorico.rs, paquete.rs, lecturas.rs, descargador_ui.rs"]
+    BASE --> A["Agente A · Correos (1B) + BIT-01 + MOT-01 Motor + UI Residencia Flow Studio (2C)\nRama: estudio/agente-a-asistente-ui-20261203\nArchivos: app/Cargo.toml, app/src/ui.rs, productos.rs, preparados.rs,\ncaptura_trabajo.rs, cronologia.rs, motor.rs, motor/historia.rs, trabajo.rs, residencia_ui.rs"]
+    C & A --> ORQ["Orquestador (Antigravity)\nRevisión informes firmados → Integración (C → A)\n→ probar_app.sh todo + verificadores → CI entrega=true (.exe + SHA256.txt)"]
 ```
 
 ### 8.2 Asignación detallada paso a paso por Agente
 
-#### ✅ Fase 0 — Preparación y Extracción Compartida (Orquestador — COMPLETADA)
-- **Rama publicada:** `origin/estudio/integracion-residencia-resiliencia-20261203`
-- **Commit publicado:** `0897f6f69b551938244f197b35bb837d6cfdc84b`
-- **Qué quedó listo:**
-  1. Unificación limpia de `origin/estudio/agente-a-resiliencia-ui-20261202` (`0761554`) + `residencia/`, `docs/residencia/` y `.github/workflows/informe-residencia.yml` desde `origin/Residencia` (`142e343`), sin tocar archivos reservados (`ESTADO.md`, `PLAN.md`, `REGISTRO_IMPLEMENTACION.md`, `AGENTS.md`, `CONTINUACION.md`, `rust/`, `src/`, `descargador/`, `tests/`).
-  2. Extracción del crate compartido **`crates/flow-csmp/`** (con `rut_canonico` y `persona_por_rut`), usado ya por `app/` (`pub use flow_csmp::*;`) y por `residencia/`.
-  3. Fixes previos `R-09` (23 RIT sintéticos `2026` → `2099`) y `R-10` (compilación Linux con `eframe/x11`, `calamine/dates` y `#[cfg(windows)]` en `exportar.rs`).
-  4. **Validación en verde:**
-     - `app --lib --locked`: **151 passed, 0 failed**
-     - `crates/flow-csmp --locked`: **7 passed, 0 failed**
-     - `residencia --locked -- --test-threads=1`: **88 passed, 0 failed, 7 ignored (Excel COM Windows)**
-     - `cargo clippy --manifest-path app/Cargo.toml --lib -- -D warnings`: **0 warnings**
-     - Verificadores estáticos (`check_real_ids.py`, `check_contactos.py --stage`, `verificar_textos_umbrales.py`, `verificar_solo_lectura.py`, `inventario_escrituras.py`, `verificar_referencia_python.py`): **todos PASS**.
+#### ✅ Fase 0 — Preparación y Extracción Compartida (Orquestador — COMPLETADA · `0897f6f`)
+- Unificación limpia de `origin/estudio/agente-a-resiliencia-ui-20261202` (`0761554`) + `residencia/` y `docs/residencia/` (`142e343`), extracción de `crates/flow-csmp/`, y fixes `R-09` y `R-10`.
+
+#### ✅ Agente B — Residencia: Librería `flow-residencia`, Bugs (`R-01..R-12`) y Pestaña `Duplicados` (Decisión 2C) — COMPLETADO E INTEGRADO (`4b78b16`)
+- Integrado y endurecido por el Orquestador en `origin/estudio/integracion-residencia-resiliencia-20261203` (`4b78b16`):
+  - Librería pura `flow-residencia` (`default = []`, GUI/binario tras `standalone`), `R-01` (`flow_csmp::rut_canonico` + `persona_por_rut` + `"RUT (->RCEI)"`), `R-02` (`!r.persona.is_empty()`), `R-04` (`.xls` → `SaveAs 51`), `R-06` (liberación COM completa + `"incluir_regla_alerta"` en JSON + limpieza en `EnvioLimpio`), `R-07` (`BTreeMap` en `evidencia::bitacoras` + `fila_manual` por RIT), `R-11` (`comun::temporal` atómico), `R-12` (0 warnings Linux/Windows), `duplicados.rs` sin grupos redundantes + orden `Duplicados` después de `Resumen` en `operativo.ps1` + métricas en `Control::resumen`.
+  - Validado: `cargo test --locked` (librería y `--all-features`, 92 passed, 7 ignored COM), `cargo clippy --locked -- -D warnings` (0 warnings), `check_real_ids.py` y `check_contactos.py --stage` en verde.
 
 ---
 
-#### Agente C — Descargador: Paquetes Grandes, Multipestaña Fase 2, Históricos y `CAL_FILA_ESTADO_FECHA` (3A)
-- **Base:** `origin/estudio/integracion-residencia-resiliencia-20261203` (`0897f6f`)
+#### Agente C — Descargador: Paquetes Grandes, Multipestaña Fase 2, Históricos, `3A` y `MOT-01` (`Fecha Ingreso`)
+- **Base:** `origin/estudio/integracion-residencia-resiliencia-20261203`
 - **Rama:** `estudio/agente-c-descargador-lotes-20261203`
 - **Archivos exclusivos:** `app/src/descargador/flujo_paquete.rs`, `app/src/descargador/bitacoras.rs`, `app/src/descargador/historico.rs`, `app/src/descargador/paquete.rs`, `app/src/descargador/lecturas.rs`, `app/src/descargador_ui.rs` (solo sección opciones/aviso `historia_en_paquete`), y tests del comparador de oráculo afectados por 3A.
 - **Paso a paso:**
@@ -300,112 +321,64 @@ flowchart TB
   2. **Paso C2 — Work-stealing con tolerancia a fallos en `bitacoras_repartidas` (`flujo_paquete.rs` · D-01, D-05):** Si una pestaña falla en una micro-unidad y quedan pestañas sanas (`trabajadores_vivos > 0`), reencolar la micro-unidad con su carpeta parcial (`traslados < 1`) para que otra pestaña la termine; conectar `ReusoConsultas` en todas las pestañas cuando aplique.
   3. **Paso C3 — Resiliencia `historico_open` y `calendar_open` (`bitacoras.rs`, `historico.rs`, `paquete.rs` · D-02, D-03, D-07):** Reintento automático (2 veces con backoff 600/1800 ms) en errores transitorios; preservar código real de extensión (`HISTORICO_TIMEOUT`, `HISTORICO_NETWORK`, `HISTORICO_LINK`); **no** insertar entradas `FALLIDA` en caché `s.historicos`; reiniciar `s.historicos_fallidos` al cambiar de tribunal; excluir `HISTORICO_RUT` de `historico_pendientes` (registrando incidencia informativa `HISTORICO_SIN_RUT`); registrar incidencia explícita si falla algún `historicos_extra`.
   4. **Paso C4 — Tolerancia por fila en calendario (`lecturas.rs` · D-06 · Decisión 3A):** Aislar solo la fila incoherente `ENVIADO` sin fecha / `PENDIENTE` con fecha como advertencia `CAL_FILA_ESTADO_FECHA`, conservando el resto de las proyecciones válidas de ese ingreso; ajustar el oráculo/test correspondiente y redactar en el informe el texto exacto de **diferencia declarada vs Flow Python** para que el Orquestador lo registre en `ESTADO.md`.
-  5. **Paso C5 — Coherencia `historia` ↔ `historia_en_paquete` (`descargador_ui.rs` · D-04):** Auto-marcar `historia_en_paquete` al activar `historia` y mostrar aviso ámbar si el usuario la desactiva manualmente.
+  5. **Paso C5 — Coherencia `historia` ↔ `historia_en_paquete` (`descargador_ui.rs` · D-04) y Paso C5b — `MOT-01` (`Fecha Ingreso` en histórico · `lecturas.rs`, `historico.rs`, `paquete.rs`):**
+     - Auto-marcar `historia_en_paquete` al activar `historia` y mostrar aviso ámbar si el usuario la desactiva manualmente.
+     - En `lecturas.rs::leer_historico`, extraer la columna opcional `"Fecha Ingreso"`; guardarla en `historico.rs::capturar` como `"fecha_ingreso"` (opcional en `cargar` para compatibilidad retroactiva); incluir `"Fecha ingreso"` en `raw_json` de `historico_proteccion.csv` en `paquete.rs:1724` (sin alterar columnas CSV del contrato `CSMP_CAPTURE`).
   6. **Paso C6 — Pruebas y evidencia:**
-     - Test sintético multipestaña simulando distribución asimétrica tipo 17 tribunales (1 tribunal con 140 filas y 16 pequeños con 0–55 filas): afirmar que las 4 pestañas procesan carga equilibrada (ninguna supera el 35 % de las filas) y que la caída de 1 pestaña se absorbe completando el 100 %.
-     - Tests de `historico_open` (reintento, no cacheo de fallas, `HISTORICO_RUT` sin falso `HISTORICO_PENDIENTE`, reinicio por tribunal) y de `CAL_FILA_ESTADO_FECHA` (1 fila incoherente aislada preservando el resto).
+     - Test sintético multipestaña asimétrico (17 tribunales, 140 filas en 1 tribunal): reparto equilibrado ≤35 % por pestaña y absorción ante caída de 1 pestaña.
+     - Tests de `historico_open`, `CAL_FILA_ESTADO_FECHA` (3A), y propagación de `"Fecha Ingreso"` hasta `raw_json` de `historico_proteccion.csv` (`MOT-01`).
      - Correr `tools/probar_app.sh todo`, `tools/verificar_solo_lectura.py`, `tools/inventario_escrituras.py`.
      - Escribir informe firmado `docs/migracion_python_rust/informes/AGENTE_C_20261203_descargador_lotes.md`.
 
 ---
 
-#### Agente B — Residencia: Librería `flow-residencia`, Bugs (`R-01..R-12`) y Pestaña `Duplicados` (Decisión 2C)
-- **Base:** `origin/estudio/integracion-residencia-resiliencia-20261203` (`0897f6f` — `crates/flow-csmp` ya está listo)
-- **Rama:** `estudio/agente-b-residencia-core-20261203`
-- **Archivos exclusivos:** `residencia/Cargo.toml`, `residencia/Cargo.lock`, `residencia/src/lib.rs`, `residencia/src/entrada/*`, `residencia/src/corrida.rs`, `residencia/src/evidencia.rs`, `residencia/src/duplicados.rs` *(nuevo)*, `residencia/src/salida/*`, `residencia/tests/*`.
-- **Paso a paso:**
-  1. **Paso B1 — Librería pura `flow-residencia` (R-08):** En `residencia/Cargo.toml`, pasar `eframe`, `egui`, `rfd` a dependencias opcionales tras `feature = "standalone"` (`default = ["standalone"]` para no romper el flujo existente, mientras `app/` la consumirá con `default-features = false`), y exponer una API limpia en `residencia/src/lib.rs` (estado de carga, ejecución de `corrida::evaluar`, edición de decisiones, consulta de `duplicados` y exportación).
-  2. **Paso B2 — Corregir bugs críticos de datos y calidad (`waffle.rs`, `corrida.rs`, `evidencia.rs`, `control.rs`, `comun/mod.rs`, `operativo.rs`):**
-     - **R-01:** Usar `flow_csmp::persona_por_rut` (`rut-<sha256[..20]>`) y reconocer `"RUT (->RCEI)"` en `id_persona_verificada`.
-     - **R-02:** Guardar `!r.persona.is_empty()` en el cruce de `otros_ingresos` (`corrida.rs:971`).
-     - **R-07:** Precalcular `tramites_discordantes` una sola vez en `evidencia.rs`, usar acceso $O(\log N)$ en bitácoras y refinar `fila_manual` con RIT/tribunal/RUT.
-     - **R-11:** Añadir sufijo único (`AtomicU64` + PID) en `residencia/tests/comun/mod.rs::temporal` para eliminar carreras en `cargo test` paralelo.
-     - **R-12:** Limpiar los 11 warnings Linux de `residencia/src/salida/operativo.rs` con `#[cfg(windows)]` apropiados.
-  3. **Paso B3 — Implementar detección y hoja `Duplicados` según Decisión 2C (`duplicados.rs`, `corrida.rs`, `salida/control.rs`, `salida/operativo.rs`, `salida/operativo.ps1`):**
-     - Detectar duplicados en `CUMPLIMIENTO` y/o `ESPERA` por `RUT + NOMBRE`, `MISMO RUT` y `MISMO NOMBRE` (clasificando `SOLO CUMPLIMIENTO`, `SOLO ESPERA`, `CUMPLIMIENTO Y ESPERA`).
-     - **Control Residencia:** incluir **siempre** la hoja `Duplicados` y métricas en `Resumen`.
-     - **Informe Residencia (`operativo.rs` + `operativo.ps1`):** incluir la pestaña `Duplicados` **exclusivamente** cuando el perfil es **`Revisión interna`**; en **`Envío institucional limpio`**, mantener estrictamente las **3 hojas originales** (`CUMPLIMIENTO`, `ESPERA`, `NNA con Orden de Busqueda`) y validar el conteo de hojas por perfil en el paso 8 de `operativo.ps1`.
-  4. **Paso B4 — Endurecer exportación Excel COM (`salida/mod.rs`, `operativo.rs`, `operativo.ps1`):**
-     - **R-04:** Soportar base `.xls` convirtiendo con `SaveAs(..., 51)`.
-     - **R-06:** Liberar todos los objetos COM hijos en `finally` de `operativo.ps1` y remover/limpiar explícitamente la columna `REGLA ALERTA COLOR` (y cualquier hoja `Duplicados` preexistente) al exportar `EnvioLimpio`.
-  5. **Paso B5 — Pruebas y evidencia:**
-     - Tests unitarios y de integración: cruce `historico_proteccion` con `person_id` SHA-256; aislamiento de bitácoras sin `person_id`; detección de duplicados (`RUT+NOMBRE`, `MISMO RUT`, `MISMO NOMBRE` en Cumplimiento, Espera y cruzados); aserción explícita de que **`Revisión interna` SÍ emite `Duplicados`** y **`Envío institucional limpio` NO la emite** (mantiene exactamente 3 hojas y sin `REGLA ALERTA COLOR`); validación `operativo.ps1` (<32.000 chars, `FinalReleaseComObject`, sin `.Send(`).
-     - Correr `cargo test --manifest-path residencia/Cargo.toml --locked` (ahora en paralelo sin `--test-threads=1`!) y `cargo clippy --manifest-path residencia/Cargo.toml -- -D warnings`.
-     - Escribir informe firmado `docs/migracion_python_rust/informes/AGENTE_B_20261203_residencia_duplicados.md`.
-
----
-
-#### Agente A — Asistente (`Correos` · Decisión 1B) + Integración Visual «Flow Studio» de Residencia en `app/`
-- **Base:** `origin/estudio/integracion-residencia-resiliencia-20261203` (`0897f6f`)
+#### Agente A — Asistente (`Correos` 1B + `BIT-01` + `MOT-01` Motor) + Integración Visual «Flow Studio» de Residencia en `app/`
+- **Base:** `origin/estudio/integracion-residencia-resiliencia-20261203` (`4b78b16` — `flow-residencia` ya listo)
 - **Rama:** `estudio/agente-a-asistente-ui-20261203`
-- **Archivos exclusivos:** `app/Cargo.toml`, `app/Cargo.lock`, `app/src/lib.rs`, `app/src/main.rs`, `app/src/ui.rs`, `app/src/productos.rs`, `app/src/preparados.rs`, `app/src/residencia_ui.rs` *(nuevo)*, `app/src/descargador_ui.rs` (solo botón «Abrir en Residencia» coordinado con C).
+- **Archivos exclusivos:** `app/Cargo.toml`, `app/Cargo.lock`, `app/src/lib.rs`, `app/src/main.rs`, `app/src/ui.rs`, `app/src/productos.rs`, `app/src/preparados.rs`, `app/src/captura_trabajo.rs`, `app/src/captura_trabajo/cronologia.rs`, `app/src/motor.rs`, `app/src/motor/historia.rs`, `app/src/trabajo.rs`, `app/src/residencia_ui.rs` *(nuevo)*, `app/src/descargador_ui.rs` (solo botón «Abrir en Residencia» coordinado con C).
 - **Paso a paso:**
   1. **Paso A1 — Eliminar correos propuestos y corregir caché (`ui.rs`, `productos.rs` · A-01, A-02):**
-     - Añadir eliminación individual (`×` en tarjeta + `danger_button("🗑 Eliminar borrador")` en editor), eliminación masiva de no marcados, y botón `↩ Deshacer eliminación`.
-     - Corregir `A-02` (invalidar `huellas_cache` al editar/eliminar/re-preparar) y `A-01` (preservar borradores `origen_personalizado` al pulsar «Preparar borradores»).
+     - Eliminación individual (`×` en tarjeta + `danger_button("🗑 Eliminar borrador")` en editor), eliminación masiva de no marcados, y botón `↩ Deshacer eliminación`.
+     - Invalidar `huellas_cache` (`A-02`) y preservar borradores `origen_personalizado` al re-preparar (`A-01`).
   2. **Paso A2 — Selector `+ Nuevo borrador desde plantilla` (Decisión 1B · `ui.rs`, `productos.rs`):**
-     - Desplegable con **todas las plantillas activas no archivadas** de `self.cfg.plantillas`, **sin exigir filas en Trabajo**.
-     - Alcance opcional de nómina desde Trabajo (sin filas / marcadas / por tribunal-programa), vista previa editable (`Para` con sugerencias de Contactos/Tribunales, `CC` con **`ucc_concepcion@pjud.cl`** obligatorio, `Asunto`, `Cuerpo` con variables y firma, adjuntos libres) y botón **`+ Agregar al lote de borradores`**.
-     - **No** implementar lector de archivos Excel externos en `Correos`. Mantener intacto Outlook solo `Save()`.
-  3. **Paso A3 — Vista integrada `Residencia` en Flow Studio (`app/src/residencia_ui.rs`, `app/src/ui.rs`, `app/Cargo.toml` · tras sincronizar B1/B3 de Agente B):**
-     - Integrar `flow-residencia = { path = "../residencia", default-features = false }` igual que `meta4_ui.rs` (`Vista::Residencia` en el rail lateral y paleta `Ctrl+K`).
-     - Construir las 3 etapas (`1 · Importar`, `2 · Revisar` con 4.ª sub-vista **`Duplicados`** y filtro por alcance, `3 · Exportar` mostrando aviso claro de que `Duplicados` se escribe en `Revisión interna` y en `Control`, manteniendo `Envío institucional limpio` con 3 hojas) usando **todos los componentes Fluent de `crate::theme`** (`primary`, `success_button`, `danger_button`, `segmented_tab`, `kpi_pill`, `card`, `status_pill`, `shield_badge`).
-     - Corregir `R-05` en la barra de salud de paquetes: distinguir consultas verificadas vs parciales/fallidas/no solicitadas con semáforo real.
-     - Añadir botón **"Abrir en Residencia"** en el Descargador al finalizar un paquete CSMP de modalidad Residencia.
-  4. **Paso A4 — Pruebas y evidencia:**
-     - Tests kittest/unitarios: eliminar borrador + deshacer; agregar borrador desde plantilla de `cfg.plantillas` (con y sin filas en Trabajo) al lote; re-preparar borradores sin perder los agregados; navegación a `Vista::Residencia` (rail + `Ctrl+K`), sub-vista `Duplicados`, semáforo real de salud (R-05) y contraste WCAG AA.
-     - Correr `tools/probar_app.sh todo` y `cargo clippy --manifest-path app/Cargo.toml --lib -- -D warnings`.
+     - Desplegable con **todas las plantillas activas no archivadas** de `self.cfg.plantillas`, **sin exigir filas en Trabajo**, nómina opcional desde Trabajo, vista previa editable (`Para`, `CC` con `ucc_concepcion@pjud.cl` obligatorio, `Asunto`, `Cuerpo`, adjuntos libres) y `+ Agregar al lote de borradores`. Sin lector Excel externo; Outlook solo `Save()`.
+  3. **Paso A2b — Reglas de dominio `BIT-01` y `MOT-01` (`captura_trabajo.rs`, `cronologia.rs`, `motor.rs`, `motor/historia.rs`, `trabajo.rs`, `ui.rs`):**
+     - **`BIT-01`:** Implementar `es_gestion_centro` en `captura_trabajo.rs` y `cronologia.rs`: toda fila verificada con `Observación Centro` (`text`) o columnas del Centro (`Tipo Observación`, `Etapa`, `Fecha Centro`, `Usuario Centro`) acredita gestión del Centro aunque `Tipo Observación == "Al tribunal"` (gestión del Centro **con cargo** al tribunal) o exista `BITACORA_ADVERTENCIA` por respuesta del tribunal. Reflejarlo claramente en la pestaña `Bitácora` de `ui.rs`.
+     - **`MOT-01`:** Leer `"Fecha ingreso"` / `"Fecha Ingreso"` desde `raw_json` de `historico_proteccion` en `captura_trabajo.rs` (`ingresos_vigentes`: fecha de ingreso presente y sin fecha de egreso); en `motor/historia.rs` y `motor.rs::espera`, emitir la regla `HISTORIA.ESPERA_INGRESO_EFECTIVO_SIS` (constante fuera de `config.rs::TEXTOS` para no romper `verificar_textos_umbrales.py`) con texto exacto:
+       `{PREFIJO}Atendido que en Sistema SIS se registra ingreso efectivo a la derivación "{PROGRAMA}", se remite proyecto de resolución a fin de aplicar nomenclatura "Ingreso Efectivo", a fin de regularizar informáticamente la causa.`
+       Activar `"NOMENCL"` en `motor::acciones` y pre-marcar `r.res = "NOMENCL"` en `trabajo.rs` cuando no exista override manual, de modo que la planilla exportada marque `RES = NOMENCL` y Word extraiga `{{NOMENCLATURA}} = "Ingreso Efectivo"`.
+  4. **Paso A3 — Vista integrada `Residencia` en Flow Studio (`app/src/residencia_ui.rs`, `app/src/ui.rs`, `app/Cargo.toml` · sobre `4b78b16`):**
+     - Integrar `flow-residencia = { path = "../residencia", default-features = false }` (`Vista::Residencia` en rail lateral y `Ctrl+K`).
+     - Construir las 3 etapas (`1 · Importar`, `2 · Revisar` con 4.ª sub-vista **`Duplicados`** usando `flow_residencia::duplicados::detectar`/`resumen`, `3 · Exportar` con aviso de Decisión **2C**) usando `crate::theme` Fluent de Flow Studio, semáforo real de salud (`R-05`) y botón «Abrir en Residencia» en Descargador.
+  5. **Paso A4 — Pruebas y evidencia:**
+     - Tests unitarios y kittest: eliminar/deshacer borrador, plantilla `1B`, `BIT-01` (`Al tribunal` + `Observación Centro` + `BITACORA_ADVERTENCIA` acredita Centro), `MOT-01` (Espera + `historico_proteccion` con `Fecha Ingreso` y sin `Fecha Egreso` emite observación exacta, `r.res == "NOMENCL"`, Excel exporta `RES = NOMENCL` y Word extrae `Ingreso Efectivo`), `Vista::Residencia` + `Duplicados` + `R-05` + contraste WCAG AA.
+     - Correr `tools/probar_app.sh todo`, `tools/verificar_textos_umbrales.py` y `cargo clippy --manifest-path app/Cargo.toml --lib -- -D warnings`.
      - Escribir informe firmado `docs/migracion_python_rust/informes/AGENTE_A_20261203_correos_residencia_ui.md`.
 
 ---
 
 #### Fase Final — Integración, Validación y Entrega Windows (Orquestador)
-1. Revisar los 3 informes firmados (`Firma`, SHA de commits, archivos tocados sin invadir otras letras).
-2. Integrar en orden estricto sobre `estudio/integracion-residencia-resiliencia-20261203` (y luego a `estudio/paridad-python-rust-20261119` si corresponde): **Agente B** → **Agente C** → **Agente A**.
-3. Ejecutar validación completa en la rama integrada:
-   - `taskset -c 0 bash tools/probar_app.sh todo`
-   - `cargo test --manifest-path crates/flow-csmp/Cargo.toml --locked`
-   - `cargo test --manifest-path residencia/Cargo.toml --locked`
-   - `cargo clippy --manifest-path app/Cargo.toml --lib -- -D warnings`
-   - Todos los verificadores estáticos (`check_real_ids.py`, `check_contactos.py`, `verificar_textos_umbrales.py`, `verificar_solo_lectura.py`, `inventario_escrituras.py`, `verificar_referencia_python.py`).
-4. Actualizar `ESTADO.md` (incluyendo la **diferencia declarada 3A** `CAL_FILA_ESTADO_FECHA` y versión de extensión `2.13.0`), `PLAN.md` y `REGISTRO_IMPLEMENTACION.md` en el commit de integración (solo el Orquestador).
-5. Lanzar CI GitHub Actions `Flow Rust local · Windows` con `workflow_dispatch` y **`entrega=true`** para generar:
-   - `Flow_Rust_Windows_exe` (`flow_rust.exe --release` + `SHA256.txt` listos para copiar en `%LOCALAPPDATA%\FlowRust\actualizaciones` sin reinstalar),
-   - `Flow_Rust_Local_Capturas_Windows` (auditoría visual de la nueva vista Residencia y vista Correos en Windows real).
+1. Auditar informes firmados de C y A (`Firma`, SHA, archivos exclusivos).
+2. Integrar en orden sobre `estudio/integracion-residencia-resiliencia-20261203`: **Agente C** → **Agente A** (Agente B ya integrado en `4b78b16`).
+3. Validar suite completa (`tools/probar_app.sh todo`, `crates/flow-csmp`, `residencia`, `clippy -D warnings`, todos los verificadores estáticos).
+4. Actualizar `ESTADO.md` (registrando diferencias declaradas `3A`, `BIT-01` y `MOT-01` + extensión `2.13.0`), `PLAN.md` y `REGISTRO_IMPLEMENTACION.md`.
+5. Lanzar CI GitHub Actions `Flow Rust local · Windows` con `entrega=true` (`flow_rust.exe` + `SHA256.txt` + capturas OpenGL Windows).
 
 ---
 
-## 9. Cómo Trabajar con los 3 Agentes en Morphy (`appmorphy.com`)
+## 9. Cómo Trabajar con los Agentes en Morphy (`appmorphy.com`)
 
-### 9.1 Preparación en tu PC y configuración en Morphy (2 minutos)
-Como la **Fase 0 ya está publicada en GitHub**, en tu clon local solo debes ejecutar:
+### 9.1 Estado actual y coordinación (Morphy Freemium + Orquestador en Antigravity)
+- **Agente B** ya está **terminado, auditado e integrado** en `origin/estudio/integracion-residencia-resiliencia-20261203` (`4b78b16`).
+- Solo quedan activos **Agente C** y **Agente A** en Morphy (cada uno en su rama/worktree) y **Antigravity** aquí como Orquestador único.
 
-```bash
-git fetch origin
-git checkout -B estudio/integracion-residencia-resiliencia-20261203 origin/estudio/integracion-residencia-resiliencia-20261203
-```
+### 9.2 Prompts actualizados listos para pegar en Morphy
 
-Luego en **Morphy**:
-1. **Abrir tu proyecto `waffle`** (ya en `estudio/integracion-residencia-resiliencia-20261203`, commit `0897f6f`) y pegar este informe en las notas del proyecto.
-2. **Crear 3 chats con aislamiento *git worktree*** partiendo todos de `estudio/integracion-residencia-resiliencia-20261203`:
-   - **Chat Agente C (Codex / Claude Code):** rama `estudio/agente-c-descargador-lotes-20261203`.
-   - **Chat Agente B (Codex / Claude Code):** rama `estudio/agente-b-residencia-core-20261203`.
-   - **Chat Agente A (Claude Code / Antigravity):** rama `estudio/agente-a-asistente-ui-20261203`.
-3. **Orden paralelo óptimo:**
-   - **Minuto 0 (los 3 en paralelo):** lanza **Agente C**, **Agente B** y **Agente A (Pasos A1 y A2 de Correos)** al mismo tiempo — **cero archivos solapados**.
-   - **Al terminar Agente B:** el Orquestador integra B en `estudio/integracion-residencia-resiliencia-20261203` y Agente A hace `git rebase` para completar el **Paso A3** (`app/src/residencia_ui.rs` enlazando contra `flow-residencia` sin `egui` duplicado y con `Duplicados` ya listo).
-4. **Vista *Tiles* / *Stage*:** mantén al Orquestador a la izquierda y los 3 agentes a la derecha. Si una suscripción/límite se agota, cambia el modelo del chat dentro de Morphy sin perder el *worktree*.
+> **Prompt completo (o ampliación si ya está corriendo) — Agente C (Descargador · LPT + Históricos + 3A + MOT-01 `Fecha Ingreso`):**
+> *"Lee `AGENTS.md` y las secciones 2.1, 3, 7.3 (MOT-01 parte 1) y 8.2 (Agente C) de `docs/migracion_python_rust/informes/INFORME_AUDITORIA_Y_PLAN_MULTIAGENTE_20261203.md`. Trabajas SOLO en tu rama `estudio/agente-c-descargador-lotes-20261203` y SOLO en tus archivos del Descargador (`flujo_paquete.rs`, `bitacoras.rs`, `historico.rs`, `paquete.rs`, `lecturas.rs`, `descargador_ui.rs` sección historia). No toques `ESTADO.md`, `PLAN.md`, `REGISTRO_IMPLEMENTACION.md`, `src/`, `descargador/`, `rust/` ni `residencia/`. Además de C1..C5 (cola LPT en `bitacoras_repartidas`, work-stealing, reintentos y códigos reales en `historico_open`, fix `HISTORICO_RUT`, coherencia `historia_en_paquete` y **Decisión 3A** `CAL_FILA_ESTADO_FECHA`), implementa el **Paso C5b (`MOT-01`)**: en `lecturas.rs::leer_historico` extrae también la columna opcional `"Fecha Ingreso"` de la tabla «Ingreso Histórico Protección», guárdala en `historico.rs::capturar` como `"fecha_ingreso"` (opcional en `cargar` para compatibilidad retroactiva) e inclúyela en `raw_json` de `historico_proteccion.csv` en `paquete.rs:1724` como `"Fecha ingreso"` (sin cambiar las columnas CSV de `CSMP_CAPTURE`), con prueba unitaria/integración que confirme su presencia en el ZIP. Valida con `tools/probar_app.sh todo`, entrega tu informe firmado en `docs/migracion_python_rust/informes/AGENTE_C_20261203_descargador_lotes.md`, firma cada commit con `Agente: C · <herramienta>` y haz `git push -u origin estudio/agente-c-descargador-lotes-20261203`."*
 
-### 9.2 Prompts finales listos para pegar en cada chat de Morphy
-
-> **Prompt Agente C — Descargador (LPT + Históricos + 3A):**
-> *"Lee `AGENTS.md` y las secciones 2.1, 3 y 8.2 (Agente C) de `docs/migracion_python_rust/informes/INFORME_AUDITORIA_Y_PLAN_MULTIAGENTE_20261203.md`. Partes desde la base publicada `estudio/integracion-residencia-resiliencia-20261203` (`0897f6f`). Trabajas SOLO en tu rama `estudio/agente-c-descargador-lotes-20261203` y SOLO en tus archivos asignados del Descargador (`flujo_paquete.rs`, `bitacoras.rs`, `historico.rs`, `paquete.rs`, `lecturas.rs`, `descargador_ui.rs` sección historia). No toques `ESTADO.md`, `PLAN.md`, `REGISTRO_IMPLEMENTACION.md`, `src/`, `descargador/`, `rust/` ni `residencia/`. Implementa C1..C6: cola dinámica ponderada LPT en `bitacoras_repartidas` (saltando `SIN_RESULTADOS` y subdividiendo consultas >25 filas), work-stealing ante caída de pestaña, reintentos y códigos reales en `historico_open`, fix de `HISTORICO_RUT` sin falso `HISTORICO_PENDIENTE`, coherencia `historia` ↔ `historia_en_paquete`, y **Decisión 3A** (`CAL_FILA_ESTADO_FECHA`: aislar solo la fila incoherente en `lecturas.rs:821-825` conservando el resto del calendario, ajustando el oráculo y proponiendo el texto de diferencia declarada vs Flow Python). Valida con `tools/probar_app.sh todo` y entrega tu informe firmado en `docs/migracion_python_rust/informes/AGENTE_C_20261203_descargador_lotes.md`. Cada commit debe terminar con `Agente: C · <herramienta>`."*
-
-> **Prompt Agente B — Núcleo Residencia + Duplicados (2C) + Librería:**
-> *"Lee `AGENTS.md` y las secciones 2.2, 4.1, 5 y 8.2 (Agente B) de `docs/migracion_python_rust/informes/INFORME_AUDITORIA_Y_PLAN_MULTIAGENTE_20261203.md`. Partes desde `estudio/integracion-residencia-resiliencia-20261203` (`0897f6f`), donde `crates/flow-csmp` ya fue extraído y enlazado. Trabajas SOLO en `estudio/agente-b-residencia-core-20261203` y SOLO en `residencia/`. No toques `ESTADO.md`, `PLAN.md`, `REGISTRO_IMPLEMENTACION.md`, `app/` ni `rust/`. Ejecuta B1..B5: convierte `residencia` en librería pura `flow-residencia` (dejando `eframe`/`egui`/`rfd` tras `feature = "standalone"`), corrige R-01 (`flow_csmp::persona_por_rut` SHA-256 + `"RUT (->RCEI)"`), R-02 (`!r.persona.is_empty()`), R-04 (`.xls` → `SaveAs 51`), R-06 (COM cleanup + limpieza de `EnvioLimpio`), R-07 ($O(N^2)$ en `evidencia.rs`), R-11 (`comun::temporal` único para tests paralelos) y R-12 (0 warnings en Linux en `operativo.rs`), e implementa `duplicados.rs` + pestaña `Duplicados` según **Decisión 2C**: **SIEMPRE** en `Control Residencia` y **SOLO** en el perfil `Revisión interna` de `Informe Residencia` (manteniendo `Envío institucional limpio` estrictamente con sus 3 hojas originales). Valida con `cargo test --manifest-path residencia/Cargo.toml --locked` (en paralelo) y `cargo clippy`, y entrega tu informe firmado en `docs/migracion_python_rust/informes/AGENTE_B_20261203_residencia_duplicados.md`. Cada commit termina con `Agente: B · <herramienta>`."*
-
-> **Prompt Agente A — Asistente Correos (1B) + Integración UI Residencia Flow Studio (2C):**
-> *"Lee `AGENTS.md` y las secciones 4.2, 5, 7 y 8.2 (Agente A) de `docs/migracion_python_rust/informes/INFORME_AUDITORIA_Y_PLAN_MULTIAGENTE_20261203.md`. Partes desde `estudio/integracion-residencia-resiliencia-20261203` (`0897f6f`). Trabajas SOLO en `estudio/agente-a-asistente-ui-20261203` y SOLO en `app/`. No toques `ESTADO.md`, `PLAN.md`, `REGISTRO_IMPLEMENTACION.md`, `residencia/`, `src/`, `descargador/` ni `rust/`. Ejecuta A1..A4: (1) en `Correos`, permite eliminar borradores propuestos (individual/masivo + `↩ Deshacer eliminación`) y corrige `huellas_cache` (`A-02`) + preservación de borradores personalizados al re-preparar (`A-01`); (2) según **Decisión 1B**, implementa `+ Nuevo borrador desde plantilla` usando **solo plantillas de correo de `self.cfg.plantillas`** (todas las activas no archivadas, sin requerir filas en Trabajo, nómina opcional desde Trabajo, vista previa editable + adjuntos libres + `+ Agregar al lote de borradores`; NO leer Excel externos en Correos); (3) una vez integrado Agente B, integra `flow-residencia` en `app/src/residencia_ui.rs` y `Vista::Residencia` (patrón `meta4_ui.rs`) usando `crate::theme` de Flow Studio, sub-vista `Duplicados` (mostrando aviso de **Decisión 2C**: `Revisión interna` incluye `Duplicados`, `Envío institucional limpio` conserva 3 hojas), semáforo real de salud (`R-05`) y botón «Abrir en Residencia» en Descargador. Regla inviolable: Outlook solo `Save()` y CC fijo `ucc_concepcion@pjud.cl`. Valida con `tools/probar_app.sh todo` y entrega tu informe firmado en `docs/migracion_python_rust/informes/AGENTE_A_20261203_correos_residencia_ui.md`. Cada commit termina con `Agente: A · <herramienta>`."*
+> **Prompt completo (o ampliación si ya está corriendo) — Agente A (Correos 1B + `BIT-01` + `MOT-01` Motor + UI Residencia 2C):**
+> *"Lee `AGENTS.md` y las secciones 4.2, 5, 7 (incluida 7.3: `BIT-01` y `MOT-01`) y 8.2 (Agente A) de `docs/migracion_python_rust/informes/INFORME_AUDITORIA_Y_PLAN_MULTIAGENTE_20261203.md`. **Agente B ya está integrado en `origin/estudio/integracion-residencia-resiliencia-20261203` (`4b78b16`)**. Trabajas SOLO en `estudio/agente-a-asistente-ui-20261203` y SOLO en `app/`. No toques `ESTADO.md`, `PLAN.md`, `REGISTRO_IMPLEMENTACION.md`, `residencia/`, `src/`, `descargador/` ni `rust/`. Ejecuta: (1) **A1–A2 (`1B`)**: eliminar borradores + deshacer, fix `huellas_cache` (`A-02`) y preservación de borradores (`A-01`), y `+ Nuevo borrador desde plantilla` solo con `self.cfg.plantillas` (sin lector Excel externo); (2) **A2b (`BIT-01`)**: en `captura_trabajo.rs`, `captura_trabajo/cronologia.rs` y `ui.rs`, acreditar como gestión del Centro toda fila verificada con `Observación Centro` (`text`) o columnas del Centro (`Tipo Observación`, `Etapa`, `Fecha Centro`, `Usuario Centro`), incluso cuando `Tipo Observación` sea `"Al tribunal"` (gestión del Centro **con cargo** al tribunal) o haya `BITACORA_ADVERTENCIA` del tribunal; (3) **A2b (`MOT-01`)**: en `captura_trabajo.rs`, `motor/historia.rs`, `motor.rs` y `trabajo.rs`, si un registro está en `Mode::Espera` pero `historico_proteccion` verificado trae el mismo programa/derivación con `"Fecha Ingreso"` informada (en `raw_json`) y sin `"Fecha Egreso"`, emitir con la constante en `motor/historia.rs` (NO en `config.rs::TEXTOS` para mantener `verificar_textos_umbrales.py` en verde) la observación exacta `{PREFIJO}Atendido que en Sistema SIS se registra ingreso efectivo a la derivación "{PROGRAMA}", se remite proyecto de resolución a fin de aplicar nomenclatura "Ingreso Efectivo", a fin de regularizar informáticamente la causa.`, activar `"NOMENCL"` en `motor::acciones` y pre-marcar `r.res = "NOMENCL"` en la planilla (de modo que Word resuelva `{{NOMENCLATURA}} = "Ingreso Efectivo"`); (4) **A3**: integrar `flow-residencia = { path = "../residencia", default-features = false }` en `app/src/residencia_ui.rs` y `Vista::Residencia` (Flow Studio `crate::theme`, sub-vista `Duplicados`, aviso Decisión `2C`, semáforo `R-05` y botón «Abrir en Residencia»). Regla inviolable: Outlook solo `Save()` y CC fijo `ucc_concepcion@pjud.cl`. Valida con `tools/probar_app.sh todo` y `python tools/verificar_textos_umbrales.py`, entrega tu informe firmado en `docs/migracion_python_rust/informes/AGENTE_A_20261203_correos_residencia_ui.md`, firma cada commit con `Agente: A · <herramienta>` y haz `git push -u origin estudio/agente-a-asistente-ui-20261203`."*
 
 ---
 
@@ -413,10 +386,9 @@ Luego en **Morphy**:
 
 | Producto final | Descripción | Criterio verificable de salida (`HECHO`) |
 |---|---|---|
-| **0. Base unificada + `crates/flow-csmp` (Fase 0)** | **YA PUBLICADO** en `estudio/integracion-residencia-resiliencia-20261203` (`0897f6f`). | ✅ `app --lib` (151/151), `flow-csmp` (7/7), `residencia` (88/88 + 7 ignored COM), `clippy -D warnings` (0) y verificadores estáticos PASS. |
+| **0. Base unificada + `crates/flow-csmp` + `flow-residencia` (Fase 0 + Agente B)** | **✅ YA PUBLICADO** en `estudio/integracion-residencia-resiliencia-20261203` (`0897f6f` → `4b78b16`). | ✅ `app --lib` (151/151), `flow-csmp` (7/7), `residencia` (92/92 + 7 ignored COM), `clippy -D warnings` (0) y verificadores estáticos PASS. |
 | **1. `flow_rust.exe` (--release) + `SHA256.txt`** | Ejecutable único Windows integrando Descargador + Meta 4 + **Residencia** + Asistente + Anonimizador, instalable sin reinstalar vía `%LOCALAPPDATA%\FlowRust\actualizaciones`. | CI GitHub Actions (`entrega=true`) en verde, `--self-test` OK, 0 warnings en `--lib` y `clippy`, todos los verificadores estáticos en verde. |
-| **2. Descargador multipestaña balanceado + 3A** | Fase 2 con cola dinámica ponderada LPT, subpartición de tribunales grandes (Concepción), reintentos en `historico_open`, sin falsos `HISTORICO_PENDIENTE`, aviso `historia_en_paquete` y tolerancia por fila `CAL_FILA_ESTADO_FECHA`. | Test multipestaña asimétrico (17 tribunales, 140 filas en 1 tribunal) demuestra reparto ≤35 % por pestaña y absorción ante caída; test `CAL_FILA_ESTADO_FECHA` + diferencia declarada registrada; prueba real sin cola de 1 sola pestaña ni tribunales perdidos en histórico. |
-| **3. Módulo `Residencia` integrado en Flow Studio** | Pestaña propia en el rail lateral y `Ctrl+K`, estética Fluent idéntica al Asistente, semáforo real de salud de fuentes (`R-05`), botón directo «Abrir en Residencia» y correcciones `R-01..R-12`. | Pruebas de integración + capturas OpenGL reales en Windows (`Flow_Rust_Local_Capturas_Windows`) verificadas visualmente sin recorte ni glifos faltantes. |
-| **4. Informe Residencia con `Duplicados` según 2C** | `Informe Residencia AAAAMMDD.xlsx` con pestaña `Duplicados` **solo en `Revisión interna`** (`Envío institucional limpio` intacto con 3 hojas), `Control Residencia AAAAMMDD.xlsx` **siempre** con `Duplicados` y sub-vista `Duplicados` en UI. | Pruebas automatizadas afirman conteos exactos de grupos `RUT+NOMBRE`, `MISMO RUT` y `MISMO NOMBRE` en Cumplimiento, Espera y cruzados, y verifican que `Envío institucional limpio` conserva exactamente 3 hojas y sin `REGLA ALERTA COLOR`. |
-| **5. Vista `Correos` mejorada según 1B** | Eliminación de correos propuestos (con deshacer) y selector `+ Nuevo borrador desde plantilla` sobre todas las plantillas activas de `self.cfg.plantillas` (con o sin filas en Trabajo) con preservación al recalcular. | Pruebas unitarias y kittest de eliminación, deshacer, agregado desde plantilla, preservación en `preparar_correos`, invalidación de `huellas_cache` y guardia inviolable `Save()` + CC `ucc_concepcion@pjud.cl`. |
-| **6. Informes firmados y trazabilidad** | `AGENTE_A_*.md`, `AGENTE_B_*.md`, `AGENTE_C_*.md` + actualización consolidada de `ESTADO.md` (incluyendo diferencia declarada 3A), `PLAN.md` y `REGISTRO_IMPLEMENTACION.md` en la rama de integración (sin tocar `main`). | Cada commit con firma `Agente: <letra>`, verificado por el Orquestador antes de pasar a prueba operativa real del usuario (el estado `ACEPTADO` queda reservado al acta del usuario). |
+| **2. Descargador multipestaña balanceado + `3A` + `Fecha Ingreso` (`MOT-01`)** | Fase 2 con cola dinámica ponderada LPT, subpartición de tribunales grandes (Concepción), reintentos en `historico_open`, sin falsos `HISTORICO_PENDIENTE`, aviso `historia_en_paquete`, `CAL_FILA_ESTADO_FECHA` y `"Fecha ingreso"` en `historico_proteccion.csv`. | Test multipestaña asimétrico (≤35 % por pestaña + caída de 1 pestaña), test `CAL_FILA_ESTADO_FECHA` y test de `"Fecha ingreso"` en `raw_json` del ZIP. |
+| **3. Módulo `Residencia` integrado en Flow Studio (`2C`)** | Pestaña propia en el rail lateral y `Ctrl+K`, estética Fluent idéntica al Asistente, semáforo real (`R-05`), botón «Abrir en Residencia», `Duplicados` solo en `Revisión interna` (`Envío institucional limpio` intacto con 3 hojas) + siempre en `Control` y UI. | Pruebas de integración + capturas OpenGL reales en Windows (`Flow_Rust_Local_Capturas_Windows`) verificadas visualmente sin recorte ni glifos faltantes. |
+| **4. Asistente: `Correos` (`1B`), Bitácora (`BIT-01`) y Motor Espera↔SIS (`MOT-01`)** | Eliminación/deshacer y selector `+ Nuevo borrador desde plantilla` (`cfg.plantillas`); acreditación de gestión del Centro en bitácoras (`Al tribunal` = con cargo); nueva regla `HISTORIA.ESPERA_INGRESO_EFECTIVO_SIS` con `RES = NOMENCL` y Word `Ingreso Efectivo`. | Pruebas unitarias y kittest para `1B`, `BIT-01` y `MOT-01`, `verificar_textos_umbrales.py` PASS (0 discrepancias), guardia `Save()` + CC `ucc_concepcion@pjud.cl`. |
+| **5. Informes firmados y trazabilidad** | `AGENTE_A_*.md`, `AGENTE_B_*.md`, `AGENTE_C_*.md` + actualización consolidada de `ESTADO.md` (diferencias declaradas `3A`, `BIT-01`, `MOT-01`), `PLAN.md` y `REGISTRO_IMPLEMENTACION.md` en la rama de integración (sin tocar `main`). | Cada commit con firma `Agente: <letra>`, verificado por el Orquestador antes de pasar a prueba operativa real del usuario (`ACEPTADO` reservado al acta del usuario). |
