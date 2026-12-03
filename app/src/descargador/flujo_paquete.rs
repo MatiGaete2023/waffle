@@ -665,10 +665,11 @@ fn pestana_caida(resultado: &Result<Value, String>) -> bool {
     };
     const CODIGOS: [&str; 9] = ["TAB_MISSING", "TAB_DISCARDED", "TAB_NOT_SITFA", "SITE_ACCESS", "SITE_PERMISSION",
         "LOCAL_SIN_CONEXION", "LOCAL_CERRADA", "LOCAL_SIN_RESPUESTA", "LOCAL_TIMEOUT"];
+    // Las fallas seguidas de bitácoras cuentan solo si su último error es de la pestaña (el detalle lo incluye): cinco
+    // fallas de datos (p. ej. identidad) no son una pestaña caída y se repetirían en otra.
     CODIGOS.iter().filter_map(|c| super::mensaje_codigo(c)).any(|m| detalle.contains(m))
         || CODIGOS.iter().any(|c| detalle.contains(c))
         || detalle.contains("La extensión no respondió a tiempo")
-        || detalle.contains("bitácoras seguidas fallaron")
 }
 
 /// Carpeta de destino del usuario (`destino/Paquete CSMP …/respaldo`), si se pidió reutilizar bitácoras.
@@ -2927,6 +2928,29 @@ pub(crate) mod pruebas {
         let guardadas = partes_guardadas(&base, &estado, None).unwrap().unwrap();
         assert_eq!(guardadas.iter().filter(|p| p.tramo.is_some()).count(), 9);
         assert_eq!(guardadas.iter().map(|p| p.peso).sum::<u64>(), 190);
+        assert!(!pestana_caida(&Ok(json!({"estado": "INCOMPLETA",
+            "detalle": "5 bitácoras seguidas fallaron (La identidad solicitada no coincide). Se detuvo el lote."}))),
+            "fallas de datos seguidas no son una pestaña caída");
+
+        // Fase 3: los 12 manifiestos (9 de tramos) forman un paquete con las 190 bitácoras, una por fila.
+        let datos: Value = serde_json::from_str(include_str!("../../tests/datos/bitacoras.json")).unwrap();
+        let escenario = datos["escenarios"].as_array().unwrap().iter().find(|e| e["escenario"] == "historico_no_verificado").unwrap();
+        let listados = base.join("listados");
+        std::fs::create_dir(&listados).unwrap();
+        for (nombre, d) in escenario["paquete"]["archivos"].as_object().unwrap() {
+            std::fs::write(listados.join(nombre), serde_json::to_vec(d).unwrap()).unwrap();
+        }
+        let op = paquete::Opciones { bitacoras: carpetas.iter().map(|c| c.join(MANIFIESTO)).collect(), ..Default::default() };
+        let ruta = base.join("paquete.zip");
+        paquete::exportar_con(std::slice::from_ref(&listados), &ruta, &op).unwrap();
+        let captura = crate::captura::leer_captura(&std::fs::read(&ruta).unwrap()).unwrap();
+        assert_eq!(captura.filas("bitacoras").count(), 190);
+        let ingresos: std::collections::BTreeSet<String> = captura.filas("bitacoras").map(|f| f.get("ingreso_id").to_string()).collect();
+        assert_eq!(ingresos.len(), 190, "ningún ingreso repetido ni perdido entre tramos");
+        let diagnostico = paquete::leer_json(&ruta.with_extension("diagnostico_cobertura.json")).unwrap();
+        // Solo las advertencias de lectura del popup ficticio (su RIT y nombre visibles no son los del listado): dos por
+        // bitácora. Ningún motivo de consulta, cobertura o repetición por venir de tramos.
+        assert_eq!(diagnostico["motivos"], json!({"BITACORA_ADVERTENCIA": 380}));
         let _ = std::fs::remove_dir_all(&base);
     }
 

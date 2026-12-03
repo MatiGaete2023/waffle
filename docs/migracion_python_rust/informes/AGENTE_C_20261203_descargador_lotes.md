@@ -12,8 +12,12 @@
   - `a1bd106` C3 · Histórico y calendario resilientes; HISTORICO_RUT sin falso pendiente
   - `9bab689` C5 · D-04: la historia marcada entra al paquete; aviso ámbar si queda fuera
   - `84a2307` C1/C2 · Fase 2 con cola LPT ponderada, tramos de páginas y robo de trabajo
-  - más el commit de este informe.
-- Estado: **ABIERTO**. Falta CI: la rama no está publicada.
+  - `bf9663a` Docs: informe firmado Agente C
+  - más el commit de esta corrección (C2: caída de pestaña sin fallas de datos; prueba de paquete desde tramos).
+- Commits de esta misma sesión fuera de esta rama, todos con `Agente: C · Claude Code` (ver «Incidente»):
+  - `23ba4c3` C4: **publicado** dentro de `origin/estudio/agente-b-residencia-core-20261203`. Tiene el mismo contenido que `1febd3d`.
+  - `423233a` (C3), `943fa60` (C5) y `f978c85` (C1/C2): solo locales y sin publicar. Los reemplazan `a1bd106`, `9bab689` y `84a2307`.
+- Estado: **BLOQUEADO** (publicación y CI). La rama asignada está en uso por otra sesión de Agente C que tiene cambios sin commit; publicar con otro nombre contradice «solo en tu rama». La decisión es del usuario o del Orquestador.
 
 ## Incidente de coordinación (para el Orquestador)
 
@@ -47,7 +51,8 @@
 - **Detección de caída.** Una parte cuenta como caída si termina `INCOMPLETA` (o con error) y su detalle trae alguno de estos motivos:
   - `TAB_MISSING`, `TAB_DISCARDED`, `TAB_NOT_SITFA`, `SITE_ACCESS`, `SITE_PERMISSION`;
   - `LOCAL_SIN_CONEXION`, `LOCAL_CERRADA`, `LOCAL_SIN_RESPUESTA`, `LOCAL_TIMEOUT`;
-  - «La extensión no respondió a tiempo» o «bitácoras seguidas fallaron».
+  - «La extensión no respondió a tiempo».
+  - Cinco fallas seguidas de bitácoras cuentan como caída solo si el último error es de la pestaña, porque el detalle lo incluye. Cinco fallas de datos (por ejemplo, de identidad) no son una caída: se repetirían en otra pestaña.
 - **Traslado.** La parte caída vuelve al frente de la cola con su carpeta parcial (a lo sumo un traslado). La toma otra pestaña sana, que reutiliza lo ya leído. La pestaña caída deja de tomar partes.
 - **Pestañas libres.** Una pestaña sin trabajo espera mientras otra siga ocupada. La cola y el conteo de partes en curso cambian bajo el mismo candado, así que una parte devuelta nunca queda sin quién la tome.
 - **Retomar.** La carpeta de cada parte terminada queda en el control apenas termina. «Retomar paquete…» no relee aunque otra parte falle después.
@@ -85,15 +90,16 @@
 |---|---|
 | `flujo_paquete::planificador_lpt_reparte_17_tribunales_sin_que_una_pestana_supere_el_35_por_ciento` | Usa los conteos anónimos de la corrida: 34 consultas, 364 filas, 15 `SIN_RESULTADOS`, Concepción 133 + 7. Da 26 unidades en orden LPT, que suman 364. Las 15 vacías no se consultan. Concepción queda en 5 tramos de 1 página. Ninguna pestaña pasa del 35 %, contra 151 filas (41,5 %) del reparto estático. Lo no acreditado o con otro filtro entra completo. |
 | `flujo_paquete::cola_lpt_completa_el_lote_aunque_caiga_una_pestana` | Con 4 pestañas y un SITFA paginado sintético (140, 30, 12, 5, 0, 3 filas), salen 12 unidades. La pestaña 2 cae tras 15 lecturas, su parte se traslada y el lote termina `COMPLETA`: 190/190 filas, 0 fallidas, **cada fila pedida una vez** (suma de lecturas = 190) y las 4 pestañas trabajaron. `bitacoras_partes` lleva 9 tramos y `partes_guardadas` los relee con peso 190. Se corrió 8 veces seguidas: estable. |
+| (misma prueba, Fase 3) | Los 12 manifiestos, 9 de ellos tramos, pasan por `paquete::exportar_con`: 190 bitácoras con 190 ingresos distintos, sin repetidos ni perdidos. El único motivo es `BITACORA_ADVERTENCIA` (380, dos por fila), propio del popup ficticio, cuyo RIT y nombre visibles no son los del listado. Además, cinco fallas de identidad seguidas no se toman como pestaña caída. |
 | `bitacoras::historico_y_calendario_reintentan_fallas_transitorias_sin_recordarlas` | 2 transitorias y luego la ventana: 3 pedidos, resultado idéntico. 3 transitorias: la fila 1 queda `HISTORICO_NETWORK` y la fila 2 vuelve a pedirla (4 pedidos). `HISTORICO_LINK` no se reintenta. El calendario se reintenta ante `CALENDAR_NETWORK`. |
 | `bitacoras::historico_sin_rut_no_deja_pendiente_y_parte_invalida_se_informa` | `HISTORICO_RUT` no deja `HISTORICO_PENDIENTE` y genera una incidencia `HISTORICO_SIN_RUT`. `HISTORICO_TOPE` sí deja pendiente (contraste). Una parte 2 con `historico.json` dañado da `HISTORICO_RESPALDO_INVALIDO` con «parte 2» y «113, 121». |
 | `lecturas::diferencia_declarada_3a_detecta_una_expectativa_alterada` | Prueba de mutación del comparador declarado: falla si se altera la fila apartada, si falta la advertencia o si se compara con la salida de Python. |
 | `descargador_ui::historia_marcada_entra_al_paquete_y_avisa_si_queda_fuera` | Vínculo y aviso de C5. |
 | Oráculos ajustados | `lecturas_iguales_a_python`: 35 casos, 2 declarados 3A, con conteo afirmado. `lote_de_bitacoras_igual_a_python`: 21/21, con `DECLARADAS` = `historico_falla`, `historico_sin_tabla`, `cal_enviado_guiones` afirmado por escenario. `oraculo_de_lecturas_detecta_un_error_alterado` usa ahora `cal_estado_desconocido`. |
 
-Ejecutado en local (Windows) sobre `f978c85`, con el mismo `app/` que esta rama:
+Ejecutado en local (Windows) sobre `f978c85`. Su `app/` es el de esta rama antes de la corrección final. `git diff --name-only f978c85 84a2307 | grep -vE '^(residencia|docs)/'` no imprime nada. La corrección final se validó con `probar_app.sh rapido flujo_paquete` y `clippy --lib`, directamente en esta rama:
 - `tools/probar_app.sh todo` pasa: lib **155**, bin **169**, instalador **4**, 0 fallas. Se omiten las pruebas de `FLOW_E3_PAQUETE`, como siempre.
-- `cargo clippy --lib -- -D warnings`: 0 advertencias. En `--tests` no hay advertencias nuevas (38 antes y después).
+- `cargo clippy --lib -- -D warnings`: 0 advertencias. En `--tests`, C1/C2 no agregan advertencias: 38 antes y después, medido contra C5, no contra la base `62f8efe`.
 - `verificar_solo_lectura.py`, `inventario_escrituras.py` (119 en 25 archivos), `check_real_ids.py` y `check_contactos.py` pasan.
 - CI: **sin correr**, porque la rama no está publicada (ver «Incidente»).
 
