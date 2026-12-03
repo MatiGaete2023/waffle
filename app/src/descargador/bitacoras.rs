@@ -212,6 +212,8 @@ struct Sesion<'a> {
     historicos: Option<BTreeMap<String, Value>>,
     historicos_fallidos: usize,
     historico_suspendido: bool,
+    /// Tribunal de la última fila con histórico: al cambiar se reinician las fallas seguidas y la suspensión (D-02).
+    historico_tribunal: String,
     ahora: chrono::DateTime<chrono::FixedOffset>,
     historia: Option<super::historia::LectorHistoria>,
     /// `emit` de `DiaryRunner`: `query`, `diary_progress` y `warning` para la interfaz (E-Q7).
@@ -418,6 +420,7 @@ pub fn ejecutar_con_avance(
         historicos: None,
         historicos_fallidos: 0,
         historico_suspendido: false,
+        historico_tribunal: String::new(),
         ahora: inicio,
         historia: match opciones.historia {
             Some(meses) => Some(super::historia::LectorHistoria::nuevo(
@@ -1129,6 +1132,62 @@ pub fn diagnostico_calendarios(datos: &Value) -> Value {
     })
 }
 
+/// D-02: esperas antes del primer y segundo reintento de una lectura de histórico o calendario con falla transitoria.
+pub(super) const ESPERAS_REINTENTO: [Duration; 2] = [Duration::from_millis(600), Duration::from_millis(1800)];
+
+/// Código cerrado de la extensión o del puente: desde su texto fijo (puente real) o el código literal.
+fn codigo_extension(error: &str) -> Option<&'static str> {
+    super::codigo_de_error(error).or_else(|| {
+        let literal = error.trim();
+        super::mensaje_codigo(literal).and_then(super::codigo_de_error)
+    })
+}
+
+/// D-02: falla de red, plazo o pestaña que vale la pena reintentar en la misma ventana de lectura.
+fn transitoria(error: &str) -> bool {
+    matches!(
+        codigo_extension(error),
+        Some("HISTORICO_TIMEOUT" | "HISTORICO_NETWORK" | "CALENDAR_TIMEOUT" | "CALENDAR_NETWORK" | "LOCAL_TIMEOUT"
+            | "LOCAL_SIN_RESPUESTA" | "SITFA_TIMEOUT" | "SITFA_HTTP" | "TAB_DISCARDED")
+    ) || lote::es_error_transitorio(error)
+}
+
+/// D-02: código real de una falla del Ingreso Histórico. Lo que no viene de la extensión (respaldo local, respuesta
+/// que no coincide) conserva los códigos de Flow Python.
+pub(super) fn codigo_historico(error: &str) -> &'static str {
+    match codigo_extension(error) {
+        Some(c @ ("HISTORICO_RESPONSE" | "HISTORICO_LINK" | "HISTORICO_NETWORK" | "HISTORICO_TIMEOUT"
+            | "HISTORICO_IDENTITY" | "HISTORICO_CONTEXT")) => c,
+        Some("LOCAL_TIMEOUT" | "SITFA_TIMEOUT") => "HISTORICO_TIMEOUT",
+        Some("LOCAL_SIN_RESPUESTA" | "LOCAL_CERRADA" | "LOCAL_SIN_CONEXION" | "SITFA_HTTP" | "TAB_DISCARDED" | "TAB_MISSING"
+            | "TAB_NOT_SITFA" | "SITE_ACCESS") => "HISTORICO_NETWORK",
+        _ if error == "HISTORICO_RESPONSE" => "HISTORICO_RESPONSE",
+        _ if error.contains("La extensión no respondió a tiempo") => "HISTORICO_TIMEOUT",
+        _ if error.contains("No se pudo recibir la respuesta completa de la extensión") => "HISTORICO_NETWORK",
+        _ => "HISTORICO_RESPALDO_INVALIDO",
+    }
+}
+
+/// D-02: pide una ventana de lectura con hasta dos reintentos ante fallas transitorias (600 ms y 1.800 ms, cancelables).
+fn pedir_con_reintentos(s: &mut Sesion<'_>, comando: &str, payload: Value) -> Result<Value, Detencion> {
+    let mut intento = 0;
+    loop {
+        match s.pedir(comando, payload.clone()) {
+            Ok(r) => return Ok(r),
+            Err(e) if intento < ESPERAS_REINTENTO.len() && transitoria(&e) => {
+                let fin = std::time::Instant::now() + ESPERAS_REINTENTO[intento];
+                while std::time::Instant::now() < fin && !s.cancelar.load(Ordering::SeqCst) {
+                    std::thread::sleep((fin - std::time::Instant::now()).min(Duration::from_millis(20)));
+                }
+                s.detener_si_cancelada()?;
+                intento += 1;
+                s.aperturas += 1;
+            }
+            Err(e) => return Err(Detencion::Consulta(e)),
+        }
+    }
+}
+
 /// `persona_por_rut`: clave de persona cuando la fila no trae `SITFA_PERSONA_RUS`. Es una huella, no el RUT.
 pub fn persona_por_rut(rut: &str) -> String {
     format!("rut-{}", &sha256(rut.as_bytes())[..20])
@@ -1140,6 +1199,13 @@ fn leer_historico(s: &mut Sesion<'_>, i: usize) -> Result<bool, Detencion> {
     static RUT: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"^[0-9]{6,9}[0-9K]$").unwrap());
     let r = s.estado["registros"][i].clone();
+    // D-02: un tribunal con fallas puntuales no suspende el histórico de los tribunales siguientes.
+    let tribunal = r["tribunal_codigo"].as_str().map_or_else(|| r["tribunal_codigo"].to_string(), str::to_string);
+    if tribunal != s.historico_tribunal {
+        s.historico_tribunal = tribunal;
+        s.historicos_fallidos = 0;
+        s.historico_suspendido = false;
+    }
     let rut = lecturas::rut_canonico(r["rut"].as_str().unwrap_or(""));
     if !RUT.is_match(&rut) {
         s.estado["registros"][i]["historico_lectura"] = json!({"estado": "FALLIDA", "error": "HISTORICO_RUT"});
@@ -1201,7 +1267,7 @@ fn leer_historico(s: &mut Sesion<'_>, i: usize) -> Result<bool, Detencion> {
             s.aperturas += 1;
             abierto = true;
             let params = json!({"tribunal": persona["tribunal"], "rut": rut});
-            let respuesta = s.pedir("historico_open", json!({"params": params, "timeout": ESPERA_MS}))?;
+            let respuesta = pedir_con_reintentos(s, "historico_open", json!({"params": params, "timeout": ESPERA_MS}))?;
             let datos = lote::cuerpo(&respuesta, false)?;
             if datos.len() > super::historico::MAX_BYTES
                 || respuesta["digest"].as_str() != Some(sha256(&datos).as_str())
@@ -1223,9 +1289,9 @@ fn leer_historico(s: &mut Sesion<'_>, i: usize) -> Result<bool, Detencion> {
         Ok(e) => e,
         Err(Detencion::Lote(e)) => return Err(Detencion::Lote(e)),
         Err(Detencion::Consulta(e)) => {
-            // El puente de Rust no trae el `code` de la extensión: «HISTORICO_RESPONSE» o respaldo inválido, como Python
-            // con una excepción sin código.
-            let codigo = if e == "HISTORICO_RESPONSE" { e } else { "HISTORICO_RESPALDO_INVALIDO".to_string() };
+            // D-02 (diferencia declarada con Flow Python, que anota «HISTORICO_RESPALDO_INVALIDO» para toda excepción
+            // sin código): se conserva el código real de la extensión (plazo, red, enlace, identidad).
+            let codigo = codigo_historico(&e);
             let mut entrada = base.clone();
             entrada["estado"] = json!("FALLIDA");
             entrada["error"] = json!(codigo);
@@ -1248,7 +1314,9 @@ fn leer_historico(s: &mut Sesion<'_>, i: usize) -> Result<bool, Detencion> {
         } else {
             s.historicos_fallidos = 0;
         }
-        if let Some(h) = s.historicos.as_mut() {
+        // D-02: una falla transitoria no se recuerda; si la persona reaparece en otra fila, se vuelve a leer.
+        let transitoria = entrada["estado"] == "FALLIDA" && matches!(entrada["error"].as_str(), Some("HISTORICO_TIMEOUT" | "HISTORICO_NETWORK"));
+        if let Some(h) = s.historicos.as_mut().filter(|_| !transitoria) {
             h.insert(huella, entrada);
         }
     }
@@ -1310,8 +1378,13 @@ fn leer_calendario(s: &mut Sesion<'_>, i: usize, pausar: bool) -> Result<bool, D
     }
     s.aperturas += 1;
     let clave = s.estado["registros"][i]["clave"].as_str().unwrap_or("").to_string();
+    let pedida = match pedir_con_reintentos(s, "calendar_open", json!({"args": args, "timeout": ESPERA_MS})) {
+        Err(Detencion::Lote(e)) => return Err(Detencion::Lote(e)),
+        Err(Detencion::Consulta(e)) => Err(e),
+        Ok(r) => Ok(r),
+    };
     let lectura = (|| -> Result<Value, String> {
-        let respuesta = s.pedir("calendar_open", json!({"args": args, "timeout": ESPERA_MS}))?;
+        let respuesta = pedida?;
         let datos = lote::cuerpo(&respuesta, false)?;
         let huella = sha256(&datos);
         if datos.len() > 8 * 1024 * 1024 || respuesta["digest"].as_str() != Some(huella.as_str()) || respuesta["args"] != args {
@@ -1462,6 +1535,29 @@ mod tests {
                 Some(r) => Ok(r.clone()),
                 None => Err(paso["error"].as_str().unwrap_or("error del puente").to_string()),
             }
+        }
+    }
+
+    /// Guion de Python más las ventanas de histórico que Flow Rust abre de más por una diferencia declarada
+    /// (D-02, reinicio de fallas por tribunal): responde con la última ventana del guion y la deja aparte.
+    struct GuionConExtras {
+        guion: Guion,
+        extras: RefCell<Vec<Value>>,
+    }
+
+    impl Conexion for GuionConExtras {
+        fn llamar(&self, comando: &str, payload: Value, plazo: Duration) -> Result<Value, String> {
+            let n = self.guion.pedidos.borrow().len();
+            if comando == "historico_open" && self.guion.pasos.get(n).is_some_and(|p| p["comando"] != "historico_open") {
+                let plantilla = self.guion.pasos[..n].iter().rev()
+                    .find(|p| p["comando"] == "historico_open" && p.get("respuesta").is_some())
+                    .ok_or("histórico extra sin una ventana previa en el guion")?;
+                let mut respuesta = plantilla["respuesta"].clone();
+                respuesta["params"] = payload["params"].clone();
+                self.extras.borrow_mut().push(payload);
+                return Ok(respuesta);
+            }
+            self.guion.llamar(comando, payload, plazo)
         }
     }
 
@@ -1636,7 +1732,7 @@ mod tests {
             let mut s = Sesion { conexion: &guion, carpeta: carpeta.clone(), estado: json!({"registros":caso["manifiesto"]["registros"]}), pendiente: 0,
                 aperturas: 0, fallas_seguidas: 0, cancelar: &cancelar, control_pausa: Cell::new(PausaAdaptativa::nueva(Duration::ZERO, Rapido::default())), rapido,
                 prefetched: VecDeque::new(), previos: Vec::new(), antiguos: BTreeMap::new(), ajenas: BTreeMap::new(), base_ajenas: PathBuf::new(), calendarios: false, historico: false,
-                historicos: None, historicos_fallidos: 0, historico_suspendido: false, ahora: chrono::DateTime::parse_from_rfc3339(caso["ahora"].as_str().unwrap()).unwrap(), historia: None,
+                historicos: None, historicos_fallidos: 0, historico_suspendido: false, historico_tribunal: String::new(), ahora: chrono::DateTime::parse_from_rfc3339(caso["ahora"].as_str().unwrap()).unwrap(), historia: None,
                 avance: &|_, _| {}, ultimo_guardado: std::time::Instant::now() };
             assert!(abrir(&mut s, 0, &params[0], &params[1..]).is_ok());
             if rapido { assert_eq!(s.prefetched.len(), 1); assert_eq!(guion.pedidos.borrow().len(), 2); }
@@ -1834,7 +1930,10 @@ mod tests {
 
             let lista = |k: &str| -> Vec<String> { serde_json::from_value(e["lote"][k].clone()).unwrap() };
             let lote = LoteBitacoras { tribunales: lista("tribunales"), modalidades: lista("modalidades"), pestanas: lista("pestanas"), fechas: None };
-            let guion = Guion { pasos: e["guion"].as_array().unwrap().clone(), pedidos: RefCell::default() };
+            let guion = GuionConExtras {
+                guion: Guion { pasos: e["guion"].as_array().unwrap().clone(), pedidos: RefCell::default() },
+                extras: RefCell::default(),
+            };
             let destino = std::env::temp_dir().join(format!("flow-eq4-{}-{nombre}", std::process::id()));
             let _ = std::fs::remove_dir_all(&destino);
             std::fs::create_dir_all(&destino).unwrap();
@@ -1879,13 +1978,17 @@ mod tests {
             let mut resultado = resultado;
             let mut obtenidas = instantaneas(&carpeta);
             let registros_rust = manifiesto["registros"].clone();
-            if declarar_diferencia(e, &mut manifiesto, &mut resultado, &mut obtenidas) {
+            let mut historicos_rust = historicos(&carpeta);
+            let extras = guion.extras.borrow().clone();
+            if declarar_diferencia(e, &mut manifiesto, &mut resultado, &mut obtenidas, &mut historicos_rust, &extras) {
                 declaradas.push(nombre.to_string());
+            } else if !extras.is_empty() {
+                fallos.push(format!("{nombre}: Rust abrió {} históricos fuera del guion de Python", extras.len()));
             }
             // Diferencia declarada: Flow Rust resume en el manifiesto lo reutilizado de otros lotes.
             manifiesto.as_object_mut().unwrap().remove("reutilizacion");
             let mut diferencias = Vec::new();
-            let pedidos = guion.pedidos.borrow();
+            let pedidos = guion.guion.pedidos.borrow();
             let esperados = e["guion"].as_array().unwrap();
             if pedidos.len() != esperados.len() {
                 diferencias.push(format!("órdenes: Rust {} / Python {}", pedidos.len(), esperados.len()));
@@ -1916,7 +2019,7 @@ mod tests {
                 }
             }
             if let Some(esperado) = e.get("historicos") {
-                let obtenido = historicos(&carpeta);
+                let obtenido = historicos_rust;
                 if &obtenido != esperado {
                     diferencias.push(format!("histórico:\n    Rust   {obtenido}\n    Python {esperado}"));
                 }
@@ -1952,14 +2055,214 @@ mod tests {
         assert!(fallos.is_empty(), "{} escenarios difieren de Flow Python", fallos.len());
     }
 
+    /// Corre un escenario del oráculo con otro guion; devuelve resultado, manifiesto y órdenes pedidas.
+    fn correr_con_guion(e: &Value, pasos: Vec<Value>, etiqueta: &str) -> (Value, Value, Vec<Value>) {
+        let datos: Value = serde_json::from_str(include_str!("../../tests/datos/bitacoras.json")).unwrap();
+        let catalogo: Catalogo = serde_json::from_value(datos["catalogo"].clone()).unwrap();
+        let lista = |k: &str| -> Vec<String> { serde_json::from_value(e["lote"][k].clone()).unwrap() };
+        let lote = LoteBitacoras { tribunales: lista("tribunales"), modalidades: lista("modalidades"), pestanas: lista("pestanas"), fechas: None };
+        let guion = Guion { pasos, pedidos: RefCell::default() };
+        let destino = std::env::temp_dir().join(format!("flow-c3-{}-{etiqueta}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&destino);
+        std::fs::create_dir_all(&destino).unwrap();
+        let opciones = Opciones {
+            ahora: Some(chrono::DateTime::parse_from_rfc3339(e["ahora"].as_str().unwrap()).unwrap()),
+            calendarios: e["calendarios"] == true,
+            historico: e["historico"] == true,
+            ..Default::default()
+        };
+        let r = ejecutar_con_avance(&guion, &catalogo, &lote, &destino, &opciones, &AtomicBool::new(false), &|_, _| {}).unwrap();
+        let m: Value = serde_json::from_slice(&std::fs::read(r["manifest"].as_str().unwrap()).unwrap()).unwrap();
+        let _ = std::fs::remove_dir_all(&destino);
+        (r, m, guion.pedidos.into_inner())
+    }
+
+    /// C3 · D-02: el Ingreso Histórico se reintenta ante fallas transitorias (código literal o texto del puente), una
+    /// falla transitoria agotada no se recuerda (la fila siguiente de la persona vuelve a pedirla) y el calendario
+    /// también se reintenta.
+    #[test]
+    fn historico_y_calendario_reintentan_fallas_transitorias_sin_recordarlas() {
+        let datos: Value = serde_json::from_str(include_str!("../../tests/datos/bitacoras.json")).unwrap();
+        let escenario = |n: &str| datos["escenarios"].as_array().unwrap().iter().find(|e| e["escenario"] == n).unwrap().clone();
+        let e = escenario("historico");
+        let pasos = e["guion"].as_array().unwrap().clone();
+        let k = pasos.iter().position(|p| p["comando"] == "historico_open").unwrap();
+        assert_eq!(pasos[k + 1]["comando"], "search");
+        assert_eq!(pasos[k + 2]["comando"], "diary_open");
+        let falla = |error: &str| json!({"comando": "historico_open", "error": error});
+        let texto_puente = super::super::mensaje_codigo("LOCAL_TIMEOUT").unwrap();
+        let abiertos = |pedidos: &[Value]| pedidos.iter().filter(|p| p["comando"] == "historico_open").count();
+
+        // Dos fallas transitorias y luego la ventana: misma lectura que sin fallas, tres pedidos.
+        let mut con_reintento = pasos[..k].to_vec();
+        con_reintento.extend([falla("HISTORICO_TIMEOUT"), falla(texto_puente)]);
+        con_reintento.extend(pasos[k..].iter().cloned());
+        let (r, m, pedidos) = correr_con_guion(&e, con_reintento, "reintento");
+        assert_eq!(abiertos(&pedidos), 3);
+        assert_eq!(r["historicos"], json!({"LEIDA": 4}));
+        assert_eq!(m["registros"], e["manifiesto"]["registros"]);
+
+        // Tres fallas transitorias: la fila 1 queda FALLIDA con el código real y la fila 2 (misma persona) la vuelve a pedir.
+        let mut agotado = pasos[..k].to_vec();
+        agotado.extend([falla("HISTORICO_NETWORK"), falla("HISTORICO_NETWORK"), falla("HISTORICO_NETWORK")]);
+        agotado.extend([pasos[k + 1].clone(), pasos[k + 2].clone(), pasos[k].clone()]);
+        agotado.extend(pasos[k + 3..].iter().cloned());
+        let (r, m, pedidos) = correr_con_guion(&e, agotado, "agotado");
+        assert_eq!(abiertos(&pedidos), 4, "tres intentos de la fila 1 y uno nuevo en la fila 2");
+        assert_eq!(m["registros"][0]["historico_lectura"]["error"], "HISTORICO_NETWORK");
+        assert_eq!(m["registros"][1]["historico_lectura"]["estado"], "LEIDA");
+        assert_eq!(r["historicos"], json!({"FALLIDA": 1, "LEIDA": 3}));
+
+        // Una falla que no es transitoria (enlace) no se reintenta.
+        let mut enlace = pasos[..k].to_vec();
+        enlace.push(falla("HISTORICO_LINK"));
+        enlace.extend(pasos[k + 1..].iter().cloned());
+        let (_, m, pedidos) = correr_con_guion(&e, enlace, "enlace");
+        assert_eq!(abiertos(&pedidos), 1);
+        assert!(m["registros"].as_array().unwrap().iter().all(|r| r["historico_lectura"]["error"] == "HISTORICO_LINK"));
+
+        // Calendario: una falla de red y luego la ventana.
+        let e = escenario("calendario");
+        let pasos = e["guion"].as_array().unwrap().clone();
+        let k = pasos.iter().position(|p| p["comando"] == "calendar_open").unwrap();
+        let mut calendario = pasos[..k].to_vec();
+        calendario.push(json!({"comando": "calendar_open", "error": "CALENDAR_NETWORK"}));
+        calendario.extend(pasos[k..].iter().cloned());
+        let (r, m, pedidos) = correr_con_guion(&e, calendario, "calendario");
+        assert_eq!(pedidos.iter().filter(|p| p["comando"] == "calendar_open").count(), pasos.iter().filter(|p| p["comando"] == "calendar_open").count() + 1);
+        assert_eq!(r["calendarios_fallidos"], 0);
+        assert_eq!(m["registros"], e["manifiesto"]["registros"]);
+    }
+
+    /// C3 · D-03 y D-07: una fila sin RUT utilizable (`HISTORICO_RUT`) no deja pendiente el respaldo del histórico y
+    /// queda como incidencia informativa `HISTORICO_SIN_RUT`; una lectura realmente pendiente (`HISTORICO_TOPE`) sí lo
+    /// deja. Un `historico.json` inválido de otra parte del reparto se informa con su número y sus tribunales.
+    #[test]
+    fn historico_sin_rut_no_deja_pendiente_y_parte_invalida_se_informa() {
+        use super::super::paquete;
+        let datos: Value = serde_json::from_str(include_str!("../../tests/datos/bitacoras.json")).unwrap();
+        let escenario = |n: &str| datos["escenarios"].as_array().unwrap().iter().find(|e| e["escenario"] == n).unwrap().clone();
+        let e = escenario("historico");
+        let catalogo: Catalogo = serde_json::from_value(datos["catalogo"].clone()).unwrap();
+        let lista = |k: &str| -> Vec<String> { serde_json::from_value(e["lote"][k].clone()).unwrap() };
+        let lote = LoteBitacoras { tribunales: lista("tribunales"), modalidades: lista("modalidades"), pestanas: lista("pestanas"), fechas: None };
+        let destino = std::env::temp_dir().join(format!("flow-c3-rut-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&destino);
+        std::fs::create_dir_all(&destino).unwrap();
+        let opciones = Opciones {
+            ahora: Some(chrono::DateTime::parse_from_rfc3339(e["ahora"].as_str().unwrap()).unwrap()),
+            historico: true,
+            ..Default::default()
+        };
+        let guion = Guion { pasos: e["guion"].as_array().unwrap().clone(), pedidos: RefCell::default() };
+        let r = ejecutar_con_avance(&guion, &catalogo, &lote, &destino, &opciones, &AtomicBool::new(false), &|_, _| {}).unwrap();
+        let carpeta = PathBuf::from(r["folder"].as_str().unwrap());
+        let listados = destino.join("listados");
+        std::fs::create_dir(&listados).unwrap();
+        for (nombre, d) in escenario("historico_no_verificado")["paquete"]["archivos"].as_object().unwrap() {
+            std::fs::write(listados.join(nombre), serde_json::to_vec(d).unwrap()).unwrap();
+        }
+        let manifiesto: Value = serde_json::from_slice(&std::fs::read(carpeta.join(MANIFIESTO)).unwrap()).unwrap();
+        let exportar = |nombre: &str, lectura: Value, extra: Option<PathBuf>| {
+            let mut m = manifiesto.clone();
+            m["registros"][3]["historico_lectura"] = lectura;
+            let control = carpeta.join(format!("control_{nombre}.json"));
+            std::fs::write(&control, serde_json::to_vec(&m).unwrap()).unwrap();
+            let op = paquete::Opciones {
+                bitacoras: vec![control], historico: Some(carpeta.clone()), historicos_extra: extra.into_iter().collect(),
+                ..Default::default()
+            };
+            let ruta = destino.join(format!("{nombre}.zip"));
+            paquete::exportar_con(std::slice::from_ref(&listados), &ruta, &op).unwrap();
+            let captura = crate::captura::leer_captura(&std::fs::read(&ruta).unwrap()).unwrap();
+            let diagnostico = paquete::leer_json(&ruta.with_extension("diagnostico_cobertura.json")).unwrap();
+            let incidencias: Vec<(String, String)> = captura.filas("incidencias")
+                .map(|f| (f.get("code").to_string(), f.get("message").to_string())).collect();
+            (diagnostico["motivos"].clone(), incidencias)
+        };
+        let (motivos, incidencias) = exportar("rut", json!({"estado": "FALLIDA", "error": "HISTORICO_RUT"}), None);
+        assert!(motivos.get("HISTORICO_PENDIENTE").is_none(), "una fila sin RUT no deja pendiente el histórico: {motivos}");
+        assert!(motivos.get("HISTORICO_SIN_RUT").is_none(), "la incidencia sin RUT es informativa");
+        let sin_rut: Vec<_> = incidencias.iter().filter(|(c, _)| c == "HISTORICO_SIN_RUT").collect();
+        assert_eq!(sin_rut.len(), 1);
+        assert!(sin_rut[0].1.starts_with("1 fila(s) sin RUT"));
+        let (motivos, incidencias) = exportar("tope", json!({"estado": "PENDIENTE", "error": "HISTORICO_TOPE"}), None);
+        assert_eq!(motivos["HISTORICO_PENDIENTE"], 1, "una lectura pendiente de verdad sí deja pendiente el respaldo");
+        assert!(incidencias.iter().all(|(c, _)| c != "HISTORICO_SIN_RUT"));
+
+        // D-07: otra parte del reparto con su `historico.json` dañado.
+        let parte = destino.join("parte-2");
+        std::fs::create_dir(&parte).unwrap();
+        std::fs::write(parte.join("historico.json"), b"{}").unwrap();
+        std::fs::write(parte.join(MANIFIESTO), serde_json::to_vec(&json!({"seleccion": {"tribunals": ["113", "121"]}})).unwrap()).unwrap();
+        let (motivos, incidencias) = exportar("parte", manifiesto["registros"][3]["historico_lectura"].clone(), Some(parte));
+        assert_eq!(motivos["HISTORICO_RESPALDO_INVALIDO"], 1);
+        let parte: Vec<_> = incidencias.iter().filter(|(_, m)| m.contains("parte 2")).collect();
+        assert_eq!(parte.len(), 1);
+        assert!(parte[0].1.contains("113, 121"), "{}", parte[0].1);
+        let _ = std::fs::remove_dir_all(&destino);
+    }
+
     /// Diferencias declaradas con Flow Python, por escenario del oráculo (decisiones del usuario, informe 03-dic).
-    const DECLARADAS: [&str; 1] = ["cal_enviado_guiones"];
+    const DECLARADAS: [&str; 3] = ["historico_falla", "historico_sin_tabla", "cal_enviado_guiones"];
 
     /// Comprueba lo propio de Flow Rust en un escenario declarado y lo lleva a la forma de Python para comparar el
     /// resto byte a byte. Devuelve si el escenario tenía una diferencia declarada.
-    fn declarar_diferencia(e: &Value, manifiesto: &mut Value, resultado: &mut Value, instantaneas: &mut BTreeMap<String, String>) -> bool {
+    fn declarar_diferencia(
+        e: &Value,
+        manifiesto: &mut Value,
+        resultado: &mut Value,
+        instantaneas: &mut BTreeMap<String, String>,
+        historicos: &mut Value,
+        extras: &[Value],
+    ) -> bool {
         let python = &e["manifiesto"];
         match e["escenario"].as_str().unwrap() {
+            "historico_falla" => {
+                // D-02: la extensión respondió HISTORICO_LINK; Python lo anota como respaldo inválido, Flow Rust conserva
+                // el código real. Una falla no transitoria se sigue recordando: mismas órdenes que Python.
+                let mut filas = 0;
+                for (r, p) in manifiesto["registros"].as_array_mut().unwrap().iter_mut().zip(python["registros"].as_array().unwrap()) {
+                    if p["historico_lectura"]["error"] == "HISTORICO_RESPALDO_INVALIDO" {
+                        assert_eq!(r["historico_lectura"]["error"], "HISTORICO_LINK");
+                        r["historico_lectura"]["error"] = json!("HISTORICO_RESPALDO_INVALIDO");
+                        filas += 1;
+                    }
+                }
+                assert_eq!(filas, 4, "las cuatro filas de la persona llevan el código real");
+                let capturas = historicos["historico.json"]["capturas"].as_object_mut().unwrap();
+                assert_eq!(capturas.len(), 2);
+                for c in capturas.values_mut() {
+                    assert_eq!(c["error"], "HISTORICO_LINK");
+                    c["error"] = json!("HISTORICO_RESPALDO_INVALIDO");
+                }
+                true
+            }
+            "historico_sin_tabla" => {
+                // D-02: Python suspende el histórico tras 5 ventanas fallidas seguidas, aunque la quinta sea la primera
+                // del tribunal 113; Flow Rust reinicia las fallas al cambiar de tribunal y lee 306, 307 y 308.
+                let ruts: Vec<&str> = extras.iter().map(|x| x["params"]["rut"].as_str().unwrap()).collect();
+                assert_eq!(ruts, ["100000060", "100000070", "100000080"]);
+                assert!(extras.iter().all(|x| x["params"]["tribunal"] == "113"));
+                let mut filas = 0;
+                for (r, p) in manifiesto["registros"].as_array_mut().unwrap().iter_mut().zip(python["registros"].as_array().unwrap()) {
+                    if p["historico_lectura"]["error"] == "HISTORICO_SUSPENDIDO" {
+                        assert_eq!((&r["historico_lectura"]["estado"], &r["historico_lectura"]["error"]), (&json!("FALLIDA"), &json!("HISTORICO_NO_VERIFICADA")));
+                        r["historico_lectura"] = p["historico_lectura"].clone();
+                        filas += 1;
+                    }
+                }
+                assert_eq!(filas, 6, "seis filas del tribunal 113 se leen en vez de suspenderse");
+                let esperadas = &e["historicos"]["historico.json"]["capturas"];
+                for persona in ["113|306", "113|307", "113|308"] {
+                    let c = &mut historicos["historico.json"]["capturas"][persona];
+                    assert_eq!(c["error"], "HISTORICO_NO_VERIFICADA", "{persona}");
+                    *c = esperadas[persona].clone();
+                }
+                assert_eq!(resultado["historicos"], json!({"FALLIDA": 16}));
+                resultado["historicos"] = e["resultado"]["historicos"].clone();
+                true
+            }
             "cal_enviado_guiones" => {
                 // 3A: Python rechaza el calendario completo del segundo ingreso; Flow Rust aparta solo su fila incoherente
                 // (la única de ese calendario), lo deja LEIDA y conserva su instantánea.

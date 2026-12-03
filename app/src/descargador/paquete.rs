@@ -1478,8 +1478,15 @@ fn combinar_historias(estado: &mut Value, otro: &Value) {
         }
     }
     if let (Some(a), Some(b)) = (estado["causas"].as_object_mut(), otro["causas"].as_object()) {
+        let verificada = |v: &Value| matches!(v["estado"].as_str(), Some("LEIDA" | "VACIA_COMPROBADA"));
         for (k, v) in b {
-            a.entry(k.clone()).or_insert_with(|| v.clone());
+            match a.get_mut(k) {
+                Some(actual) if verificada(v) && !verificada(actual) => *actual = v.clone(),
+                Some(_) => {}
+                None => {
+                    a.insert(k.clone(), v.clone());
+                }
+            }
         }
     }
 }
@@ -1642,10 +1649,52 @@ fn exportar_escritos(causas: &[Causa], lote: &str, d: &mut Datos, capturada: &st
 
 // ---------------------------------------------------------------- histórico de protección
 
+/// D-07: tribunales del alcance de una parte del reparto, desde su control de bitácoras (vacío si no se puede leer).
+fn tribunales_de_parte(carpeta: &Path) -> Vec<String> {
+    leer_archivo_acotado(&carpeta.join("bitacoras.json"), LOTE_MAX)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| v["seleccion"]["tribunals"].as_array().map(|t| t.iter().map(texto).collect()))
+        .unwrap_or_default()
+}
+
+/// Varias partes de un reparto pueden leer a la misma persona (consultas subdivididas): queda una entrada por
+/// tribunal y persona, la verificada primero y, entre iguales, la más reciente.
+fn unificar_historicos(entradas: &mut Vec<Value>) {
+    let rango = |e: &Value| {
+        let verificada = matches!(e["estado"].as_str(), Some("LEIDA" | "VACIA_COMPROBADA"));
+        (u8::from(verificada) * 2 + u8::from(e["ownership"] == "VERIFICADA"), texto(&e["leida"]))
+    };
+    let mut elegidas: Vec<Value> = Vec::with_capacity(entradas.len());
+    let mut posiciones: HashMap<(String, String), usize> = HashMap::new();
+    for e in entradas.drain(..) {
+        let clave = (texto(&e["tribunal"]), texto(&e["person_id"]));
+        match posiciones.get(&clave) {
+            Some(&i) if rango(&e) > rango(&elegidas[i]) => elegidas[i] = e,
+            Some(_) => {}
+            None => {
+                posiciones.insert(clave, elegidas.len());
+                elegidas.push(e);
+            }
+        }
+    }
+    *entradas = elegidas;
+}
+
+/// Intentos de histórico en los controles de bitácoras: si alguno quedó sin respaldo y cuántas filas no tenían RUT.
+#[derive(Default)]
+struct PendientesHistorico {
+    pendiente: bool,
+    /// D-03: filas con `HISTORICO_RUT` (sin RUT chileno utilizable): no hay ventana que respaldar.
+    sin_rut: usize,
+}
+
 /// `_historico_pendientes`: intentos que quedaron solo en el control de bitácoras de la carpeta del histórico.
-fn historico_pendientes(bitacoras: &[PathBuf], historico: &Path, entradas: Option<&[Value]>) -> bool {
+/// D-03: una fila sin RUT utilizable nunca abre el histórico; se cuenta aparte y no deja pendiente el respaldo.
+fn historico_pendientes(bitacoras: &[PathBuf], historico: &Path, entradas: Option<&[Value]>) -> PendientesHistorico {
+    let mut salida = PendientesHistorico::default();
     if bitacoras.is_empty() {
-        return false;
+        return salida;
     }
     let registrados: BTreeSet<(String, String)> =
         entradas.into_iter().flatten().map(|e| (texto(&e["tribunal"]), texto(&e["person_id"]))).collect();
@@ -1659,19 +1708,30 @@ fn historico_pendientes(bitacoras: &[PathBuf], historico: &Path, entradas: Optio
             .chain(control["anteriores_no_reenumeradas"].as_array().into_iter().flatten());
         for r in registros {
             let intento = &r["historico_lectura"];
+            if intento["error"] == "HISTORICO_RUT" {
+                salida.sin_rut += 1;
+                continue;
+            }
             let hay = intento.as_object().is_some_and(|o| !o.is_empty());
             if hay && !registrados.contains(&(texto(&r["tribunal_codigo"]), texto(&intento["person_id"]))) {
-                return true;
+                salida.pendiente = true;
             }
         }
     }
-    false
+    salida
 }
 
 /// `_historico`: estados del histórico, con una incidencia cuando no hay respaldo verificable.
-fn exportar_historico(entradas: Option<&[Value]>, d: &mut Datos, capturada: &str, pendientes: bool) {
+/// D-03: las filas sin RUT utilizable (`sin_rut`) van como incidencia informativa `HISTORICO_SIN_RUT`; si ninguna fila
+/// tenía RUT, el histórico queda vacío comprobado en vez de pendiente.
+fn exportar_historico(entradas: Option<&[Value]>, d: &mut Datos, capturada: &str, pendientes: bool, sin_rut: usize) {
     let vacias = entradas.is_none_or(<[Value]>::is_empty);
-    if vacias || pendientes {
+    let solo_sin_rut = vacias && entradas.is_some() && !pendientes && sin_rut > 0;
+    if solo_sin_rut {
+        d.consulta("historico-sin-rut", &json!({"tab": "HISTORICO"}), "VACIA_COMPROBADA", capturada, "0".into(), 0,
+            Some("historico_proteccion"), "");
+        d.tabla("historico_proteccion");
+    } else if vacias || pendientes {
         let codigo = if entradas.is_none() { "HISTORICO_RESPALDO_INVALIDO" } else { "HISTORICO_PENDIENTE" };
         d.consulta("historico-respaldo", &json!({"tab": "HISTORICO"}), "FALLIDA", capturada, "0".into(), 0, Some("historico_proteccion"), codigo);
         d.aviso("historico-respaldo", codigo, "Hay lecturas del histórico sin respaldo verificable.");
@@ -1705,6 +1765,11 @@ fn exportar_historico(entradas: Option<&[Value]>, d: &mut Datos, capturada: &str
                 "HISTORICO_SUSPENDIDO" => "HISTORICO_SUSPENDIDO",
                 "HISTORICO_RESPONSE" => "HISTORICO_RESPONSE",
                 "HISTORICO_IDENTITY" => "HISTORICO_IDENTITY",
+                // D-02: códigos reales de la extensión.
+                "HISTORICO_TIMEOUT" => "HISTORICO_TIMEOUT",
+                "HISTORICO_NETWORK" => "HISTORICO_NETWORK",
+                "HISTORICO_LINK" => "HISTORICO_LINK",
+                "HISTORICO_CONTEXT" => "HISTORICO_CONTEXT",
                 _ => "HISTORICO_NO_VERIFICADA",
             });
             continue;
@@ -1735,6 +1800,12 @@ fn exportar_historico(entradas: Option<&[Value]>, d: &mut Datos, capturada: &str
     }
     if !vacias {
         *d.tabla("historico_proteccion") = filas;
+    }
+    let primera = d.filas("consultas").iter().find(|q| q["screen"] == "historico_proteccion").map(|q| texto(&q["query_id"]));
+    if let Some(qid) = primera.filter(|_| sin_rut > 0) {
+        // Incidencia informativa: sin motivo, no degrada la cobertura del histórico ni del paquete.
+        d.aviso(&qid, "HISTORICO_SIN_RUT", &format!(
+            "{sin_rut} fila(s) sin RUT chileno utilizable (extranjero, ausente o inválido): no se consultó su Ingreso Histórico."));
     }
 }
 
@@ -1986,7 +2057,15 @@ pub fn exportar_con(carpetas: &[PathBuf], destino: &Path, op: &Opciones) -> Resu
         for extra in &op.historias_extra {
             let (otro, mas, h) = cargar_historias_con_huella(extra)?;
             combinar_historias(estado, &otro);
-            causas.extend(mas);
+            // Una causa leída en dos partes (consulta subdividida) entra una sola vez, la verificada primero.
+            for c in mas {
+                let verificada = |c: &Causa| matches!(c.causa["estado"].as_str(), Some("LEIDA" | "VACIA_COMPROBADA"));
+                match causas.iter().position(|x| x.clave == c.clave) {
+                    Some(i) if verificada(&c) && !verificada(&causas[i]) => causas[i] = c,
+                    Some(_) => {}
+                    None => causas.push(c),
+                }
+            }
             hash.push_str(&h);
         }
     }
@@ -1994,7 +2073,9 @@ pub fn exportar_con(carpetas: &[PathBuf], destino: &Path, op: &Opciones) -> Resu
         huella += &format!("HISTORIA{hash}");
     }
     let mut entradas_historico: Option<Vec<Value>> = None;
-    for h in op.historico.iter().chain(if op.historico.is_some() { op.historicos_extra.iter() } else { [].iter() }) {
+    // D-07: partes de un reparto cuyo `historico.json` no es válido, con los tribunales de su alcance.
+    let mut historicos_invalidos: Vec<(usize, Vec<String>)> = Vec::new();
+    for (parte, h) in op.historico.iter().chain(if op.historico.is_some() { op.historicos_extra.iter() } else { [].iter() }).enumerate() {
         let manifiesto = h.join(super::historico::MANIFIESTO);
         let estado = if !manifiesto.exists() {
             entradas_historico.get_or_insert_with(Vec::new);
@@ -2008,10 +2089,20 @@ pub fn exportar_con(carpetas: &[PathBuf], destino: &Path, op: &Opciones) -> Resu
                     entradas_historico.get_or_insert_with(Vec::new).extend(e);
                     s
                 }
-                Err(_) => "INVALIDO".to_string(),
+                Err(_) => {
+                    if !op.historicos_extra.is_empty() {
+                        historicos_invalidos.push((parte + 1, tribunales_de_parte(h)));
+                    }
+                    "INVALIDO".to_string()
+                }
             }
         };
         huella += &format!("HISTORICO{estado}");
+    }
+    if !op.historicos_extra.is_empty() {
+        if let Some(e) = entradas_historico.as_mut() {
+            unificar_historicos(e);
+        }
     }
     let cid = format!("captura-{}", &sha256(huella.as_bytes())[..24]);
     let personas: BTreeSet<(String, String)> = entradas_historico.iter().flatten()
@@ -2254,10 +2345,23 @@ pub fn exportar_con(carpetas: &[PathBuf], destino: &Path, op: &Opciones) -> Resu
         exportar_escritos(causas, &lote, &mut d, &capturada);
     }
     if let Some(h) = &op.historico {
-        let pendientes = std::iter::once(h)
-            .chain(&op.historicos_extra)
-            .any(|h| historico_pendientes(&op.bitacoras, h, entradas_historico.as_deref()));
-        exportar_historico(entradas_historico.as_deref(), &mut d, &capturada, pendientes);
+        let (mut pendientes, mut sin_rut) = (false, 0);
+        for h in std::iter::once(h).chain(&op.historicos_extra) {
+            let p = historico_pendientes(&op.bitacoras, h, entradas_historico.as_deref());
+            pendientes |= p.pendiente;
+            sin_rut += p.sin_rut;
+        }
+        exportar_historico(entradas_historico.as_deref(), &mut d, &capturada, pendientes, sin_rut);
+        for (parte, tribunales) in &historicos_invalidos {
+            // D-07: qué parte del reparto perdió su histórico y de qué tribunales.
+            let qid = format!("historico-parte-{parte}");
+            d.consulta(&qid, &json!({"tab": "HISTORICO"}), "FALLIDA", &capturada, "0".into(), 0, Some("historico_proteccion"),
+                "HISTORICO_RESPALDO_INVALIDO");
+            d.aviso(&qid, "HISTORICO_RESPALDO_INVALIDO", &format!(
+                "El control del histórico de la parte {parte} no es válido; quedan sin histórico verificable los tribunales {}.",
+                if tribunales.is_empty() { "(no identificados)".to_string() } else { tribunales.join(", ") }));
+            d.motivo(&qid, "HISTORICO_RESPALDO_INVALIDO");
+        }
     }
     let cobertura_de = |d: &Datos, pantallas: &[&str]| agregar(d.filas("consultas").iter()
         .filter(|q| pantallas.contains(&q["screen"].as_str().unwrap_or("")))
