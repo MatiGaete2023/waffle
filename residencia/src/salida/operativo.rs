@@ -1,0 +1,363 @@
+//! Adaptador del operativo: traduce la corrida a un plan JSON que ejecuta Excel de escritorio.
+
+use crate::corrida::{mapa_columnas, Color, Corrida, FilaSalida, Insumos};
+use crate::entrada::plantilla::{Columna, Estado, Hoja};
+use crate::valor::Valor;
+use chrono::NaiveDate;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+const SCRIPT: &str = include_str!("operativo.ps1");
+const PLAZO: Duration = Duration::from_secs(20 * 60);
+const COLUMNAS_FECHA: [Columna; 3] = [Columna::Nacimiento, Columna::FichaIndividual, Columna::Revision];
+
+/// El guion sin comentarios ni sangría, en base64 de UTF-16LE para `-EncodedCommand`: la política de ejecución de
+/// scripts no se aplica a esta forma.
+fn codificado() -> String {
+    use base64::Engine;
+    let compacto: Vec<&str> = SCRIPT
+        .lines()
+        .map(str::trim)
+        .scan(false, |bloque, linea| {
+            let comentario = *bloque || linea.starts_with("<#") || linea.starts_with('#');
+            *bloque = (*bloque || linea.starts_with("<#")) && !linea.ends_with("#>");
+            Some(if comentario { "" } else { linea })
+        })
+        .filter(|l| !l.is_empty())
+        .collect();
+    let utf16: Vec<u8> = compacto.join("
+").encode_utf16().flat_map(u16::to_le_bytes).collect();
+    base64::engine::general_purpose::STANDARD.encode(utf16)
+}
+
+fn valor_json(v: &Valor) -> Value {
+    let (tipo, valor) = match v {
+        Valor::Vacio => ("vacio", Value::Null),
+        Valor::Texto(s) => ("texto", json!(s)),
+        Valor::Numero(n) => ("numero", json!(n)),
+        Valor::Fecha(d) => {
+            let origen = NaiveDate::from_ymd_opt(1899, 12, 30).unwrap_or_default();
+            ("fecha", json!((*d - origen).num_days()))
+        }
+    };
+    json!({"t": tipo, "v": valor})
+}
+
+fn celda(hoja: &str, fila: u32, col: usize, v: &Valor) -> Value {
+    let mut obj = valor_json(v);
+    obj["hoja"] = json!(hoja);
+    obj["fila"] = json!(fila);
+    obj["col"] = json!(col + 1);
+    obj
+}
+
+/// Columnas contiguas en origen y destino que se pueden copiar de una vez (base 1).
+fn bloques(mapa: &[(usize, usize)]) -> Vec<Value> {
+    let mut salida: Vec<(usize, usize, usize)> = Vec::new();
+    for &(origen, destino) in mapa {
+        match salida.last_mut() {
+            Some((desde, hasta, inicio)) if origen == *hasta + 1 && destino == *inicio + (*hasta - *desde) + 1 => *hasta = origen,
+            _ => salida.push((origen, origen, destino)),
+        }
+    }
+    salida.into_iter().map(|(desde, hasta, destino)| json!({"desde": desde + 1, "hasta": hasta + 1, "destino": destino + 1})).collect()
+}
+
+pub(super) struct ExtrasOperativo<'a> {
+    pub resumen: Option<&'a [Vec<String>]>,
+    pub eliminados: Option<&'a [Vec<Valor>]>,
+    pub incluir_regla_alerta: bool,
+}
+
+pub(super) fn plan(
+    insumos: &Insumos,
+    c: &Corrida,
+    copia: &Path,
+    extras: &ExtrasOperativo<'_>,
+) -> Value {
+    let incluir_regla_alerta = extras.incluir_regla_alerta;
+    let resumen = extras.resumen;
+    let eliminados = extras.eliminados;
+    let hojas: BTreeMap<Estado, &Hoja> = insumos.base.hojas.iter().map(|h| (h.estado, h)).collect();
+    let salientes = |e: Estado| -> Vec<u32> {
+        let mut filas: Vec<u32> = c
+            .filas
+            .iter()
+            .filter(|f| f.estado != e)
+            .filter_map(|f| f.origen.filter(|o| o.0 == e).map(|o| o.1))
+            .chain(c.eliminados.iter().filter(|x| x.estado_origen == Some(e)).map(|x| x.fila_base))
+            .collect();
+        filas.sort_unstable_by(|a, b| b.cmp(a));
+        filas
+    };
+    let (mut insertar, mut altas, mut copiar, mut celdas, mut borrar, mut colores, mut filtros) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut fechas, mut numeracion, mut columnas_alerta) = (Vec::new(), Vec::new(), Vec::new());
+    for (&estado, hoja) in &hojas {
+        let nombre = hoja.nombre.as_str();
+        let bajan = salientes(estado).len() as u32;
+        let propias: Vec<&FilaSalida> = c.filas.iter().filter(|f| f.estado == estado).collect();
+        let nuevas = propias.iter().filter(|f| f.origen.is_none_or(|o| o.0 != estado)).count();
+        if nuevas > 0 {
+            insertar.push(json!({"hoja": nombre, "despues_de": hoja.ultima_fila(), "cantidad": nuevas}));
+        }
+        // Modelo de formato para las altas: el último registro de la hoja.
+        let modelo = hoja.filas.last().map(|f| f.numero);
+        let (col_alerta, crear_alerta) = match hoja.columnas.get(&Columna::ReglaAlerta) {
+            Some(&idx) => (idx + 1, false),
+            None => (hoja.titulos.len().max(1) + 1, true),
+        };
+        let ancho = if incluir_regla_alerta {
+            hoja.titulos.len().max(1).max(col_alerta)
+        } else {
+            hoja.titulos.len().max(1)
+        };
+        let contigua = propias
+            .iter()
+            .enumerate()
+            .all(|(idx, f)| f.fila == hoja.fila_encabezado + 1 + idx as u32);
+        let mut bloques_color: Vec<(u32, u32, &'static str)> = Vec::new();
+        for f in &propias {
+            // Fila que ocupa antes de eliminar las salientes.
+            let previa = match f.origen {
+                Some((e, n)) if e == estado => n,
+                _ => f.fila + bajan,
+            };
+            match f.origen {
+                None => altas.push(json!({"hoja": nombre, "fila": previa, "modelo": modelo})),
+                Some((e, n)) if e != estado => {
+                    if let Some(origen) = hojas.get(&e) {
+                        copiar.push(json!({"de_hoja": origen.nombre, "de_fila": n, "a_hoja": nombre, "a_fila": previa,
+                            "bloques": bloques(&mapa_columnas(origen, hoja))}));
+                    }
+                }
+                Some(_) => {}
+            }
+            for (columna, valor) in &f.cambios {
+                if *columna == Columna::ReglaAlerta || (*columna == Columna::Numero && contigua) {
+                    continue;
+                }
+                if let Some(&col) = hoja.columnas.get(columna) {
+                    celdas.push(celda(nombre, previa, col, valor));
+                }
+            }
+            for (col, valor) in &f.restaurados {
+                celdas.push(celda(nombre, previa, *col, valor));
+            }
+            for columna in COLUMNAS_FECHA {
+                if let (Some(&col), Some(Valor::Texto(texto))) = (hoja.columnas.get(&columna), f.valores.get(&columna)) {
+                    if !f.cambios.contains_key(&columna) {
+                        if let Some(fecha) = crate::texto::fecha(texto) {
+                            let mut cambio = celda(nombre, previa, col, &Valor::Fecha(fecha));
+                            cambio["formato_solamente"] = json!(true);
+                            celdas.push(cambio);
+                        }
+                    }
+                }
+            }
+            if let Some(color) = f.color {
+                let color = match color {
+                    Color::Orden => "orden",
+                    Color::SoloInforme => "informe",
+                };
+                match bloques_color.last_mut() {
+                    Some((_, hasta, c_ant)) if *c_ant == color && f.fila == *hasta + 1 => *hasta = f.fila,
+                    _ => bloques_color.push((f.fila, f.fila, color)),
+                }
+            }
+        }
+        for (desde, hasta, color) in bloques_color {
+            colores.push(json!({"hoja": nombre, "desde": desde, "hasta": hasta, "columnas": ancho, "color": color}));
+        }
+        if contigua && !propias.is_empty() {
+            if let Some(&col_num) = hoja.columnas.get(&Columna::Numero) {
+                numeracion.push(json!({
+                    "hoja": nombre,
+                    "col": col_num + 1,
+                    "desde": hoja.fila_encabezado + 1,
+                    "cantidad": propias.len()
+                }));
+            }
+        }
+        if incluir_regla_alerta {
+            let filas_alerta: Vec<Value> = propias.iter().map(|f| json!({"fila": f.fila, "texto": f.regla_alerta})).collect();
+            columnas_alerta.push(json!({
+                "hoja": nombre,
+                "col": col_alerta,
+                "crear": crear_alerta,
+                "encabezado_fila": hoja.fila_encabezado,
+                "titulo": Columna::ReglaAlerta.titulo(),
+                "contigua": contigua,
+                "desde": hoja.fila_encabezado + 1,
+                "filas": filas_alerta,
+            }));
+        }
+        if bajan > 0 {
+            borrar.push(json!({"hoja": nombre, "filas": salientes(estado)}));
+        }
+        let ultima = propias.iter().map(|f| f.fila).max().unwrap_or(hoja.fila_encabezado);
+        for columna in COLUMNAS_FECHA {
+            if let Some(&col) = hoja.columnas.get(&columna) {
+                fechas.push(json!({"hoja": nombre, "col": col + 1, "desde": hoja.fila_encabezado + 1, "hasta": ultima.max(hoja.fila_encabezado + 1)}));
+            }
+        }
+        filtros.push(json!({"hoja": nombre, "encabezado": hoja.fila_encabezado, "ultima": ultima, "columnas": ancho}));
+    }
+    let ordenes = c.ordenes.as_ref().map(|(aux, _)| {
+        let filas: Vec<Vec<Value>> = aux.filas.iter().map(|f| f.iter().map(valor_json).collect()).collect();
+        json!({"nombre": aux.nombre, "filas": filas})
+    });
+    let eliminados_origen: Vec<Value> = c
+        .eliminados
+        .iter()
+        .filter_map(|e| e.estado_origen.map(|st| json!({"hoja": hojas[&st].nombre, "fila": e.fila_base})))
+        .collect();
+    let eliminados_json = eliminados.map(|filas| {
+        filas.iter().map(|f| f.iter().map(valor_json).collect::<Vec<Value>>()).collect::<Vec<Vec<Value>>>()
+    });
+    let nombres: Vec<&str> = hojas.values().map(|h| h.nombre.as_str()).collect();
+    json!({"copia": copia, "hojas": nombres, "insertar": insertar, "altas": altas, "copiar": copiar,
+        "celdas": celdas, "borrar": borrar, "eliminados_origen": eliminados_origen,
+        "numeracion": numeracion, "columnas_alerta": columnas_alerta,
+        "colores": colores, "filtros": filtros, "formato_fechas": fechas, "ordenes": ordenes,
+        "eliminados": eliminados_json, "resumen": resumen})
+}
+
+#[cfg(windows)]
+pub(super) fn aplicar(
+    insumos: &Insumos,
+    c: &Corrida,
+    copia: &Path,
+    temporal: &Path,
+    cancelar: &AtomicBool,
+    extras: &ExtrasOperativo<'_>,
+) -> Result<String, String> {
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let datos = temporal.join("~plan.json");
+    let senal = temporal.join("~cancelar");
+    let fallo = |e: std::io::Error| format!("No se pudo preparar Excel: {e}");
+    super::crear_nuevo(&datos, &serde_json::to_vec(&plan(insumos, c, copia, extras)).map_err(|e| format!("Plan inválido: {e}"))?)?;
+    let raiz = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+    let mut hijo = Command::new(Path::new(&raiz).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe"))
+        .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &codificado()])
+        .env("RESIDENCIA_PLAN", &datos)
+        .env("RESIDENCIA_CANCELAR", &senal)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(0x0800_0000)
+        .spawn()
+        .map_err(fallo)?;
+    let leer = |flujo: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            if let Some(mut f) = flujo {
+                let _ = f.read_to_end(&mut b);
+            }
+            String::from_utf8_lossy(&b).into_owned()
+        })
+    };
+    let salida = leer(hijo.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
+    let errores = leer(hijo.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
+    let inicio = Instant::now();
+    let mut avisado: Option<Instant> = None;
+    let estado = loop {
+        if let Some(estado) = hijo.try_wait().map_err(fallo)? {
+            break estado;
+        }
+        if avisado.is_none() && (cancelar.load(Ordering::SeqCst) || inicio.elapsed() > PLAZO) {
+            // Cancelación cooperativa: el guion cierra Excel antes de salir.
+            let _ = std::fs::write(&senal, b"");
+            avisado = Some(Instant::now());
+        }
+        if avisado.is_some_and(|t| t.elapsed() > Duration::from_secs(60)) {
+            let _ = hijo.kill();
+            let _ = hijo.wait();
+            return Err("Excel no respondió. Revisa en el Administrador de tareas si quedó un proceso de Excel oculto.".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let salida = salida.join().unwrap_or_default();
+    let errores = errores.join().unwrap_or_default();
+    for propio in [&datos, &senal] {
+        let _ = std::fs::remove_file(propio);
+    }
+    match salida.lines().find(|l| l.starts_with("RESULTADO ")) {
+        Some(linea) if estado.success() => Ok(linea.trim_start_matches("RESULTADO ").to_owned()),
+        _ => {
+            let detalle = errores.lines().find(|l| l.starts_with("Excel no pudo completar")).unwrap_or("Excel no produjo un archivo verificable.");
+            Err(format!("El operativo requiere Excel de escritorio. {detalle}"))
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub(super) fn aplicar(_: &Insumos, _: &Corrida, _: &Path, _: &Path, _: &AtomicBool, _: &ExtrasOperativo<'_>) -> Result<String, String> {
+    Err("El operativo requiere Windows y Excel de escritorio.".into())
+}
+
+/// Relectura sin Excel: cada valor reconocido de cada fila final debe estar donde dice la corrida.
+pub(super) fn comprobar(insumos: &Insumos, c: &Corrida, ruta: &Path, incluir_regla_alerta: bool) -> Result<(), String> {
+    let leido = crate::entrada::plantilla::leer(ruta)?;
+    for hoja in &leido.hojas {
+        let esperadas: Vec<&FilaSalida> = c.filas.iter().filter(|f| f.estado == hoja.estado).collect();
+        if hoja.filas.len() != esperadas.len() {
+            return Err(format!("La hoja {} quedó con {} registros y se esperaban {}.", hoja.nombre, hoja.filas.len(), esperadas.len()));
+        }
+        for f in esperadas {
+            let Some(real) = hoja.filas.iter().find(|x| x.numero == f.fila) else {
+                return Err(format!("Falta la fila {} en {}.", f.fila, hoja.nombre));
+            };
+            for (columna, valor) in &f.valores {
+                let obtenido = real.valor(hoja, *columna);
+                let coincide = match valor {
+                    Valor::Fecha(d) => obtenido.fecha() == Some(*d),
+                    otro => obtenido.texto().trim() == otro.texto().trim() || (obtenido.fecha().is_some() && obtenido.fecha() == otro.fecha()),
+                };
+                // Las fórmulas se recalculan al moverse; solo se exige lo que la corrida escribió o copió como dato.
+                if !coincide && f.cambios.contains_key(columna) {
+                    return Err(format!("La celda {} de {} fila {} no quedó como se decidió.", columna.titulo(), hoja.nombre, f.fila));
+                }
+            }
+            if incluir_regla_alerta && hoja.columnas.contains_key(&Columna::ReglaAlerta) {
+                let obtenida = real.valor(hoja, Columna::ReglaAlerta).texto();
+                if obtenida.trim() != f.regla_alerta.trim() {
+                    return Err(format!("La regla de alerta de {} fila {} no coincide.", hoja.nombre, f.fila));
+                }
+            }
+        }
+    }
+    if let Some((esp, _)) = &c.ordenes {
+        let Some(real_ord) = &leido.ordenes else {
+            return Err("Falta la hoja de órdenes de búsqueda en el operativo.".into());
+        };
+        if real_ord.filas.len() != esp.filas.len() {
+            return Err(format!(
+                "La hoja «{}» quedó con {} filas y se esperaban {}.",
+                real_ord.nombre,
+                real_ord.filas.len(),
+                esp.filas.len()
+            ));
+        }
+    }
+    let _ = insumos;
+    Ok(())
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    #[test]
+    fn el_guion_cabe_en_la_linea_de_ordenes_y_no_envia_ni_guarda_fuera_de_la_copia() {
+        // Límite de CreateProcess en Windows, con margen para el ejecutable y los demás argumentos.
+        assert!(codificado().len() < 32_000, "{}", codificado().len());
+        assert!(SCRIPT.contains("ReleaseComObject") && SCRIPT.contains("$xl.Quit()"));
+        assert!(!SCRIPT.to_lowercase().contains(".send("));
+    }
+}

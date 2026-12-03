@@ -1469,6 +1469,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "flow-csmp"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "csv",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "zip 2.6.1",
+]
+
+[[package]]
 name = "flow-dominio"
 version = "0.2.0"
 dependencies = [
@@ -1519,6 +1532,7 @@ dependencies = [
  "encoding_rs",
  "flate2",
  "flow-anonimo",
+ "flow-csmp",
  "flow-dominio",
  "flow-meta4",
  "getrandom 0.4.3",

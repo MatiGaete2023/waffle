@@ -1,0 +1,42 @@
+[package]
+name = "informe_residencia"
+version = "0.1.0"
+edition = "2021"
+description = "Informe de Residencia CSMP (plan en docs/residencia)"
+publish = false
+
+# Proyecto independiente: no forma parte del workspace de `app/` ni de `rust/`.
+[workspace]
+
+[dependencies]
+# Lector de capturas y acreditación de bitácoras compartido sin dependencia circular con `app/`.
+flow-csmp = { path = "../crates/flow-csmp" }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+calamine = { version = "0.38", features = ["dates"] }
+rust_xlsxwriter = "0.103"
+unicode-normalization = "0.1"
+base64 = "0.22"
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
+egui = "0.31"
+egui_extras = { version = "0.31", default-features = false }
+rfd = "0.15"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[[bin]]
+name = "informe_residencia"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.31", default-features = false, features = ["x11"] }
+
+[dev-dependencies]
+egui_kittest = { version = "=0.31.1", features = ["eframe"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

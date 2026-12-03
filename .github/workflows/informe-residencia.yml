@@ -1,0 +1,43 @@
+name: Informe de Residencia · Windows
+
+on:
+  push:
+    branches: [Residencia]
+    paths: [residencia/**, app/**, rust/**, contracts/**, .github/workflows/informe-residencia.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validar-y-compilar:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: residencia
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: residencia
+      - name: Probar el prototipo sin Excel
+        run: cargo test --locked
+      - name: Compilar el ejecutable
+        run: cargo build --locked --release
+      - name: Preparar descarga para pruebas
+        run: |
+          New-Item -ItemType Directory -Path entrega | Out-Null
+          Copy-Item target/release/informe_residencia.exe entrega/InformeResidencia.exe
+          Copy-Item docs/operacion.md entrega/Guia_de_pruebas.md
+          $huella = (Get-FileHash entrega/InformeResidencia.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$huella  InformeResidencia.exe" | Set-Content -Encoding ascii entrega/SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: InformeResidencia-Windows-${{ github.sha }}
+          path: residencia/entrega
+          if-no-files-found: error
