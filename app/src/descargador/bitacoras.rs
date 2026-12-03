@@ -1119,9 +1119,13 @@ pub fn diagnostico_calendarios(datos: &Value) -> Value {
         codigo_calendario(texto).to_string()
     }));
     let historicos = contar(&mut registros.iter().filter(|r| r["historico_lectura"].is_object()).map(|r| estado_lectura(&r["historico_lectura"]["estado"])));
+    // Decisión 3A: filas apartadas de calendarios leídos (solo el código cerrado, nunca la fila ni sus fechas).
+    let filas_apartadas = contar(&mut registros.iter().flat_map(|r| r["calendario_lectura"]["advertencias"].as_array().cloned().unwrap_or_default())
+        .map(|a| if a["codigo"] == lecturas::CAL_FILA_ESTADO_FECHA { lecturas::CAL_FILA_ESTADO_FECHA } else { "CAL_OTRA" }.to_string()));
     json!({
         "tipo": "CALENDARIOS_DIAGNOSTICO_ANONIMO", "version": 1, "registros": registros.len(), "calendarios": calendarios,
-        "errores_calendario": errores_calendario, "historicos": historicos, "contiene_identificadores_personales": false,
+        "errores_calendario": errores_calendario, "filas_apartadas": filas_apartadas, "historicos": historicos,
+        "contiene_identificadores_personales": false,
     })
 }
 
@@ -1275,6 +1279,9 @@ fn reutilizar_calendario(s: &mut Sesion<'_>, i: usize, args: &Value) -> bool {
     lectura["sha256"] = anterior["sha256"].clone();
     lectura["capturada"] = json!(anterior["capturada"].as_str().unwrap_or(""));
     lectura["proyecciones"] = leido["proyecciones"].clone();
+    if leido["advertencias"].is_array() {
+        lectura["advertencias"] = leido["advertencias"].clone();
+    }
     lectura["reutilizada"] = json!(true);
     true
 }
@@ -1327,7 +1334,12 @@ fn leer_calendario(s: &mut Sesion<'_>, i: usize, pausar: bool) -> Result<bool, D
         } else {
             lote::guardar_exclusivo(&ruta, &datos)?;
         }
-        Ok(json!({"archivo": nombre, "sha256": huella, "capturada": capturada, "proyecciones": leido["proyecciones"]}))
+        let mut v = json!({"archivo": nombre, "sha256": huella, "capturada": capturada, "proyecciones": leido["proyecciones"]});
+        // Decisión 3A: filas apartadas por estado y fecha incoherentes; el resto del calendario queda LEIDA.
+        if leido["advertencias"].is_array() {
+            v["advertencias"] = leido["advertencias"].clone();
+        }
+        Ok(v)
     })();
     let destino = &mut s.estado["registros"][i]["calendario_lectura"];
     match lectura {
@@ -1419,13 +1431,15 @@ mod tests {
         let datos = json!({"estado": "COMPLETA", "consultas": [], "registros": [
             {"estado": "LEIDA", "calendario": [1], "historico_lectura": {"estado": "LEIDA"},
              "calendario_lectura": {"estado": "FALLIDA", "error": "El calendario contiene una fecha ilegible en «Fecha Informe» (forma «- x -»)."}},
-            {"estado": "LEIDA", "calendario": [1], "calendario_lectura": {"estado": "LEIDA"}},
+            {"estado": "LEIDA", "calendario": [1], "calendario_lectura": {"estado": "LEIDA",
+             "advertencias": [{"codigo": "CAL_FILA_ESTADO_FECHA", "fila": 2, "estado": "ENVIADO"}]}},
             {"estado": "LEIDA", "calendario": [1], "calendario_lectura": {"estado": "PENDIENTE", "error": "Pendiente: se alcanzó el máximo de lecturas del lote."}},
             {"estado": "LEIDA", "calendario": [1]},
             {"estado": "LEIDA"}]});
         let d = diagnostico_calendarios(&datos);
         assert_eq!(d["calendarios"], json!({"FALLIDA": 1, "LEIDA": 1, "NO_INTENTADO": 1, "PENDIENTE": 1}));
         assert_eq!(d["errores_calendario"], json!({"CAL_FECHA_ILEGIBLE": 1, "CAL_TOPE": 1}));
+        assert_eq!(d["filas_apartadas"], json!({"CAL_FILA_ESTADO_FECHA": 1}));
         assert_eq!(d["historicos"], json!({"LEIDA": 1}));
         assert!(!d.to_string().contains("Fecha Informe"));
     }
@@ -1531,7 +1545,13 @@ mod tests {
     fn contrastar_paquete(e: &Value, destino: &Path, carpeta: &Path, registros: &Value) {
         use super::super::paquete;
 
-        let esperado = &e["paquete"];
+        let mut esperado = e["paquete"].clone();
+        if e["escenario"] == "cal_enviado_guiones" {
+            // Decisión 3A: la fila incoherente se aparta con su propio código y el resto del calendario va al paquete.
+            assert_eq!(esperado["incidencias"], json!(["CALENDARIO_FALLIDO"]));
+            esperado["incidencias"] = json!([lecturas::CAL_FILA_ESTADO_FECHA]);
+        }
+        let esperado = &esperado;
         let listados = destino.join("listados");
         std::fs::create_dir(&listados).unwrap();
         for (nombre, datos) in esperado["archivos"].as_object().unwrap() {
@@ -1550,7 +1570,7 @@ mod tests {
         assert_eq!(diferencia_paquete(&captura, esperado), None, "{caso}");
         let (calendario, codigo) = match caso {
             "cal_pendiente_guiones" => ("LEIDA", None),
-            "cal_enviado_guiones" => ("FALLIDA", Some("CAL_ESTADO_FECHA")),
+            "cal_enviado_guiones" => ("LEIDA", Some(lecturas::CAL_FILA_ESTADO_FECHA)),
             "cal_proyeccion_guiones" => ("FALLIDA", Some("CAL_FECHA_PROYECCION")),
             "cal_estado_desconocido" => ("FALLIDA", Some("CAL_ESTADO")),
             "historico_no_verificado" => ("", Some("HISTORICO_NO_VERIFICADA")),
@@ -1807,6 +1827,7 @@ mod tests {
         let catalogo: Catalogo = serde_json::from_value(datos["catalogo"].clone()).unwrap();
         let (mut iguales, mut fallos) = (0usize, Vec::new());
         let mut avances: Vec<(String, usize, usize, usize)> = Vec::new();
+        let mut declaradas: Vec<String> = Vec::new();
         let escenarios = datos["escenarios"].as_array().unwrap();
         for e in escenarios {
             let nombre = e["escenario"].as_str().unwrap();
@@ -1855,6 +1876,12 @@ mod tests {
             }
             let mut manifiesto: Value = serde_json::from_slice(&std::fs::read(carpeta.join(MANIFIESTO)).unwrap()).unwrap();
             manifiesto["fecha"] = json!("<FECHA>");
+            let mut resultado = resultado;
+            let mut obtenidas = instantaneas(&carpeta);
+            let registros_rust = manifiesto["registros"].clone();
+            if declarar_diferencia(e, &mut manifiesto, &mut resultado, &mut obtenidas) {
+                declaradas.push(nombre.to_string());
+            }
             // Diferencia declarada: Flow Rust resume en el manifiesto lo reutilizado de otros lotes.
             manifiesto.as_object_mut().unwrap().remove("reutilizacion");
             let mut diferencias = Vec::new();
@@ -1874,8 +1901,8 @@ mod tests {
                 }
             }
             let esperadas: BTreeMap<String, String> = serde_json::from_value(e["instantaneas"].clone()).unwrap();
-            if instantaneas(&carpeta) != esperadas {
-                diferencias.push(format!("instantáneas: Rust {:?} / Python {esperadas:?}", instantaneas(&carpeta)));
+            if obtenidas != esperadas {
+                diferencias.push(format!("instantáneas: Rust {obtenidas:?} / Python {esperadas:?}"));
             }
             let diagnostico: Value =
                 serde_json::from_slice(&std::fs::read(carpeta.join("diagnostico_bitacoras.json")).unwrap()).unwrap();
@@ -1900,7 +1927,7 @@ mod tests {
                 }
             }
             if e.get("paquete").is_some() {
-                contrastar_paquete(e, &destino, &carpeta, &manifiesto["registros"]);
+                contrastar_paquete(e, &destino, &carpeta, &registros_rust);
             }
             let _ = std::fs::remove_dir_all(&destino);
             if diferencias.is_empty() {
@@ -1920,7 +1947,36 @@ mod tests {
         assert!(avances.iter().all(|(_, _, _, consultas)| *consultas > 0), "falta el evento de consulta");
         assert_eq!(escenarios.len(), 21, "el fixture cambió de tamaño: regenerar y revisar");
         assert_eq!(escenarios.iter().filter(|e| e.get("paquete").is_some()).count(), 5);
+        println!("DECLARADAS: {declaradas:?}");
+        assert_eq!(declaradas, DECLARADAS, "cada diferencia declarada con Flow Python debe ejercerse en su escenario");
         assert!(fallos.is_empty(), "{} escenarios difieren de Flow Python", fallos.len());
+    }
+
+    /// Diferencias declaradas con Flow Python, por escenario del oráculo (decisiones del usuario, informe 03-dic).
+    const DECLARADAS: [&str; 1] = ["cal_enviado_guiones"];
+
+    /// Comprueba lo propio de Flow Rust en un escenario declarado y lo lleva a la forma de Python para comparar el
+    /// resto byte a byte. Devuelve si el escenario tenía una diferencia declarada.
+    fn declarar_diferencia(e: &Value, manifiesto: &mut Value, resultado: &mut Value, instantaneas: &mut BTreeMap<String, String>) -> bool {
+        let python = &e["manifiesto"];
+        match e["escenario"].as_str().unwrap() {
+            "cal_enviado_guiones" => {
+                // 3A: Python rechaza el calendario completo del segundo ingreso; Flow Rust aparta solo su fila incoherente
+                // (la única de ese calendario), lo deja LEIDA y conserva su instantánea.
+                let lectura = manifiesto["registros"][1]["calendario_lectura"].clone();
+                assert_eq!(lectura["estado"], "LEIDA");
+                assert_eq!(lectura["advertencias"], json!([{"codigo": lecturas::CAL_FILA_ESTADO_FECHA, "fila": 1, "estado": "ENVIADO"}]));
+                assert_eq!(lectura["proyecciones"], json!([]), "la única fila del calendario quedó apartada");
+                assert_eq!(python["registros"][1]["calendario_lectura"]["estado"], "FALLIDA");
+                instantaneas.remove(lectura["archivo"].as_str().unwrap()).expect("instantánea del calendario conservado");
+                manifiesto["registros"][1]["calendario_lectura"] = python["registros"][1]["calendario_lectura"].clone();
+                assert_eq!((resultado["calendarios_leidos"].as_u64(), resultado["calendarios_fallidos"].as_u64()), (Some(2), Some(0)));
+                resultado["calendarios_leidos"] = json!(1);
+                resultado["calendarios_fallidos"] = json!(1);
+                true
+            }
+            _ => false,
+        }
     }
 
     #[test]
