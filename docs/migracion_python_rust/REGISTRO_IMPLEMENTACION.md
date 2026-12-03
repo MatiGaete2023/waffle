@@ -20,7 +20,8 @@ No se copian salidas completas ni listas de mutaciones: la prueba afirma sus con
 
 - Cambió: avance normal de `estudio/integracion-residencia-resiliencia-20261203` a `ec2f71a` en GitHub, autorizado por el usuario.
 - Acredita: batería local repetida sobre `ec2f71a` y verificadores estáticos en verde; sin PII en los archivos de la tanda.
-- Pendiente: CI `workflow_dispatch` con `entrega=true`, promoción a la rama de migración y prueba operativa.
+- CI: [run #29](https://github.com/MatiGaete2023/waffle/actions/runs/47173929134) con `entrega=true` en verde (Linux y Windows) sobre `83ba8d6`; artefactos de ejecutable y capturas.
+- Pendiente: promoción a la rama de migración (en espera) y prueba operativa.
 
 ## 2026-12-03 · Verificación de cierre y continuidad de Residencia
 
