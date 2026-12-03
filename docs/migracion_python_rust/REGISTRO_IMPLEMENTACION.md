@@ -16,6 +16,12 @@ Una entrada por encargo, de diez líneas como máximo, la más reciente arriba:
 
 No se copian salidas completas ni listas de mutaciones: la prueba afirma sus conteos y la CI del commit es la evidencia.
 
+## 2026-12-03 · Historia compartida entre pestañas
+
+- Cambió: `historia.rs` (`AyudaHistoria`: oferta por página, la dueña toma del frente y las otras del final; recoge las ajenas y vuelve a pedir las fallidas), `bitacoras.rs` (opción `ayuda_historia` y pares de la página), `flujo_paquete.rs` (pestañas libres repiten la búsqueda y piden `history_open`; telemetría `historia_ayuda`) y `telemetria.rs`.
+- Acredita: `pestanas_libres_leen_historias_enteras_de_la_parte_lenta` (12 historias, cada una pedida una vez, ninguna pestaña con las 10 de la parte grande; falla si se desactiva la ayuda) e `historia_que_otra_pestana_no_abre_la_lee_su_duena` (11 leídas, 1–2 fallas ajenas). `probar_app.sh todo`, clippy y verificadores en verde.
+- Pendiente: CI y corrida real.
+
 ## 2026-12-03 · Documentación del repositorio al día
 
 - Cambió: `ESTADO.md` (secciones del 1-dic y de la Tanda 3 reunidas en «Descargador · varias pestañas», siguiente paso y pendientes nuevos, 1.B/2.C/3.A/BIT-01/MOT-01 `HECHO`), `PLAN.md` (decisiones del 3-dic), `CONTINUACION.md` reescrito, `VERIFICACION.md`, `DISENO.md` (Residencia), `README.md` y documentos de Residencia.

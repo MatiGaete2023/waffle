@@ -13,6 +13,7 @@ El [plan técnico de integración](informes/INFORME_AUDITORIA_Y_PLAN_MULTIAGENTE
 - **Capturas de la CI #29:** revisadas y descargadas por el usuario.
 - **Modo Rápido Seguro:** hasta 4 lecturas simultáneas por pestaña y pausa mínima de 100 ms (la protección no se había visto activarse).
 - **Telemetría:** cada descarga de paquete deja un JSON anónimo con el estado de la descarga (registros, tiempos, trabajo por pestaña, lecturas y cobertura) para buscar fallas y mejoras.
+- **Historia (noche):** repartir historias enteras por causa entre pestañas; una misma historia nunca se lee desde dos pestañas.
 - **Versión Python congelada** ([PYTHON_CONGELADO.md](../../PYTHON_CONGELADO.md)): sin mejoras salvo orden expresa.
 
 ## Tanda 3 · Decisiones del 27 de noviembre de 2026

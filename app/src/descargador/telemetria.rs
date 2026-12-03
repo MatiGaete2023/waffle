@@ -202,6 +202,8 @@ pub fn construir(raiz: &Path, desenlace: &Result<(), String>, duracion: std::tim
                 + suma(&|p| p["sesion"]["lecturas_historia"]["lentas_4s"].as_u64()),
             "veces_a_una_lectura": suma(&|p| p["sesion"]["lecturas_bitacoras_calendario_historico"]["veces_a_una_lectura"].as_u64())
                 + suma(&|p| p["sesion"]["lecturas_historia"]["veces_a_una_lectura"].as_u64()),
+            "historias_leidas_por_otra_pestana": suma(&|p| p["sesion"]["lecturas_historia"]["leidas_por_otra_pestana"].as_u64()),
+            "historia_ayuda_por_pestana": reparto["historia_ayuda"],
             "por_pestana_chrome": por_pestana(&reparto),
             "trabajo": reparto["trabajo"],
             "detalle_partes": partes,

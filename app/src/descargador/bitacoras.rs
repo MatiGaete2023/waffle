@@ -49,6 +49,8 @@ pub struct Opciones {
     pub historia: Option<u32>,
     /// `LectorHistoria(anterior=…)`: `historias.json` de un lote anterior para reutilizar lo ya leído.
     pub historia_anterior: Option<PathBuf>,
+    /// Varias pestañas: historias de esta parte que pueden tomar las pestañas libres (y el número de la parte).
+    pub ayuda_historia: Option<(std::sync::Arc<super::historia::AyudaHistoria>, usize)>,
 }
 
 impl Default for Opciones {
@@ -64,6 +66,7 @@ impl Default for Opciones {
             historico: false,
             historia: None,
             historia_anterior: None,
+            ayuda_historia: None,
         }
     }
 }
@@ -503,7 +506,10 @@ pub fn ejecutar_tramo(
         // La lectura anticipada pediría a SITFA filas que se van a reutilizar.
         s.rapido = config.activado && opciones.retomar.is_none() && s.ajenas.is_empty();
         if propia { s.estado["origen"]["version"] = json!(version_ext); }
-        if let Some(h) = s.historia.as_mut() { h.configurar_rapido(config, if propia { version_ext } else { "" }); }
+        if let Some(h) = s.historia.as_mut() {
+            h.configurar_rapido(config, if propia { version_ext } else { "" });
+            if let Some((ayuda, parte)) = &opciones.ayuda_historia { h.compartir(ayuda.clone(), *parte); }
+        }
         conexion.habilitar_lecturas(true);
         s.estado["extension"] = json!({"version": version["version"], "protocolos": version["protocolos"]});
         if propia { s.estado["extension"]["distribucion"] = json!(version_ext); }
@@ -742,7 +748,7 @@ fn enumerar(
             let (conexion, cancelar) = (s.conexion, s.cancelar);
             let tribunal_nombre = s.estado["consultas"][q]["tribunal_nombre"].as_str().unwrap_or("").to_string();
             if let Some(h) = s.historia.as_mut() {
-                h.pagina(conexion, cancelar, &perfil.tribunal, pestana, modalidad, &tribunal_nombre, numero, &cuerpo_html);
+                h.pagina(conexion, cancelar, &perfil.tribunal, pestana, modalidad, &tribunal_nombre, numero, &cuerpo_html, &json!(actuales));
             }
             s.estado["consultas"][q]["paginas"] = json!(numero);
             s.persistir(false)?;

@@ -10,8 +10,9 @@ use regex::Regex;
 use scraper::{ElementRef, Html, Selector};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Condvar, LazyLock, Mutex};
 use std::time::Duration;
 
 pub const MANIFIESTO: &str = "historias.json";
@@ -264,6 +265,129 @@ fn json_objeto_python(pares: &[(&str, &str)]) -> String {
     format!("{{{}}}", partes.join(", "))
 }
 
+/// Historia compartida entre pestañas (3-dic-2026). Una pestaña que ya no tiene partes que leer toma historias
+/// **enteras** de la página que otra parte está leyendo, desde el final de su lista: repite la búsqueda de esa página
+/// en su pestaña (la extensión solo abre historias enlazadas en el listado cargado) y pide `history_open`. Nunca se
+/// reparte una misma historia: cada causa la pide una sola pestaña. La parte dueña procesa, coteja y guarda todas
+/// sus historias; si la otra pestaña falla, la dueña vuelve a pedir esa causa.
+#[derive(Debug, Default)]
+pub struct AyudaHistoria {
+    bolsa: Mutex<Bolsa>,
+    aviso: Condvar,
+}
+
+/// Historia traída por otra pestaña: clave de la causa y respuesta de `history_open`.
+pub type HistoriaAjena = (String, Result<Value, String>);
+
+#[derive(Debug, Default)]
+struct Bolsa {
+    /// Página en curso de cada parte con historias aún sin pedir.
+    ofertas: BTreeMap<usize, Oferta>,
+    /// Historias pedidas por otra pestaña y aún no entregadas, por parte.
+    en_curso: BTreeMap<usize, usize>,
+    /// Respuestas de otras pestañas que la parte dueña aún no procesa.
+    hechas: BTreeMap<usize, Vec<HistoriaAjena>>,
+    /// Telemetría por pestaña de Chrome (1, 2, …): historias pedidas, fallidas, búsquedas y segundos.
+    pestanas: BTreeMap<usize, [f64; 4]>,
+}
+
+#[derive(Debug)]
+struct Oferta {
+    pagina: usize,
+    pares: Value,
+    causas: VecDeque<(String, Value)>,
+}
+
+/// Una historia tomada por otra pestaña: la página (para repetir su búsqueda) y la causa.
+#[derive(Debug, Clone)]
+pub struct Robo {
+    pub parte: usize,
+    pub pagina: usize,
+    pub pares: Value,
+    pub clave: String,
+    pub params: Value,
+}
+
+impl AyudaHistoria {
+    fn bolsa(&self) -> std::sync::MutexGuard<'_, Bolsa> {
+        self.bolsa.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// La parte publica las historias pendientes de su página (reemplaza la oferta anterior de esa parte).
+    pub fn ofrecer(&self, parte: usize, pagina: usize, pares: Value, causas: Vec<(String, Value)>) {
+        let mut b = self.bolsa();
+        if causas.is_empty() {
+            b.ofertas.remove(&parte);
+        } else {
+            b.ofertas.insert(parte, Oferta { pagina, pares, causas: causas.into() });
+        }
+    }
+
+    /// La parte dueña toma hasta `n` historias del frente de su página.
+    pub fn tomar_propias(&self, parte: usize, n: usize) -> Vec<String> {
+        let mut b = self.bolsa();
+        let Some(o) = b.ofertas.get_mut(&parte) else { return Vec::new() };
+        let tomadas: Vec<String> = (0..n.max(1)).map_while(|_| o.causas.pop_front().map(|(c, _)| c)).collect();
+        if o.causas.is_empty() {
+            b.ofertas.remove(&parte);
+        }
+        tomadas
+    }
+
+    /// Otra pestaña toma una historia del final de la página con más historias pendientes (al menos dos: la última
+    /// la lee su dueña). Prefiere la página que ya tiene cargada, para no repetir la búsqueda.
+    pub fn robar(&self, cargada: Option<(usize, usize)>) -> Option<Robo> {
+        let mut b = self.bolsa();
+        let elegida = cargada
+            .filter(|(parte, pagina)| b.ofertas.get(parte).is_some_and(|o| o.pagina == *pagina && o.causas.len() >= 2))
+            .map(|(parte, _)| parte)
+            .or_else(|| b.ofertas.iter().filter(|(_, o)| o.causas.len() >= 2).max_by_key(|(_, o)| o.causas.len()).map(|(p, _)| *p))?;
+        let o = b.ofertas.get_mut(&elegida)?;
+        let (clave, params) = o.causas.pop_back()?;
+        let robo = Robo { parte: elegida, pagina: o.pagina, pares: o.pares.clone(), clave, params };
+        *b.en_curso.entry(elegida).or_default() += 1;
+        Some(robo)
+    }
+
+    /// Entrega la respuesta de una historia tomada (también su error: la dueña la vuelve a pedir).
+    pub fn entregar(&self, robo: &Robo, respuesta: Result<Value, String>) {
+        let mut b = self.bolsa();
+        if let Some(n) = b.en_curso.get_mut(&robo.parte) {
+            *n = n.saturating_sub(1);
+        }
+        b.hechas.entry(robo.parte).or_default().push((robo.clave.clone(), respuesta));
+        drop(b);
+        self.aviso.notify_all();
+    }
+
+    /// La parte dueña retira lo que queda de su oferta y espera las historias que otras pestañas tomaron.
+    pub fn recoger(&self, parte: usize, cancelar: &std::sync::atomic::AtomicBool) -> Vec<HistoriaAjena> {
+        let mut b = self.bolsa();
+        b.ofertas.remove(&parte);
+        while b.en_curso.get(&parte).copied().unwrap_or(0) > 0 && !cancelar.load(std::sync::atomic::Ordering::SeqCst) {
+            b = self.aviso.wait_timeout(b, Duration::from_millis(200)).map(|(g, _)| g).unwrap_or_else(|e| e.into_inner().0);
+        }
+        b.hechas.remove(&parte).unwrap_or_default()
+    }
+
+    /// Telemetría de una pestaña que ayudó: `historia` (pedida a SITFA), `fallida`, `busqueda` y segundos ocupada.
+    pub fn anotar(&self, pestana: usize, historia: bool, fallida: bool, busqueda: bool, segundos: f64) {
+        let mut b = self.bolsa();
+        let e = b.pestanas.entry(pestana).or_default();
+        e[0] += f64::from(u8::from(historia));
+        e[1] += f64::from(u8::from(fallida));
+        e[2] += f64::from(u8::from(busqueda));
+        e[3] += segundos;
+    }
+
+    pub fn telemetria(&self) -> Value {
+        json!(self.bolsa().pestanas.iter().map(|(p, e)| json!({
+            "pestana": p, "historias_pedidas": e[0] as u64, "fallidas": e[1] as u64, "busquedas": e[2] as u64,
+            "segundos_ocupada": (e[3] * 10.0).round() / 10.0,
+        })).collect::<Vec<_>>())
+    }
+}
+
 /// `LectorHistoria`.
 pub struct LectorHistoria {
     pub meses: u32,
@@ -285,6 +409,9 @@ pub struct LectorHistoria {
     pub excel: Option<PathBuf>,
     /// Desfase de la hora local con que Python expresa `leida` (`astimezone()`).
     desfase: chrono::FixedOffset,
+    /// Varias pestañas: historias que otras pestañas pueden tomar de esta parte, y cuántas tomaron.
+    ayuda: Option<(std::sync::Arc<AyudaHistoria>, usize)>,
+    leidas_por_otra_pestana: u64,
 }
 
 impl LectorHistoria {
@@ -309,7 +436,14 @@ impl LectorHistoria {
             pestanas: Vec::new(),
             excel: None,
             desfase,
+            ayuda: None,
+            leidas_por_otra_pestana: 0,
         })
+    }
+
+    /// Comparte las historias de esta parte (`parte`) con las pestañas que queden libres.
+    pub(super) fn compartir(&mut self, ayuda: std::sync::Arc<AyudaHistoria>, parte: usize) {
+        self.ayuda = Some((ayuda, parte));
     }
 
     pub(super) fn configurar_rapido(&mut self, config: Rapido, version: &str) {
@@ -331,6 +465,7 @@ impl LectorHistoria {
             *estados.entry(c["estado"].as_str().unwrap_or("").to_string()).or_default() += 1;
         }
         v["causas_por_estado"] = json!(estados);
+        v["leidas_por_otra_pestana"] = json!(self.leidas_por_otra_pestana);
         v
     }
 
@@ -433,6 +568,7 @@ impl LectorHistoria {
         tribunal_nombre: &str,
         numero: usize,
         listado: &[u8],
+        pares: &Value,
     ) {
         let seleccion = super::vinculos::Seleccion { tribunal: tribunal.into(), screen: "seguimiento".into(), tab: pestana.into() };
         let resultado = (|| -> Result<(), String> {
@@ -487,16 +623,20 @@ impl LectorHistoria {
                     && !cancelar.load(std::sync::atomic::Ordering::SeqCst)
                     && !self.fallo_persistencia
                 {
-                    if self.rapido {
+                    if self.rapido || self.ayuda.is_some() {
                         if !pendientes.contains(&clave) { pendientes.push(clave); }
-                    } else { self.leer(conexion, cancelar, &clave, &[]); }
+                    } else { self.leer(conexion, cancelar, &clave, &[], None); }
                 }
             }
             // En modo rápido se resuelven primero los conflictos de identidad de la página.
             pendientes.retain(|c| self.estado["causas"][c]["estado"] == "PENDIENTE");
-            for (i, clave) in pendientes.iter().enumerate() {
-                if cancelar.load(std::sync::atomic::Ordering::SeqCst) || self.fallo_persistencia { break; }
-                self.leer(conexion, cancelar, clave, &pendientes[i + 1..]);
+            if let Some((ayuda, parte)) = self.ayuda.clone() {
+                self.leer_compartidas(conexion, cancelar, &ayuda, parte, numero, pares, pendientes);
+            } else {
+                for (i, clave) in pendientes.iter().enumerate() {
+                    if cancelar.load(std::sync::atomic::Ordering::SeqCst) || self.fallo_persistencia { break; }
+                    self.leer(conexion, cancelar, clave, &pendientes[i + 1..], None);
+                }
             }
             self.prefetched.clear();
             Ok(())
@@ -508,8 +648,68 @@ impl LectorHistoria {
         self.persistir();
     }
 
-    /// `_leer`: una ventana de historia, con cotejo de huella, parámetros, RIT y tribunal visibles.
-    fn leer(&mut self, conexion: &dyn Conexion, cancelar: &std::sync::atomic::AtomicBool, clave: &str, siguientes: &[String]) {
+    /// Varias pestañas: publica las historias pendientes de la página, lee las suyas desde el frente y procesa las que
+    /// otras pestañas tomaron desde el final. Una historia que otra pestaña no pudo traer la vuelve a pedir la dueña.
+    #[allow(clippy::too_many_arguments)]
+    fn leer_compartidas(
+        &mut self,
+        conexion: &dyn Conexion,
+        cancelar: &std::sync::atomic::AtomicBool,
+        ayuda: &AyudaHistoria,
+        parte: usize,
+        numero: usize,
+        pares: &Value,
+        pendientes: Vec<String>,
+    ) {
+        use std::sync::atomic::Ordering;
+        // Las que exceden el tope del lote no se ofrecen: la dueña las marca `HISTORIA_TOPE`.
+        let restantes = MAX_HISTORIAS_POR_LOTE.saturating_sub(self.estado["lecturas"].as_u64().unwrap_or(0) as usize);
+        let corte = pendientes.len().min(restantes);
+        let ofrecidas: Vec<(String, Value)> = pendientes[..corte].iter().map(|c| (c.clone(), self.parametros(c))).collect();
+        ayuda.ofrecer(parte, numero, pares.clone(), ofrecidas);
+        loop {
+            if cancelar.load(Ordering::SeqCst) || self.fallo_persistencia { break; }
+            let tope = if self.rapido { self.control_pausa.tope() } else { 1 };
+            let propias = ayuda.tomar_propias(parte, tope);
+            if propias.is_empty() { break; }
+            for (i, clave) in propias.iter().enumerate() {
+                if cancelar.load(Ordering::SeqCst) || self.fallo_persistencia { break; }
+                self.leer(conexion, cancelar, clave, &propias[i + 1..], None);
+            }
+            self.prefetched.clear();
+        }
+        for (clave, respuesta) in ayuda.recoger(parte, cancelar) {
+            if cancelar.load(Ordering::SeqCst) || self.fallo_persistencia { break; }
+            if respuesta.is_ok() {
+                self.estado["lecturas"] = json!(self.estado["lecturas"].as_u64().unwrap_or(0) + 1);
+                self.leer(conexion, cancelar, &clave, &[], Some(respuesta));
+                if LEIDAS.contains(&self.estado["causas"][&clave]["estado"].as_str().unwrap_or("")) {
+                    self.leidas_por_otra_pestana += 1;
+                }
+            } else {
+                self.leer(conexion, cancelar, &clave, &[], None);
+            }
+        }
+        for clave in &pendientes[corte..] {
+            if cancelar.load(Ordering::SeqCst) || self.fallo_persistencia { break; }
+            self.leer(conexion, cancelar, clave, &[], None);
+        }
+    }
+
+    /// `_leer`: una ventana de historia, con cotejo de huella, parámetros, RIT y tribunal visibles. `ajena`: la
+    /// respuesta que trajo otra pestaña (sin pausa ni medición de esta).
+    fn leer(
+        &mut self,
+        conexion: &dyn Conexion,
+        cancelar: &std::sync::atomic::AtomicBool,
+        clave: &str,
+        siguientes: &[String],
+        ajena: Option<Result<Value, String>>,
+    ) {
+        let es_ajena = ajena.is_some();
+        if let Some(r) = ajena {
+            self.prefetched.insert(clave.to_string(), r);
+        }
         if !self.prefetched.contains_key(clave) && self.estado["lecturas"].as_u64().unwrap_or(0) as usize >= MAX_HISTORIAS_POR_LOTE {
             self.estado["causas"][clave]["estado"] = json!("PENDIENTE");
             self.estado["causas"][clave]["error"] = json!("HISTORIA_TOPE");
@@ -617,13 +817,13 @@ impl LectorHistoria {
                     destino.extend(m);
                 }
                 Err(e) => {
-                    if sana { self.control_pausa.observar(Duration::ZERO, false); }
+                    if sana && !es_ajena { self.control_pausa.observar(Duration::ZERO, false); }
                     destino.insert("estado".into(), json!("FALLIDA"));
                     destino.insert("error".into(), json!(codigo_error(&e, "HISTORIA_LECTURA_ERROR")));
                 }
             }
         }
-        if self.prefetched.is_empty() {
+        if self.prefetched.is_empty() && !es_ajena {
             preferencias::esperar(self.control_pausa.pausa(), cancelar);
         }
     }

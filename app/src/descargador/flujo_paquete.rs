@@ -634,6 +634,7 @@ fn correr_parte(
     respaldo: &Path,
     cancelar: &AtomicBool,
     avance: bitacoras::Avance<'_>,
+    ayuda: Option<&std::sync::Arc<super::historia::AyudaHistoria>>,
 ) -> Result<Value, String> {
     let destino = respaldo.join(format!("bitacoras-parte-{}", indice + 1));
     let historia_anterior = retomar.as_ref().map(|c| c.join("historia").join("historias.json")).filter(|h| h.is_file());
@@ -648,6 +649,7 @@ fn correr_parte(
         historia: op.historia.then_some(op.meses),
         historia_anterior,
         ahora: None,
+        ayuda_historia: ayuda.filter(|_| op.historia).map(|a| (a.clone(), indice)),
     };
     bitacoras::ejecutar_tramo(conexion, catalogo, alcance, tramo, &destino, &opciones, cancelar, avance)
 }
@@ -784,6 +786,7 @@ fn bitacoras_repartidas(
     };
     // Telemetría: qué pestaña leyó cada parte, cuándo y cómo terminó (sin datos de personas).
     let trabajo = std::sync::Mutex::new(Vec::<Value>::new());
+    let ayuda = std::sync::Arc::new(super::historia::AyudaHistoria::default());
     let anotar = |pestana: usize, parte: usize, inicio: chrono::DateTime<chrono::Local>, reloj: std::time::Instant,
                   resultado: &Result<Value, String>, desenlace: &str| {
         let fila = json!({
@@ -815,9 +818,13 @@ fn bitacoras_repartidas(
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::scope(|grupo| {
             for (n, (con, cat)) in canales.iter().enumerate() {
-                let (tx, cola, vivas, ocupadas) = (tx.clone(), &cola, &vivas, &ocupadas);
+                let (tx, cola, vivas, ocupadas, ayuda) = (tx.clone(), &cola, &vivas, &ocupadas, &ayuda);
                 let con: &(dyn Conexion + Sync) = *con;
                 grupo.spawn(move || {
+                    // Historia compartida: esta pestaña ayuda solo tras terminar una parte propia (su extensión quedó
+                    // verificada y en Seguimiento) y deja de ayudar tras dos fallas seguidas.
+                    let (mut ayudar, mut fallas, mut cargada) = (false, 0u8, None::<(usize, usize)>);
+                    let mut pausa = super::preferencias::PausaAdaptativa::nueva(op.pausa, op.rapido.limitado());
                     let liberar = || {
                         let _candado = cola.lock().unwrap_or_else(|e| e.into_inner());
                         ocupadas.fetch_sub(1, Ordering::SeqCst);
@@ -838,6 +845,30 @@ fn bitacoras_repartidas(
                             }
                         };
                         let Some(mut item) = siguiente else {
+                            if let Some(robo) = ayudar.then(|| ayuda.robar(cargada)).flatten() {
+                                let reloj = std::time::Instant::now();
+                                let buscar = cargada != Some((robo.parte, robo.pagina));
+                                let mut previa: Result<(), String> = Ok(());
+                                if buscar {
+                                    super::preferencias::esperar(pausa.pausa(), cancelar);
+                                    previa = con.llamar("search", json!({"pairs": robo.pares, "timeout": 60_000}), lote::PLAZO)
+                                        .and_then(|r| lote::cuerpo(&r, false).map(|_| ()));
+                                    cargada = previa.is_ok().then_some((robo.parte, robo.pagina));
+                                }
+                                let respuesta = previa.and_then(|()| {
+                                    super::preferencias::esperar(pausa.pausa(), cancelar);
+                                    let inicio = std::time::Instant::now();
+                                    let r = con.llamar("history_open", json!({"params": robo.params, "timeout": 60_000}), lote::PLAZO);
+                                    pausa.observar(inicio.elapsed(), r.is_ok());
+                                    r
+                                });
+                                let fallida = respuesta.is_err();
+                                ayuda.anotar(n + 1, cargada.is_some(), fallida, buscar, reloj.elapsed().as_secs_f64());
+                                ayuda.entregar(&robo, respuesta);
+                                fallas = if fallida { fallas + 1 } else { 0 };
+                                ayudar = fallas < 2;
+                                continue;
+                            }
                             std::thread::sleep(Duration::from_millis(50));
                             continue;
                         };
@@ -848,7 +879,7 @@ fn bitacoras_repartidas(
                         };
                         let p = &item.parte;
                         let (inicio, reloj) = (chrono::Local::now(), std::time::Instant::now());
-                        let resultado = correr_parte(con, cat, &p.alcance, p.tramo, p.carpeta.clone(), i, op, respaldo, cancelar, &avance);
+                        let resultado = correr_parte(con, cat, &p.alcance, p.tramo, p.carpeta.clone(), i, op, respaldo, cancelar, &avance, Some(ayuda));
                         let caida = !cancelar.load(Ordering::SeqCst) && pestana_caida(&resultado);
                         anotar(n, i, inicio, reloj, &resultado, if caida { "PESTANA_CAIDA" } else { "TERMINADA" });
                         if caida {
@@ -870,6 +901,7 @@ fn bitacoras_repartidas(
                             }
                             return;
                         }
+                        ayudar = fallas < 2 && op.historia;
                         let _ = tx.send(Parte::Fin(i, resultado));
                         liberar();
                     }
@@ -886,7 +918,7 @@ fn bitacoras_repartidas(
         for (i, p) in partes.into_iter().enumerate() {
             let avance = |nombre: &str, valor: Value| celda.borrow_mut().recibir(mensaje_avance(i, nombre, valor));
             let (inicio, reloj) = (chrono::Local::now(), std::time::Instant::now());
-            let resultado = correr_parte(principal, catalogo, &p.alcance, p.tramo, p.carpeta, i, op, respaldo, cancelar, &avance);
+            let resultado = correr_parte(principal, catalogo, &p.alcance, p.tramo, p.carpeta, i, op, respaldo, cancelar, &avance, None);
             anotar(0, i, inicio, reloj, &resultado, "TERMINADA");
             celda.borrow_mut().recibir(Parte::Fin(i, resultado));
         }
@@ -895,6 +927,7 @@ fn bitacoras_repartidas(
     trabajo.sort_by_key(|f| (f["pestana"].as_u64(), f["inicio"].as_str().map(str::to_string)));
     let _ = std::fs::write(respaldo.join(super::telemetria::REPARTO), serde_json::to_vec_pretty(&json!({
         "version": 1, "pestanas": canales.len().max(1), "partes": total, "trabajo": trabajo,
+        "historia_ayuda": ayuda.telemetria(),
     })).unwrap_or_default());
     if let Some(e) = reparto.error.take() {
         return Err(e);
@@ -1435,6 +1468,7 @@ fn correr_fases(
         } else {
             let historia_anterior = previas.as_ref().map(|c| c.join("historia").join("historias.json")).filter(|h| h.is_file());
             let opciones_bit = bitacoras::Opciones {
+                ayuda_historia: None,
                 pausa: op.pausa,
                 retomar: previas.clone(),
                 reutilizar_base: base_reutilizacion(&op, &respaldo),
@@ -3036,6 +3070,11 @@ pub(crate) mod pruebas {
         lecturas: std::sync::atomic::AtomicUsize,
         caer_tras: Option<usize>,
         caida: AtomicBool,
+        /// Historias servidas por esta pestaña y su demora (la historia es la lectura lenta de SITFA).
+        historias: std::sync::atomic::AtomicUsize,
+        historia_ms: u64,
+        /// La pestaña no puede abrir historias de otra parte (contexto distinto): responde `HISTORY_LINK`.
+        historia_ajena_falla: bool,
     }
 
     impl Paginado {
@@ -3045,7 +3084,32 @@ pub(crate) mod pruebas {
             Paginado {
                 filas: filas.iter().map(|(t, n)| (t.to_string(), *n)).collect(),
                 pares: Default::default(), lecturas: Default::default(), caer_tras, caida: AtomicBool::new(false),
+                historias: Default::default(), historia_ms: 0, historia_ajena_falla: false,
             }
+        }
+
+        /// `history_open` como la extensión: solo abre la historia de una causa enlazada en el listado cargado en esta
+        /// pestaña (mismo tribunal y misma página); si no, `HISTORY_LINK`.
+        fn historia(&self, payload: &Value) -> Result<Value, String> {
+            let p = &payload["params"];
+            let pares = self.pares.lock().unwrap().clone();
+            let tribunal = pares.get("COD_Tribunal_sel").cloned().unwrap_or_default();
+            let pagina = pares.get("NUM_PaginaCumplimiento").and_then(|v| v.parse().ok()).unwrap_or(1usize);
+            let base = tribunal.parse::<usize>().unwrap_or(0) * 1000;
+            let n = p["causa"].as_str().and_then(|c| c.parse::<usize>().ok()).unwrap_or(0).wrapping_sub(100_000);
+            let enlazada = p["tribunal"] == tribunal.as_str() && n >= base && n < base + self.filas.get(&tribunal).copied().unwrap_or(0)
+                && (n - base) / Self::POR_PAGINA + 1 == pagina && p["rit"] == format!("X-{n}-2099").as_str();
+            if !enlazada || (self.historia_ajena_falla && n >= 901_000 && n < 902_000 && self.lecturas.load(Ordering::SeqCst) < 10) {
+                return Err("HISTORY_LINK".into());
+            }
+            std::thread::sleep(Duration::from_millis(self.historia_ms));
+            self.historias.fetch_add(1, Ordering::SeqCst);
+            let cuerpo = format!("<html><body><label>RIT:</label> X-{n}-2099 <label>Tribunal:</label> Tribunal ficticio {tribunal}\
+                <table><tr><th>Folio</th><th>Doc.</th><th>Sel</th><th>Anexo</th><th>Etapa</th><th>Trámite</th><th>Desc. Trámite</th>\
+                <th>Referencia</th><th>Fecha Tram</th></tr><tr><td>1</td><td></td><td></td><td></td><td>E</td><td>T</td><td>D</td>\
+                <td>R</td><td>01/10/2026</td></tr></table></body></html>").into_bytes();
+            Ok(json!({"status": 200, "type": "text/html", "body": base64::engine::general_purpose::STANDARD.encode(&cuerpo),
+                "digest": digest(&cuerpo), "params": payload["params"], "startedAt": "2026-10-08T12:00:00Z"}))
         }
 
         fn listado(&self) -> Vec<u8> {
@@ -3123,6 +3187,7 @@ pub(crate) mod pruebas {
                     Ok(json!({"status": 200, "type": "text/html", "body": base64::engine::general_purpose::STANDARD.encode(&cuerpo),
                         "digest": digest(&cuerpo), "params": payload["params"], "startedAt": "2026-10-08T12:00:00Z"}))
                 }
+                "history_open" => self.historia(&payload),
                 otro => Err(format!("comando no previsto en el SITFA paginado: {otro}")),
             }
         }
@@ -3199,6 +3264,104 @@ pub(crate) mod pruebas {
         // Solo las advertencias de lectura del popup ficticio (su RIT y nombre visibles no son los del listado): dos por
         // bitácora. Ningún motivo de consulta, cobertura o repetición por venir de tramos.
         assert_eq!(diagnostico["motivos"], json!({"BITACORA_ADVERTENCIA": 380}));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 3-dic · Historia compartida: la parte grande (10 historias lentas en una página) no queda sola en su pestaña;
+    /// las pestañas que terminan sus partes repiten la búsqueda de esa página y piden historias enteras desde el final.
+    /// Cada historia se pide una sola vez, ninguna falla y la parte dueña las coteja y guarda todas.
+    #[test]
+    fn pestanas_libres_leen_historias_enteras_de_la_parte_lenta() {
+        let filas = [("901", 10usize), ("902", 1), ("903", 1)];
+        let catalogo: Catalogo = serde_json::from_value(json!({
+            "pantalla": "seguimiento", "tribunales": filas.iter().map(|(t, _)| (t.to_string(), json!(format!("Tribunal ficticio {t}")))).collect::<serde_json::Map<_, _>>(),
+            "modalidades": {"1": "Residencia"}, "pestanas": ["Espera", "Cumplimiento", "Informes", "Egresados"],
+            "informes": {"1": "Por vencer (a 25 días)"}, "medidas": {"4": "Por vencer (a 45 días)"},
+        })).unwrap();
+        let alcance = LoteBitacoras {
+            tribunales: filas.iter().map(|(t, _)| t.to_string()).collect(), modalidades: vec!["1".into()],
+            pestanas: vec!["Cumplimiento".into()], fechas: None,
+        };
+        let consultas: Vec<(&str, &str, u64)> = filas.iter().map(|(t, n)| (*t, "Cumplimiento", *n as u64)).collect();
+        let partes = planificar_unidades(&alcance, &resumen_sintetico(&consultas, Paginado::POR_PAGINA as u64));
+        assert_eq!(partes.len(), 3);
+        let pestanas: Vec<Paginado> = (0..3).map(|_| Paginado { historia_ms: 60, ..Paginado::nuevo(&filas, None) }).collect();
+        let canales: Vec<(&(dyn Conexion + Sync), Catalogo)> =
+            pestanas.iter().map(|p| (p as &(dyn Conexion + Sync), catalogo.clone())).collect();
+        let base = carpeta("historia-compartida");
+        let respaldo = base.join("respaldo");
+        std::fs::create_dir_all(&respaldo).unwrap();
+        let op = Opciones { pausa: Duration::ZERO, calendarios: false, historia: true, meses: 4, historico: false, ..Default::default() };
+        let mut estado = json!({});
+        let (diarios, carpetas) = bitacoras_repartidas(
+            &pestanas[0], &catalogo, partes, canales, &op, &respaldo, &base, &mut estado, &respaldo.join(PROCESO),
+            &AtomicBool::new(false), &mut |_| {},
+        ).unwrap();
+        assert_eq!(diarios["estado"], "COMPLETA", "{diarios}");
+        assert_eq!(diarios["leidas"].as_u64(), Some(12));
+        let servidas: Vec<usize> = pestanas.iter().map(|p| p.historias.load(Ordering::SeqCst)).collect();
+        assert_eq!(servidas.iter().sum::<usize>(), 12, "cada historia se pidió una sola vez: {servidas:?}");
+        assert!(servidas.iter().all(|n| *n < 10), "la parte grande no quedó sola en su pestaña: {servidas:?}");
+        let mut leidas = 0;
+        let mut ajenas = 0;
+        for c in &carpetas {
+            let h: Value = serde_json::from_slice(&std::fs::read(c.join("historia").join("historias.json")).unwrap()).unwrap();
+            assert_eq!(h["estado"], "COMPLETA", "{h}");
+            leidas += h["causas"].as_object().unwrap().values().filter(|c| c["estado"] == "LEIDA").count();
+            let t: Value = serde_json::from_slice(&std::fs::read(c.join(bitacoras::TELEMETRIA_LECTURAS)).unwrap()).unwrap();
+            ajenas += t["lecturas_historia"]["leidas_por_otra_pestana"].as_u64().unwrap();
+        }
+        assert_eq!(leidas, 12);
+        assert!(ajenas >= 1, "otra pestaña leyó historias de la parte grande");
+        let reparto: Value = serde_json::from_slice(&std::fs::read(respaldo.join(super::super::telemetria::REPARTO)).unwrap()).unwrap();
+        let ayuda = reparto["historia_ayuda"].as_array().unwrap();
+        assert_eq!(ayuda.iter().filter_map(|a| a["historias_pedidas"].as_u64()).sum::<u64>(), ajenas);
+        assert_eq!(ayuda.iter().filter_map(|a| a["fallidas"].as_u64()).sum::<u64>(), 0, "{reparto}");
+        assert!(ayuda.iter().all(|a| a["busquedas"].as_u64() >= Some(1)), "repitió la búsqueda de la página: {reparto}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Si la pestaña libre no logra abrir la historia tomada, la dueña la vuelve a pedir: nada queda sin leer, y la
+    /// pestaña deja de ayudar tras dos fallas seguidas.
+    #[test]
+    fn historia_que_otra_pestana_no_abre_la_lee_su_duena() {
+        let filas = [("901", 10usize), ("902", 1)];
+        let catalogo: Catalogo = serde_json::from_value(json!({
+            "pantalla": "seguimiento", "tribunales": filas.iter().map(|(t, _)| (t.to_string(), json!(format!("Tribunal ficticio {t}")))).collect::<serde_json::Map<_, _>>(),
+            "modalidades": {"1": "Residencia"}, "pestanas": ["Espera", "Cumplimiento", "Informes", "Egresados"],
+            "informes": {"1": "Por vencer (a 25 días)"}, "medidas": {"4": "Por vencer (a 45 días)"},
+        })).unwrap();
+        let alcance = LoteBitacoras {
+            tribunales: filas.iter().map(|(t, _)| t.to_string()).collect(), modalidades: vec!["1".into()],
+            pestanas: vec!["Cumplimiento".into()], fechas: None,
+        };
+        let consultas: Vec<(&str, &str, u64)> = filas.iter().map(|(t, n)| (*t, "Cumplimiento", *n as u64)).collect();
+        let partes = planificar_unidades(&alcance, &resumen_sintetico(&consultas, Paginado::POR_PAGINA as u64));
+        // Ninguna pestaña abre historias de 901 si no leyó bitácoras de 901: solo la dueña puede.
+        let pestanas: Vec<Paginado> = (0..2).map(|_| Paginado { historia_ms: 60, historia_ajena_falla: true, ..Paginado::nuevo(&filas, None) }).collect();
+        let canales: Vec<(&(dyn Conexion + Sync), Catalogo)> =
+            pestanas.iter().map(|p| (p as &(dyn Conexion + Sync), catalogo.clone())).collect();
+        let base = carpeta("historia-compartida-falla");
+        let respaldo = base.join("respaldo");
+        std::fs::create_dir_all(&respaldo).unwrap();
+        let op = Opciones { pausa: Duration::ZERO, calendarios: false, historia: true, meses: 4, historico: false, ..Default::default() };
+        let mut estado = json!({});
+        let (diarios, carpetas) = bitacoras_repartidas(
+            &pestanas[0], &catalogo, partes, canales, &op, &respaldo, &base, &mut estado, &respaldo.join(PROCESO),
+            &AtomicBool::new(false), &mut |_| {},
+        ).unwrap();
+        assert_eq!(diarios["estado"], "COMPLETA", "{diarios}");
+        let mut leidas = 0;
+        for c in &carpetas {
+            let h: Value = serde_json::from_slice(&std::fs::read(c.join("historia").join("historias.json")).unwrap()).unwrap();
+            assert_eq!(h["estado"], "COMPLETA", "{h}");
+            leidas += h["causas"].as_object().unwrap().values().filter(|c| c["estado"] == "LEIDA").count();
+        }
+        assert_eq!(leidas, 11);
+        assert_eq!(pestanas.iter().map(|p| p.historias.load(Ordering::SeqCst)).sum::<usize>(), 11);
+        let reparto: Value = serde_json::from_slice(&std::fs::read(respaldo.join(super::super::telemetria::REPARTO)).unwrap()).unwrap();
+        let fallidas: u64 = reparto["historia_ayuda"].as_array().unwrap().iter().filter_map(|a| a["fallidas"].as_u64()).sum();
+        assert!((1..=2).contains(&fallidas), "dejó de ayudar tras dos fallas: {reparto}");
         let _ = std::fs::remove_dir_all(&base);
     }
 

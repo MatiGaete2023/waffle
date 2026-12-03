@@ -34,7 +34,7 @@
 
 1. ~~CI de la rama con `entrega=true`.~~ **Hecho:** [run #30](https://github.com/MatiGaete2023/waffle/actions/runs/47193165678) sobre `36f4949`, `linux` y `validar` en verde; `flow_rust.exe` SHA-256 `9b1da756854b506994a96e87d7588457be39fc03b301b02b89a7176c40c0941b`. Contrato 3.A corregido, telemetría y tope 4 / 100 ms quedan `HECHO`.
 2. **Nueva corrida real del usuario.** Actualizar el `.exe`, «Recargar» la Integral 2.13.1 y rehacer el paquete fallido con «Re-empaquetar desde respaldo…». Pedir solo `telemetria_descarga.json`.
-3. **Velocidad de la historia**, con decisión del usuario: repartir la historia por causa entre pestañas, o un umbral de latencia propio para la historia.
+3. ~~Velocidad de la historia.~~ El usuario eligió repartir historias enteras entre pestañas; quedó implementado (`AyudaHistoria` en `historia.rs` y las pestañas libres en `bitacoras_repartidas`). Falta la CI y medirlo en la corrida real con `historias_leidas_por_otra_pestana`. Riesgo a vigilar: las pestañas comparten la sesión de SITFA.
 4. **Promoción en espera.** Al recibir la orden, volver a verificar las puntas de las dos ramas (la de destino era `d2c245e`, ancestro de la integración), avanzar sin `--force` y verificar su CI.
 5. **Contraste con SITFA y Office y acta**, a cargo del usuario. `ACEPTADO` solo en el acta.
 
