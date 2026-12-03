@@ -602,6 +602,19 @@ enum Trabajo {
     Avance(String, Value),
 }
 
+/// D-04: al marcar «Historia de la causa» se marca también «Historia en el paquete»; desmarcarla después es decisión
+/// expresa del usuario y se respeta.
+fn historia_en_paquete_al_marcar(antes: bool, ahora: bool, en_paquete: bool) -> bool {
+    en_paquete || (ahora && !antes)
+}
+
+/// D-04: aviso ámbar si la historia se descarga pero no entra al paquete.
+fn aviso_historia_fuera_del_paquete(historia: bool, en_paquete: bool) -> Option<&'static str> {
+    (historia && !en_paquete).then_some(
+        "Las historias se guardarán en respaldo pero NO entrarán en Captura_CSMP.zip: el Asistente y Residencia no las verán.",
+    )
+}
+
 /// E-Q6 · Lecturas de contexto del lote (Integral, Seguimiento) y paquete del Asistente: `start_diary` y
 /// `create_package` de Flow Python. Lee con la sesión del usuario a través de la extensión; nada se escribe en SITFA.
 struct Contexto {
@@ -845,7 +858,10 @@ impl Contexto {
                     ui.checkbox(&mut self.calendarios, "Calendario de informes")
                         .on_hover_text("Calendario de cada ingreso de Cumplimiento e Informes; cuenta en el máximo de lecturas del lote")
                         .on_disabled_hover_text(REQUIEREN);
+                    let historia_antes = self.historia;
                     ui.checkbox(&mut self.historia, "Historia de la causa (prueba)").on_disabled_hover_text(REQUIEREN);
+                    // D-04: al pedir la historia, por omisión también entra al paquete.
+                    self.historia_en_paquete = historia_en_paquete_al_marcar(historia_antes, self.historia, self.historia_en_paquete);
                     if self.historia {
                         ui.checkbox(&mut self.historia_en_paquete, "Historia en el paquete").on_disabled_hover_text(REQUIEREN);
                     }
@@ -862,6 +878,10 @@ impl Contexto {
                         .response
                         .on_disabled_hover_text(REQUIEREN);
                 });
+                // D-04: aviso visible también cuando la combinación viene guardada de una sesión anterior.
+                if let Some(aviso) = aviso_historia_fuera_del_paquete(self.leer_bitacoras && self.historia, self.historia_en_paquete) {
+                    ui.colored_label(p.amber, aviso);
+                }
                 ui.checkbox(&mut self.consolidado, "XLSX consolidado")
                     .on_hover_text("El paquete lleva solo el XLSX «Para CSMP» (nunca HTML ni PDF); si el lote no es apto, se informa");
             });
@@ -2409,6 +2429,19 @@ fn opciones<'a>(
 #[cfg(test)]
 mod pruebas_interfaz {
     use super::*;
+
+    /// C5 · D-04: marcar la historia la lleva al paquete; desmarcar el paquete después se respeta con aviso ámbar,
+    /// también cuando la combinación viene guardada de una sesión anterior.
+    #[test]
+    fn historia_marcada_entra_al_paquete_y_avisa_si_queda_fuera() {
+        assert!(historia_en_paquete_al_marcar(false, true, false), "al marcar la historia");
+        assert!(!historia_en_paquete_al_marcar(true, true, false), "el usuario la desmarcó después");
+        assert!(historia_en_paquete_al_marcar(true, true, true));
+        assert!(!historia_en_paquete_al_marcar(false, false, false));
+        assert!(aviso_historia_fuera_del_paquete(true, false).is_some_and(|t| t.contains("NO entrarán en Captura_CSMP.zip")));
+        assert!(aviso_historia_fuera_del_paquete(true, true).is_none());
+        assert!(aviso_historia_fuera_del_paquete(false, false).is_none());
+    }
 
     #[test]
     fn ui_flujo_csmp_ofrece_accion_sin_conexion() {
