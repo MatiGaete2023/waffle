@@ -342,7 +342,7 @@ byId("connect").addEventListener("click",async()=>{
         if(activos.size>=(degradado?1:tope)){await Promise.race(activos);continue;}
         const task=await nextTask();
         if(!running||fallo)break;
-        tope=Number.isInteger(task.parallel)?Math.max(1,Math.min(3,task.parallel)):1;
+        tope=Number.isInteger(task.parallel)?Math.max(1,Math.min(4,task.parallel)):1;
         if(task.idle)continue;
         while(activos.size>=(degradado?1:tope))await Promise.race(activos);
         // El puente no entrega tareas de formulario con una lectura en vuelo. Defensa adicional local.

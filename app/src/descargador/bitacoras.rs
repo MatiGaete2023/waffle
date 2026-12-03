@@ -410,6 +410,7 @@ pub fn ejecutar_tramo(
     cancelar: &AtomicBool,
     avance: Avance<'_>,
 ) -> Result<Value, String> {
+    let reloj = std::time::Instant::now();
     let plan = lote_bitacoras.plan(catalogo)?;
     if tramo.is_some() && plan.len() != 1 {
         return Err("Un tramo de páginas corresponde a una sola consulta.".into());
@@ -544,6 +545,7 @@ pub fn ejecutar_tramo(
     if let Some(h) = s.historia.as_mut() {
         h.cerrar(&estado_lote, cancelar.load(Ordering::SeqCst));
     }
+    escribir_telemetria(&s, &estado_lote, reloj.elapsed(), opciones);
     // `_cerrar`
     if s.estado["estado"] == "EN_CURSO" {
         s.estado["estado"] = json!("INCOMPLETA");
@@ -926,6 +928,41 @@ fn estructura_reutilizable(r: &Value) -> bool {
 }
 
 /// `carpetas_previas`: carpetas «Bitacoras *» (y «*/respaldo/Bitacoras *») del destino, más recientes primero.
+/// Telemetría anónima de una sesión (una parte del reparto): duración, conteos por estado y contadores de lectura
+/// de la pausa adaptativa. Sin RIT, RUT ni nombres. Nunca detiene el lote: si no se puede escribir, se omite.
+pub const TELEMETRIA_LECTURAS: &str = "telemetria_lecturas.json";
+
+fn escribir_telemetria(s: &Sesion<'_>, estado: &str, duracion: Duration, opciones: &Opciones) {
+    let registros = s.estado["registros"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let contar = |f: &dyn Fn(&Value) -> &Value| {
+        let mut m = BTreeMap::<String, u64>::new();
+        for r in registros {
+            if let Some(e) = f(r).as_str() {
+                *m.entry(e.to_string()).or_default() += 1;
+            }
+        }
+        json!(m)
+    };
+    let rapido = opciones.rapido.limitado();
+    let datos = json!({
+        "version": 1,
+        "estado": estado,
+        "duracion_s": (duracion.as_secs_f64() * 10.0).round() / 10.0,
+        "consultas": s.estado["consultas"].as_array().map_or(0, Vec::len),
+        "registros": registros.len(),
+        "registros_por_estado": contar(&|r| &r["estado"]),
+        "calendarios_por_estado": contar(&|r| &r["calendario_lectura"]["estado"]),
+        "historicos_por_estado": contar(&|r| &r["historico_lectura"]["estado"]),
+        "reutilizadas": registros.iter().filter(|r| r["reutilizada"] == true).count(),
+        "modo_rapido": {"activado": rapido.activado, "en_uso": s.rapido, "pausa_ms": rapido.pausa_ms, "concurrencia": rapido.concurrencia},
+        "lecturas_bitacoras_calendario_historico": s.control_pausa.get().estadistica().a_json(),
+        "lecturas_historia": s.historia.as_ref().map(super::historia::LectorHistoria::estadistica_lecturas),
+    });
+    if let Ok(texto) = serde_json::to_vec_pretty(&datos) {
+        let _ = std::fs::write(s.carpeta.join(TELEMETRIA_LECTURAS), texto);
+    }
+}
+
 pub fn carpetas_previas(base: &Path, actual: Option<&Path>) -> Vec<PathBuf> {
     let Ok(raiz) = base.canonicalize() else { return Vec::new() };
     let actual = actual.and_then(|a| a.canonicalize().ok());

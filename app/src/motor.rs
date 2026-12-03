@@ -77,15 +77,6 @@ struct Frag {
     dato: Option<&'static str>,
 }
 
-impl Frag {
-    fn grupo(&self) -> char {
-        self.partes.first().map(|p| p.1).unwrap_or('C')
-    }
-    fn texto(&self) -> String {
-        self.partes.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(" ")
-    }
-}
-
 fn estructura(key: &str) -> &'static str {
     match key {
         "ESPERA.E05_SOLO_CORREO" | "ESPERA.E05_PROYECTO_Y_CORREO" => "CA",
@@ -731,6 +722,7 @@ fn avisos_fila(ctx: &mut Ctx, f: &Fila, mode: Mode, fecha_hoja2: Option<NaiveDat
 }
 
 /// Evalúa una fila. `idx` identifica la fila en el pre-paso.
+#[cfg(test)]
 pub fn evaluar(cfg: &Config, mode: Mode, f: &Fila, hoy: NaiveDate, pre: &Prepaso, idx: usize, fecha_hoja2: Option<NaiveDate>) -> Resultado {
     evaluar_con_captura(cfg, mode, f, hoy, (pre, idx), fecha_hoja2, None)
 }

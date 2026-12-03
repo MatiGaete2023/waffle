@@ -2324,7 +2324,9 @@ pub fn exportar_con(carpetas: &[PathBuf], destino: &Path, op: &Opciones) -> Resu
                     ("capture_id", cid.clone()), ("query_id", qid.clone()), ("source_system", "RUS".into()),
                     ("court_code", texto(&c["tribunal_codigo"])), ("cause_id", texto(&c["causa_id"])), ("ingreso_id", texto(&c["ingreso_id"])),
                     ("captured_at", cuando.clone()), ("original_file", texto(&c["archivo"])), ("original_sheet", "Calendario".into()),
-                    ("original_row", texto(&p["fila"])), ("source_sha256", texto(&c["html_sha256"])), ("coverage", "COMPLETA".into()),
+                    ("original_row", texto(&p["fila"])), ("source_sha256", texto(&c["html_sha256"])),
+                    // 3A: la fila declara la cobertura de su consulta (PARCIAL si se apartó otra fila del calendario).
+                    ("coverage", cobertura.clone()),
                 ]);
                 let mut valores = p.clone();
                 if let Some(o) = valores.as_object_mut() {

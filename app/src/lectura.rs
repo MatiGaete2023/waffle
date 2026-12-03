@@ -4,7 +4,6 @@
 use crate::motor::{Cols, Mode};
 use crate::util::{normalizar, parse_date_text, Cell};
 use calamine::{Data, Reader};
-use chrono::NaiveDate;
 use regex::Regex;
 use std::io::Cursor;
 use std::sync::OnceLock;
@@ -405,9 +404,6 @@ pub fn buscar_cruce(sheets: &[Sheet], principal: usize) -> Option<(usize, usize,
     None
 }
 
-pub fn date_of(c: &Cell) -> Option<NaiveDate> {
-    crate::util::get_date(c)
-}
 
 #[cfg(test)]
 mod cuotas_lectura_tests {
@@ -437,6 +433,6 @@ mod cuotas_lectura_tests {
     }
     #[test]
     fn fecha_anterior_a_1982() {
-        assert_eq!(crate::util::excel_serial(25569.0), NaiveDate::from_ymd_opt(1970, 1, 1));
+        assert_eq!(crate::util::excel_serial(25569.0), chrono::NaiveDate::from_ymd_opt(1970, 1, 1));
     }
 }

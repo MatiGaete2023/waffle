@@ -323,6 +323,17 @@ impl LectorHistoria {
         self.rapido = config.activado;
     }
 
+    /// Contadores anónimos de las lecturas de historia de esta sesión (telemetría del paquete).
+    pub(super) fn estadistica_lecturas(&self) -> Value {
+        let mut v = self.control_pausa.estadistica().a_json();
+        let mut estados = BTreeMap::<String, u64>::new();
+        for c in self.estado["causas"].as_object().into_iter().flatten().map(|(_, c)| c) {
+            *estados.entry(c["estado"].as_str().unwrap_or("").to_string()).or_default() += 1;
+        }
+        v["causas_por_estado"] = json!(estados);
+        v
+    }
+
     fn parametros(&self, clave: &str) -> Value {
         let causa = &self.estado["causas"][clave];
         json!({"tribunal": causa["tribunal"], "rit": causa["rit_enlace"].as_str().filter(|r| !r.is_empty()).or(causa["rit"].as_str()).unwrap_or(""), "causa": causa["causa_id"]})

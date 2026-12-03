@@ -112,57 +112,8 @@ fn construir_libro(hojas: &[(&str, Vec<String>, Vec<Vec<String>>)]) -> Result<Wo
     Ok(wb)
 }
 
-fn estado_export(r: &Registro) -> &'static str {
-    if r.excluido {
-        "EXCLUIDO"
-    } else if r.revisada {
-        "REVISADO"
-    } else if r.observacion().is_empty() {
-        "SIN_OBSERVACION"
-    } else {
-        "PROPUESTA"
-    }
-}
-
-/// Columnas de Trabajo y resultados vigentes del motor para las filas que se exportan.
-pub fn tabla_observaciones<'a>(
-    w: &Trabajo,
-    registros: impl IntoIterator<Item = &'a Registro>,
-) -> (Vec<String>, Vec<Vec<String>>) {
-    let mut headers = w.headers.clone();
-    let extra = ["OBSERVACION", "ESTADO_REVISION", "REGLAS", "AVISOS", "RES", "FILA_ORIGEN"];
-    let pos: Vec<usize> = extra
-        .iter()
-        .map(|t| match headers.iter().position(|h| normalizar(h) == normalizar(t)) {
-            Some(p) => p,
-            None => {
-                headers.push(t.to_string());
-                headers.len() - 1
-            }
-        })
-        .collect();
-    let mut rows = Vec::new();
-    for r in registros {
-        let mut row: Vec<String> = r.values.iter().map(|c| c.display()).collect();
-        row.resize(headers.len(), String::new());
-        let marcas: Vec<String> = r.marcas.iter().map(|m| format!("N{} {}", m.nivel, m.texto)).collect();
-        let vals = [
-            r.observacion().to_string(),
-            estado_export(r).to_string(),
-            r.eventos.join(", "),
-            r.avisos.iter().cloned().chain(marcas).collect::<Vec<_>>().join(" | "),
-            r.res.clone(),
-            r.fila_excel.to_string(),
-        ];
-        for (p, v) in pos.iter().zip(vals) {
-            row[*p] = v;
-        }
-        rows.push(row);
-    }
-    (headers, rows)
-}
-
 /// Producto Excel con la estructura de Flow Python (hojas de servicio, todas las columnas y las de revisión).
+#[cfg(test)]
 pub fn excel_observaciones(w: &Trabajo, dir: &Path) -> Result<PathBuf, String> {
     crate::producto_excel::exportar(w, dir, None)
 }
@@ -2210,6 +2161,7 @@ fn generar_word_interno(
 }
 
 /// Genera un .docx por tribunal con índice al inicio y salto de página entre proyectos (E-P1).
+#[cfg(test)]
 pub fn generar_word_por_tribunal(proyectos: &[Proyecto], dir: &Path, fecha: NaiveDate) -> Result<ResultadoWord, String> {
     generar_word_interno(proyectos, dir, fecha, FormatoWord::PorTribunal, None)
 }
@@ -2220,6 +2172,7 @@ pub fn generar_word_formato(proyectos: &[Proyecto], dir: &Path, fecha: NaiveDate
 }
 
 /// Un .docx por proyecto, con la matriz institucional exacta de su tribunal y tipo, en una carpeta nueva.
+#[cfg(test)]
 pub fn generar_word(proyectos: &[Proyecto], dir: &Path, fecha: NaiveDate) -> Result<PathBuf, String> {
     generar_word_interno(proyectos, dir, fecha, FormatoWord::PorProyecto, None).map(|r| r.carpeta)
 }

@@ -557,6 +557,7 @@ pub fn nombre_salida(w: &Trabajo, base: &Base) -> String {
 }
 
 #[cfg(target_os = "windows")]
+#[allow(dead_code)]
 pub fn exportar(w: &Trabajo, dir: &Path) -> Result<PathBuf, String> {
     let base = base(w)?;
     exportar_con_base(w, dir, &base)

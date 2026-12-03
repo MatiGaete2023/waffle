@@ -3,8 +3,10 @@
 //! campo es un conflicto que la persona resuelve, y nada se aplica hasta que no hay conflictos.
 
 use crate::config::Config;
+#[cfg(test)]
 use crate::copia_excel::identificadores;
 use crate::lectura;
+#[cfg(test)]
 use crate::producto_excel;
 use crate::trabajo::{Registro, Trabajo};
 use crate::util::{historical_match, normalizar, Cell};
@@ -243,6 +245,7 @@ fn columnas(headers: &[String]) -> HashMap<&'static str, usize> {
 
 /// Proyecta las celdas de revisión de la copia preservada según las mismas instrucciones que recibe Excel.
 /// Las escrituras con `conservar` respetan la celda preexistente, incluida una revisión de un libro anterior.
+#[cfg(test)]
 fn revision_preservada(w: &Trabajo, base: &crate::copia_excel::Base) -> Option<Vec<BTreeMap<String, String>>> {
     let hojas = lectura::read_sheets(&base.bytes).ok()?;
     let hoja = hojas.iter().find(|h| h.name == base.hoja)?;
@@ -268,6 +271,7 @@ fn revision_preservada(w: &Trabajo, base: &crate::copia_excel::Base) -> Option<V
 }
 
 /// Deja anotado qué tenía la copia que se acaba de guardar: el identificador de cada fila y su revisión.
+#[cfg(test)]
 pub fn recordar_exportacion(w: &mut Trabajo, hoja: &str) {
     let h = producto_excel::encabezados(w);
     let cols = columnas(&h);

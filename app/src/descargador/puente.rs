@@ -41,7 +41,7 @@ const PLAZO_CUERPO: Duration = Duration::from_secs(60);
 const PLAZO_ESCRITURA: Duration = Duration::from_secs(10);
 const PLAZO_INACTIVO_KEEPALIVE: Duration = Duration::from_secs(10);
 const MAX_PETICIONES_CONEXION: usize = 64;
-const MAX_EN_VUELO: usize = 3;
+const MAX_EN_VUELO: usize = super::preferencias::CONCURRENCIA_MAX;
 /// Margen tras vencer el plazo de una tarea antes de purgarla de `en_vuelo`.
 const GRACIA_PURGA_EN_VUELO: Duration = Duration::from_secs(15);
 /// Lecturas sanas consecutivas necesarias para recuperar la concurrencia tras degradación.
@@ -945,14 +945,14 @@ mod tests {
     }
 
     #[test]
-    fn despacho_tope_tres_y_degradacion() {
+    fn despacho_tope_cuatro_y_degradacion() {
         let mut d = Despacho { configurado: 99, ..Default::default() };
-        for i in 0..3 {
+        for i in 0..4 {
             assert!(d.admite("diary_open"));
             d.en_vuelo.insert(i.to_string(), (true, Instant::now(), Duration::from_secs(30)));
         }
         assert!(!d.admite("diary_open")); assert!(!d.admite("search"));
-        d.en_vuelo.clear(); d.resultado(false); assert_eq!(d.limite(), 3);
+        d.en_vuelo.clear(); d.resultado(false); assert_eq!(d.limite(), 4);
         d.resultado(false); assert_eq!(d.limite(), 1);
         d.en_vuelo.insert("sintetica".into(), (true, Instant::now(), Duration::from_secs(30)));
         assert!(!d.admite("history_open"));
@@ -961,7 +961,7 @@ mod tests {
         for _ in 1..SANAS_PARA_RECUPERAR {
             d.resultado(true);
         }
-        assert_eq!(d.limite(), 3);
+        assert_eq!(d.limite(), 4);
         // `unlock` siempre pasa aunque haya una tarea vencida en vuelo.
         d.en_vuelo.insert("colgada".into(), (false, Instant::now() - Duration::from_secs(120), Duration::from_secs(75)));
         assert!(d.admite("unlock"));

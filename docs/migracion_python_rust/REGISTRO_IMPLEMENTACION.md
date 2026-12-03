@@ -16,6 +16,12 @@ Una entrada por encargo, de diez líneas como máximo, la más reciente arriba:
 
 No se copian salidas completas ni listas de mutaciones: la prueba afirma sus conteos y la CI del commit es la evidencia.
 
+## 2026-12-03 · Corrida real multipestaña: contrato, telemetría y Modo Rápido
+
+- Cambió: `paquete.rs` (filas del calendario heredan la cobertura de su consulta 3.A), `telemetria.rs` nuevo y ganchos en `flujo_paquete.rs`, `bitacoras.rs`, `historia.rs`; `preferencias.rs`/`puente.rs`/`descargador_ui.rs` y extensión Integral 2.13.1 (tope 4, pausa mínima 100 ms); limpieza A-03 de código muerto (0 advertencias).
+- Acredita: `calendario_con_fila_apartada_y_proyecciones_validas_pasa_el_contrato`, asertos de telemetría en `bitacoras_repartidas_entre_pestanas…`, `el_error_no_lleva_la_ruta_del_paquete`, estadística de `PausaAdaptativa` y `despacho_tope_cuatro_y_degradacion`; `probar_app.sh todo`, clippy y 6 verificadores en verde.
+- Pendiente: CI de la rama de integración y nueva corrida real con la telemetría.
+
 ## 2026-12-03 · Publicación de la rama de integración
 
 - Cambió: avance normal de `estudio/integracion-residencia-resiliencia-20261203` a `ec2f71a` en GitHub, autorizado por el usuario.

@@ -1973,13 +1973,13 @@ impl Descargador {
                             let ext_rapida = self.conexion.puente.as_ref().is_some_and(|p| p.soporta_rapido());
                             ui.add_enabled_ui(!ejecutando && self.edicion == Edicion::Integral, |ui| {
                                 let rapido = &mut self.ejecucion.contexto.rapido;
-                                ui.checkbox(&mut rapido.activado, "Modo Rápido Seguro (pausa adaptativa + tope 2–3)");
+                                ui.checkbox(&mut rapido.activado, "Modo Rápido Seguro (pausa adaptativa + tope 2–4)");
                                 if rapido.activado {
                                     ui.horizontal_wrapped(|ui| {
                                         ui.label("Pausa sana (ms)");
-                                        ui.add(egui::DragValue::new(&mut rapido.pausa_ms).range(150..=350));
+                                        ui.add(egui::DragValue::new(&mut rapido.pausa_ms).range(preferencias::PAUSA_SANA_MIN_MS..=350));
                                         ui.label("Máximo de lecturas simultáneas");
-                                        for n in 1..=3 { ui.selectable_value(&mut rapido.concurrencia, n, n.to_string()); }
+                                        for n in 1..=preferencias::CONCURRENCIA_MAX { ui.selectable_value(&mut rapido.concurrencia, n, n.to_string()); }
                                     });
                                     if conectado && !ext_rapida {
                                         ui.label(

@@ -40,6 +40,11 @@ pub fn limitar_pausa(valor: f64) -> f64 {
     valor.clamp(PAUSA_MINIMA_S, PAUSA_MAXIMA_S)
 }
 
+/// Pausa sana mínima del Modo Rápido (ms) y tope de lecturas simultáneas por pestaña (3-dic: 100 ms y 4, a pedido
+/// del usuario; la pausa adaptativa y la degradación siguen protegiendo la sesión).
+pub const PAUSA_SANA_MIN_MS: u64 = 100;
+pub const CONCURRENCIA_MAX: usize = 4;
+
 /// Configuración opt-in. Por omisión se conserva la pausa fija y un único fetch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -53,13 +58,40 @@ impl Default for Rapido {
 }
 impl Rapido {
     pub fn limitado(mut self) -> Self {
-        self.pausa_ms = self.pausa_ms.clamp(150, 350);
-        self.concurrencia = self.concurrencia.clamp(1, 3);
+        self.pausa_ms = self.pausa_ms.clamp(PAUSA_SANA_MIN_MS, 350);
+        self.concurrencia = self.concurrencia.clamp(1, CONCURRENCIA_MAX);
         self
     }
     pub fn tope(self) -> usize { if self.activado { self.limitado().concurrencia } else { 1 } }
     pub fn pausa_lote(self, fija: Duration) -> Duration {
         if self.activado { Duration::from_millis(self.limitado().pausa_ms).min(fija) } else { fija }
+    }
+}
+
+/// Contadores anónimos de una sesión de lectura para la telemetría del paquete: cuántas lecturas, cuántas lentas o
+/// fallidas y cuántas veces la protección bajó la pestaña a una lectura.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct EstadisticaLecturas {
+    pub(super) lecturas: u64,
+    pub(super) fallidas: u64,
+    pub(super) lentas_4s: u64,
+    pub(super) muy_lentas_8s: u64,
+    pub(super) a_una_lectura: u64,
+    pub(super) degradaciones: u64,
+    pub(super) latencia_total_ms: u64,
+    pub(super) latencia_max_ms: u64,
+    pub(super) pausa_max_ms: u64,
+}
+
+impl EstadisticaLecturas {
+    pub(super) fn a_json(self) -> serde_json::Value {
+        serde_json::json!({
+            "lecturas": self.lecturas, "fallidas": self.fallidas, "lentas_4s": self.lentas_4s,
+            "muy_lentas_8s": self.muy_lentas_8s, "veces_a_una_lectura": self.a_una_lectura,
+            "degradaciones": self.degradaciones,
+            "latencia_media_ms": self.latencia_total_ms.checked_div(self.lecturas).unwrap_or(0),
+            "latencia_max_ms": self.latencia_max_ms, "pausa_max_ms": self.pausa_max_ms,
+        })
     }
 }
 
@@ -72,20 +104,25 @@ pub(super) struct PausaAdaptativa {
     sanas: usize,
     fallas: usize,
     degradada: bool,
+    estadistica: EstadisticaLecturas,
 }
 impl PausaAdaptativa {
     pub(super) fn nueva(fija: Duration, config: Rapido) -> Self {
         let config = config.limitado();
         let ms = if config.activado { config.pausa_ms } else { 1000 };
-        Self { config, fija, ms, sanas: 0, fallas: 0, degradada: false }
+        Self { config, fija, ms, sanas: 0, fallas: 0, degradada: false, estadistica: EstadisticaLecturas::default() }
     }
     pub(super) fn observar(&mut self, latencia: Duration, sana: bool) {
+        self.contar(latencia, sana);
         if !self.config.activado { return; }
         if !sana {
             self.ms = 2000;
             self.sanas = 0;
             self.fallas = self.fallas.saturating_add(1);
-            if self.fallas >= 2 { self.degradada = true; }
+            if self.fallas >= 2 && !self.degradada {
+                self.degradada = true;
+                self.estadistica.degradaciones += 1;
+            }
         } else if latencia >= Duration::from_secs(4) {
             self.ms = if latencia >= Duration::from_secs(8) { 2000 } else { 1000.max(self.ms) };
             self.sanas = 0;
@@ -98,7 +135,27 @@ impl PausaAdaptativa {
                 self.sanas = 0;
             }
         }
+        self.estadistica.pausa_max_ms = self.estadistica.pausa_max_ms.max(self.ms);
+        if self.config.tope() > 1 && self.tope() == 1 {
+            self.estadistica.a_una_lectura += 1;
+        }
     }
+    fn contar(&mut self, latencia: Duration, sana: bool) {
+        let ms = u64::try_from(latencia.as_millis()).unwrap_or(u64::MAX);
+        let e = &mut self.estadistica;
+        e.lecturas += 1;
+        e.fallidas += u64::from(!sana);
+        e.lentas_4s += u64::from(sana && latencia >= Duration::from_secs(4));
+        e.muy_lentas_8s += u64::from(sana && latencia >= Duration::from_secs(8));
+        e.latencia_total_ms = e.latencia_total_ms.saturating_add(ms);
+        e.latencia_max_ms = e.latencia_max_ms.max(ms);
+    }
+
+    /// Contadores de la sesión, con la pausa máxima y las veces que la protección dejó una sola lectura.
+    pub(super) fn estadistica(self) -> EstadisticaLecturas {
+        self.estadistica
+    }
+
     pub(super) fn pausa(self) -> Duration {
         if self.config.activado { Duration::from_millis(self.ms) } else { self.fija }
     }
@@ -308,19 +365,19 @@ mod tests {
     #[test]
     fn pausa_adaptativa_reacciona_y_desciende_gradualmente() {
         let mut p = PausaAdaptativa::nueva(Duration::from_secs(1), Rapido { activado: true, pausa_ms: 250, concurrencia: 99 });
-        // Arranca rápido con tope acotado a 3; latencias sanas típicas de SITFA (800 ms) conservan el ritmo.
+        // Arranca rápido con tope acotado a 4; latencias sanas típicas de SITFA (800 ms) conservan el ritmo.
         assert_eq!(p.pausa(), Duration::from_millis(250));
-        assert_eq!(p.tope(), 3);
+        assert_eq!(p.tope(), 4);
         p.observar(Duration::from_millis(800), true);
         assert_eq!(p.pausa(), Duration::from_millis(250));
-        assert_eq!(p.tope(), 3);
+        assert_eq!(p.tope(), 4);
         // Lentitud real (>= 4 s) sube la pausa a 1 s y baja el tope a 1; >= 8 s sube a 2 s.
         p.observar(Duration::from_secs(4), true);
         assert_eq!(p.pausa(), Duration::from_secs(1));
         assert_eq!(p.tope(), 1);
         for _ in 0..6 { p.observar(Duration::from_millis(800), true); }
         assert_eq!(p.pausa(), Duration::from_millis(250));
-        assert_eq!(p.tope(), 3);
+        assert_eq!(p.tope(), 4);
         p.observar(Duration::from_secs(8), true);
         assert_eq!(p.pausa(), Duration::from_secs(2));
         assert_eq!(p.tope(), 1);
@@ -331,6 +388,11 @@ mod tests {
         for _ in 0..20 { p.observar(Duration::from_millis(150), true); }
         assert_eq!(p.pausa(), Duration::from_millis(250));
         assert_eq!(p.tope(), 1);
+        // Telemetría: 31 observaciones, 2 fallidas, 2 lentas (una muy lenta), una degradación y la pausa máxima de 2 s.
+        let e = p.estadistica();
+        assert_eq!((e.lecturas, e.fallidas, e.lentas_4s, e.muy_lentas_8s, e.degradaciones, e.pausa_max_ms), (31, 2, 2, 1, 1, 2000));
+        assert!(e.a_una_lectura >= 4, "{e:?}");
+        assert_eq!(e.a_json()["latencia_max_ms"], 8000);
         let mut fijo = PausaAdaptativa::nueva(Duration::from_millis(750), Rapido::default());
         fijo.observar(Duration::from_secs(20), false);
         assert_eq!(fijo.pausa(), Duration::from_millis(750));

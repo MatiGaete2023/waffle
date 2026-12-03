@@ -23,6 +23,7 @@ pub mod paquete;
 pub mod piloto;
 pub mod preferencias;
 pub mod resultados;
+pub mod telemetria;
 mod puente;
 pub mod sitfa;
 pub mod xls;
