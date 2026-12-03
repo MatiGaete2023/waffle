@@ -559,7 +559,7 @@ impl App {
             paleta_abierta: false,
             paleta_query: String::new(),
             paleta_sel: 0,
-            avisos_trabajo_abiertos: false,
+            avisos_trabajo_abiertos: true,
         };
         if let Some(e) = err {
             app.aviso(e, true);

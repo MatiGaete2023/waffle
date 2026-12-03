@@ -26,7 +26,7 @@ cargo run --manifest-path app/Cargo.toml --locked
 
 ## Estructura del repositorio
 
-- `app/` — aplicación Flow Rust (`flow_rust.exe`), extensión Integral `2.12.0` (descargas en hasta cuatro pestañas), pruebas y generadores de oráculos (`app/qa/`, `app/tests/datos/`).
+- `app/` — aplicación Flow Rust (`flow_rust.exe`), extensión Integral `2.13.0` (descargas en hasta cuatro pestañas con reparto dinámico entre pestañas), pruebas y generadores de oráculos (`app/qa/`, `app/tests/datos/`).
 - `installer/` — instalador y desinstalador por usuario (`Instalar_Flow.cmd`, `Instalar_Flow.ps1`, `Desinstalar_Flow.ps1`, `FlowRust.iss`, `LEEME.txt`).
 - `rust/` — workspace histórico del que `app/` reutiliza `flow-meta4`, `flow-anonimo`, `flow-dominio`, el corpus `rust/casos/` y fixtures de prueba.
 - `tools/` — script de pruebas (`probar_app.sh`), verificadores estáticos, anonimizador Excel y verificador del instalador Windows.
