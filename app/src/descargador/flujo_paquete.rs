@@ -457,8 +457,74 @@ fn dividir_alcance(alcance: &LoteBitacoras, n: usize) -> Vec<LoteBitacoras> {
     salida
 }
 
-/// Parte de un reparto de bitácoras: su alcance y la carpeta que alcanzó a crear, si existe.
-type ParteBitacoras = (LoteBitacoras, Option<PathBuf>);
+/// Parte de un reparto de bitácoras: su alcance (una consulta o, en repartos anteriores, un bloque de tribunales), su
+/// tramo de páginas si la consulta se subdividió, su peso en filas y la carpeta que alcanzó a crear, si existe.
+#[derive(Clone, Debug)]
+struct ParteBitacoras {
+    alcance: LoteBitacoras,
+    tramo: Option<bitacoras::TramoPaginas>,
+    peso: u64,
+    carpeta: Option<PathBuf>,
+}
+
+impl ParteBitacoras {
+    fn nueva(alcance: LoteBitacoras, tramo: Option<bitacoras::TramoPaginas>, peso: u64) -> Self {
+        ParteBitacoras { alcance, tramo, peso, carpeta: None }
+    }
+}
+
+/// D-01: filas objetivo de cada tramo cuando una consulta grande se subdivide por páginas.
+const UMBRAL_SUBDIVISION: u64 = 25;
+
+/// D-01 · C1: unidades de la Fase 2 a partir del `resumen.json` ya validado de la Fase 1. Una unidad por consulta con
+/// registros (tribunal × pestaña × modalidad); una consulta de más de `UMBRAL_SUBDIVISION` filas y varias páginas se
+/// divide en tramos de páginas de ~25 filas; las consultas `SIN_RESULTADOS` con el mismo filtro no se vuelven a
+/// consultar. Lo que el resumen no acredita entra completo, con peso desconocido: nunca se pierde alcance. Orden LPT
+/// (mayor peso primero, estable).
+fn planificar_unidades(alcance: &LoteBitacoras, resumen: &Value) -> Vec<ParteBitacoras> {
+    let mut conteos: BTreeMap<(String, String, String), (String, u64, u64)> = BTreeMap::new();
+    for q in resumen["consultas"].as_array().into_iter().flatten() {
+        let s = &q["seleccion"];
+        // Mismo filtro que el listado de bitácoras: Informes «1» y las demás pestañas sin filtro de medidas.
+        let tab = s["tab"].as_str().unwrap_or_default();
+        let filtro = if tab == "Informes" { json!("1") } else { Value::Null };
+        if s["screen"] != "seguimiento" || s["report"] != filtro {
+            continue;
+        }
+        let texto = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);
+        conteos.insert(
+            (texto(&s["tribunal"]), tab.to_string(), texto(&s["modality"])),
+            (q["estado"].as_str().unwrap_or_default().to_string(), q["registros"].as_u64().unwrap_or(0), q["paginas"].as_u64().unwrap_or(0)),
+        );
+    }
+    let mut unidades = Vec::new();
+    for t in &alcance.tribunales {
+        for tab in &alcance.pestanas {
+            for m in &alcance.modalidades {
+                let una = LoteBitacoras { tribunales: vec![t.clone()], modalidades: vec![m.clone()], pestanas: vec![tab.clone()], fechas: alcance.fechas };
+                match conteos.get(&(t.clone(), tab.clone(), m.clone())) {
+                    Some((estado, _, _)) if estado == "SIN_RESULTADOS" => {}
+                    Some((estado, filas, paginas)) if estado == "VALIDADA" && *filas > UMBRAL_SUBDIVISION && *paginas > 1 => {
+                        let por_pagina = filas.div_ceil(*paginas);
+                        let por_tramo = (UMBRAL_SUBDIVISION / por_pagina).max(1);
+                        let mut desde = 1;
+                        while desde <= *paginas {
+                            let hasta = (desde + por_tramo - 1).min(*paginas);
+                            let peso = (hasta * por_pagina).min(*filas).saturating_sub((desde - 1) * por_pagina);
+                            let tramo = bitacoras::TramoPaginas { desde: desde as usize, hasta: hasta as usize, total: *paginas as usize };
+                            unidades.push(ParteBitacoras::nueva(una.clone(), Some(tramo), peso));
+                            desde = hasta + 1;
+                        }
+                    }
+                    Some((estado, filas, _)) if estado == "VALIDADA" => unidades.push(ParteBitacoras::nueva(una, None, *filas)),
+                    _ => unidades.push(ParteBitacoras::nueva(una, None, UMBRAL_SUBDIVISION)),
+                }
+            }
+        }
+    }
+    unidades.sort_by_key(|u| std::cmp::Reverse(u.peso));
+    unidades
+}
 
 /// Partes de un reparto anterior de bitácoras, con la carpeta que alcanzó a crear cada una.
 fn partes_guardadas(
@@ -489,7 +555,12 @@ fn partes_guardadas(
                 .as_str()
                 .map(|r| raiz.join(relativa(r)))
                 .filter(|c| c.join(MANIFIESTO).is_file());
-            Ok((alcance, carpeta))
+            // Controles anteriores al reparto ponderado no traen tramo ni peso.
+            let tramo = match p.get("paginas").filter(|v| !v.is_null()) {
+                Some(v) => Some(bitacoras::TramoPaginas::desde_json(v).ok_or(SIN_ALCANCE)?),
+                None => None,
+            };
+            Ok(ParteBitacoras { alcance, tramo, peso: p["peso"].as_u64().unwrap_or(0), carpeta })
         })
         .collect::<Result<Vec<_>, String>>()
         .map(Some)
@@ -542,7 +613,14 @@ impl Reparto<'_> {
                     self.error.get_or_insert(e);
                 }
             }
-            Parte::Fin(i, resultado) => self.resultados[i] = Some(resultado),
+            Parte::Fin(i, resultado) => {
+                // La carpeta de cada parte terminada queda en el control: «Retomar paquete…» no relee lo ya leído
+                // aunque otra parte falle después.
+                if let Some(carpeta) = resultado.as_ref().ok().and_then(|v| v["folder"].as_str()).map(PathBuf::from) {
+                    self.recibir(Parte::Carpeta(i, carpeta));
+                }
+                self.resultados[i] = Some(resultado);
+            }
         }
     }
 }
@@ -552,6 +630,7 @@ fn correr_parte(
     conexion: &dyn Conexion,
     catalogo: &Catalogo,
     alcance: &LoteBitacoras,
+    tramo: Option<bitacoras::TramoPaginas>,
     retomar: Option<PathBuf>,
     indice: usize,
     op: &Opciones,
@@ -573,7 +652,23 @@ fn correr_parte(
         historia_anterior,
         ahora: None,
     };
-    bitacoras::ejecutar_con_avance(conexion, catalogo, alcance, &destino, &opciones, cancelar, avance)
+    bitacoras::ejecutar_tramo(conexion, catalogo, alcance, tramo, &destino, &opciones, cancelar, avance)
+}
+
+/// D-01 · C2: la parte terminó sin completarse porque su pestaña dejó de responder (cerrada, descartada por Chrome,
+/// sin conexión local o con fallas seguidas): otra pestaña sana puede retomarla con lo ya leído.
+fn pestana_caida(resultado: &Result<Value, String>) -> bool {
+    let detalle = match resultado {
+        Ok(v) if v["estado"] == "INCOMPLETA" => v["detalle"].as_str().unwrap_or_default(),
+        Ok(_) => return false,
+        Err(e) => e.as_str(),
+    };
+    const CODIGOS: [&str; 9] = ["TAB_MISSING", "TAB_DISCARDED", "TAB_NOT_SITFA", "SITE_ACCESS", "SITE_PERMISSION",
+        "LOCAL_SIN_CONEXION", "LOCAL_CERRADA", "LOCAL_SIN_RESPUESTA", "LOCAL_TIMEOUT"];
+    CODIGOS.iter().filter_map(|c| super::mensaje_codigo(c)).any(|m| detalle.contains(m))
+        || CODIGOS.iter().any(|c| detalle.contains(c))
+        || detalle.contains("La extensión no respondió a tiempo")
+        || detalle.contains("bitácoras seguidas fallaron")
 }
 
 /// Carpeta de destino del usuario (`destino/Paquete CSMP …/respaldo`), si se pidió reutilizar bitácoras.
@@ -660,10 +755,18 @@ fn bitacoras_repartidas(
     let total = partes.len();
     estado["bitacoras_partes"] = json!(partes
         .iter()
-        .map(|(a, c)| json!({
-            "alcance": {"tribunals": a.tribunales, "modalities": a.modalidades, "tabs": a.pestanas},
-            "carpeta": c.as_ref().map(|c| relativa_a(raiz, c)),
-        }))
+        .map(|p| {
+            let a = &p.alcance;
+            let mut v = json!({
+                "alcance": {"tribunals": a.tribunales, "modalities": a.modalidades, "tabs": a.pestanas},
+                "carpeta": p.carpeta.as_ref().map(|c| relativa_a(raiz, c)),
+                "peso": p.peso,
+            });
+            if let Some(t) = p.tramo {
+                v["paginas"] = t.a_json();
+            }
+            v
+        })
         .collect::<Vec<_>>());
     escribir_control(control, estado)?;
     emitir(Evento::Estado(if canales.len() > 1 {
@@ -677,26 +780,86 @@ fn bitacoras_repartidas(
         raiz,
         emitir,
         total,
-        carpetas: partes.iter().map(|(_, c)| c.clone()).collect(),
+        carpetas: partes.iter().map(|p| p.carpeta.clone()).collect(),
         resultados: (0..total).map(|_| None).collect(),
         error: None,
     };
     if canales.len() > 1 {
-        let cola = std::sync::Mutex::new(partes.into_iter().enumerate().collect::<std::collections::VecDeque<_>>());
+        // C2: cola dinámica (ya en orden LPT) con robo de trabajo. Si una pestaña cae a mitad de una parte, la devuelve
+        // al frente de la cola con su carpeta parcial (a lo sumo un traslado) para que otra pestaña sana la termine
+        // sin repetir lo ya leído, y deja de tomar partes.
+        struct EnCola {
+            indice: usize,
+            parte: ParteBitacoras,
+            traslados: u8,
+        }
+        let cola = std::sync::Mutex::new(
+            partes.into_iter().enumerate().map(|(indice, parte)| EnCola { indice, parte, traslados: 0 })
+                .collect::<std::collections::VecDeque<_>>(),
+        );
+        let vivas = std::sync::atomic::AtomicUsize::new(canales.len());
+        // Partes en curso. Se cambia junto con la cola (bajo su candado): una pestaña libre solo termina cuando la cola
+        // está vacía y nadie más puede devolver una parte.
+        let ocupadas = std::sync::atomic::AtomicUsize::new(0);
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::scope(|grupo| {
-            for (con, cat) in &canales {
-                let (tx, cola) = (tx.clone(), &cola);
+            for (n, (con, cat)) in canales.iter().enumerate() {
+                let (tx, cola, vivas, ocupadas) = (tx.clone(), &cola, &vivas, &ocupadas);
                 let con: &(dyn Conexion + Sync) = *con;
-                grupo.spawn(move || loop {
-                    let siguiente = cola.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
-                    let Some((i, (alcance, retomar))) = siguiente else { break };
-                    let envio = tx.clone();
-                    let avance = move |nombre: &str, valor: Value| {
-                        let _ = envio.send(mensaje_avance(i, nombre, valor));
+                grupo.spawn(move || {
+                    let liberar = || {
+                        let _candado = cola.lock().unwrap_or_else(|e| e.into_inner());
+                        ocupadas.fetch_sub(1, Ordering::SeqCst);
                     };
-                    let resultado = correr_parte(con, cat, &alcance, retomar, i, op, respaldo, cancelar, &avance);
-                    let _ = tx.send(Parte::Fin(i, resultado));
+                    loop {
+                        if cancelar.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let siguiente = {
+                            let mut pendientes = cola.lock().unwrap_or_else(|e| e.into_inner());
+                            match pendientes.pop_front() {
+                                Some(item) => {
+                                    ocupadas.fetch_add(1, Ordering::SeqCst);
+                                    Some(item)
+                                }
+                                None if ocupadas.load(Ordering::SeqCst) == 0 => break,
+                                None => None,
+                            }
+                        };
+                        let Some(mut item) = siguiente else {
+                            std::thread::sleep(Duration::from_millis(50));
+                            continue;
+                        };
+                        let i = item.indice;
+                        let envio = tx.clone();
+                        let avance = move |nombre: &str, valor: Value| {
+                            let _ = envio.send(mensaje_avance(i, nombre, valor));
+                        };
+                        let p = &item.parte;
+                        let resultado = correr_parte(con, cat, &p.alcance, p.tramo, p.carpeta.clone(), i, op, respaldo, cancelar, &avance);
+                        if !cancelar.load(Ordering::SeqCst) && pestana_caida(&resultado) {
+                            let quedan = vivas.fetch_sub(1, Ordering::SeqCst).saturating_sub(1);
+                            if item.traslados < 1 && quedan > 0 {
+                                // La carpeta parcial (con lo ya leído) viaja con la parte.
+                                let parcial = resultado.as_ref().ok().and_then(|v| v["folder"].as_str()).map(PathBuf::from);
+                                item.parte.carpeta = parcial.filter(|c| c.join(MANIFIESTO).is_file()).or(item.parte.carpeta);
+                                item.traslados += 1;
+                                let _ = tx.send(Parte::Avance(i, "warning".into(), json!(format!(
+                                    "Pestaña {} detenida; su parte {} pasa a otra pestaña con lo ya leído.", n + 1, i + 1
+                                ))));
+                                let mut pendientes = cola.lock().unwrap_or_else(|e| e.into_inner());
+                                pendientes.push_front(item);
+                                ocupadas.fetch_sub(1, Ordering::SeqCst);
+                            } else {
+                                let _ = tx.send(Parte::Fin(i, resultado));
+                                liberar();
+                            }
+                            return;
+                        }
+                        let _ = tx.send(Parte::Fin(i, resultado));
+                        liberar();
+                    }
+                    vivas.fetch_sub(1, Ordering::SeqCst);
                 });
             }
             drop(tx);
@@ -706,9 +869,9 @@ fn bitacoras_repartidas(
         });
     } else {
         let celda = std::cell::RefCell::new(&mut reparto);
-        for (i, (alcance, retomar)) in partes.into_iter().enumerate() {
+        for (i, p) in partes.into_iter().enumerate() {
             let avance = |nombre: &str, valor: Value| celda.borrow_mut().recibir(mensaje_avance(i, nombre, valor));
-            let resultado = correr_parte(principal, catalogo, &alcance, retomar, i, op, respaldo, cancelar, &avance);
+            let resultado = correr_parte(principal, catalogo, &p.alcance, p.tramo, p.carpeta, i, op, respaldo, cancelar, &avance);
             celda.borrow_mut().recibir(Parte::Fin(i, resultado));
         }
     }
@@ -1165,8 +1328,17 @@ fn correr(
             let partes = match guardadas {
                 Some(p) => Some(p),
                 None if canales.len() > 1 => {
-                    let division = dividir_alcance(alcance, canales.len());
-                    (division.len() > 1).then(|| division.into_iter().map(|a| (a, None)).collect())
+                    // C1: unidades ponderadas por los conteos de la Fase 1; sin resumen legible o con menos de dos
+                    // unidades, el reparto anterior por tribunal.
+                    let resumen = std::fs::read(consultas.join("resumen.json")).ok()
+                        .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+                    let unidades = resumen.map(|r| planificar_unidades(alcance, &r)).unwrap_or_default();
+                    if unidades.len() > 1 {
+                        Some(unidades)
+                    } else {
+                        let division = dividir_alcance(alcance, canales.len());
+                        (division.len() > 1).then(|| division.into_iter().map(|a| ParteBitacoras::nueva(a, None, 0)).collect())
+                    }
                 }
                 None => None,
             };
@@ -2532,6 +2704,232 @@ pub(crate) mod pruebas {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// Resumen de Fase 1 sintético: (tribunal, pestaña, filas) de Residencia con `por_pagina` filas por página.
+    fn resumen_sintetico(consultas: &[(&str, &str, u64)], por_pagina: u64) -> Value {
+        json!({"estado": "VALIDADA", "consultas": consultas.iter().map(|(t, tab, n)| json!({
+            "estado": if *n > 0 { "VALIDADA" } else { "SIN_RESULTADOS" }, "registros": n, "paginas": n.div_ceil(por_pagina),
+            "seleccion": {"screen": "seguimiento", "tribunal": t, "tab": tab, "modality": "1",
+                "report": if *tab == "Informes" { json!("1") } else { Value::Null }},
+        })).collect::<Vec<_>>()})
+    }
+
+    /// Carga máxima de una pestaña (filas) al repartir `pesos` en orden entre `n` pestañas: cada una toma la siguiente
+    /// unidad de la cola al quedar libre (la de menor carga acumulada), como `bitacoras_repartidas`.
+    fn carga_maxima_en_cola(pesos: &[u64], n: usize) -> u64 {
+        let mut cargas = vec![0u64; n];
+        for p in pesos {
+            let libre = (0..n).min_by_key(|&i| cargas[i]).unwrap();
+            cargas[libre] += p;
+        }
+        cargas.into_iter().max().unwrap()
+    }
+
+    /// C6 · D-01: la corrida real de 17 tribunales (Residencia, Espera + Cumplimiento, 34 consultas, 364 filas, 15
+    /// SIN_RESULTADOS, Concepción con 140) se planifica en unidades LPT que mantienen las cuatro pestañas parejas: ninguna
+    /// supera el 35 % de las filas, frente al 41,5 % del reparto estático por tribunal.
+    #[test]
+    fn planificador_lpt_reparte_17_tribunales_sin_que_una_pestana_supere_el_35_por_ciento() {
+        // (tribunal, Cumplimiento, Espera): conteos de `resumen.json` de la corrida del 03-dic (anónimos).
+        // En el orden del alcance guardado (`seleccion.tribunals`), que fija los bloques del reparto estático.
+        let tribunales: [(&str, u64, u64); 17] = [
+            ("108", 7, 0), ("109", 12, 0), ("110", 5, 0), ("111", 0, 0), ("112", 5, 0), ("113", 3, 0), ("114", 5, 0),
+            ("119", 7, 0), ("120", 9, 0), ("121", 2, 0), ("135", 5, 0), ("45", 133, 7), ("46", 46, 0), ("47", 53, 1),
+            ("48", 55, 3), ("49", 4, 0), ("50", 2, 0),
+        ];
+        let consultas: Vec<(&str, &str, u64)> = tribunales.iter()
+            .flat_map(|(t, c, e)| [(*t, "Espera", *e), (*t, "Cumplimiento", *c)]).collect();
+        assert_eq!(consultas.len(), 34);
+        assert_eq!(consultas.iter().map(|c| c.2).sum::<u64>(), 364);
+        assert_eq!(consultas.iter().filter(|c| c.2 == 0).count(), 15);
+        let resumen = resumen_sintetico(&consultas, 30);
+        let alcance = LoteBitacoras {
+            tribunales: tribunales.iter().map(|t| t.0.to_string()).collect(), modalidades: vec!["1".into()],
+            pestanas: vec!["Espera".into(), "Cumplimiento".into()], fechas: None,
+        };
+        let unidades = planificar_unidades(&alcance, &resumen);
+        let pesos: Vec<u64> = unidades.iter().map(|u| u.peso).collect();
+        assert_eq!(pesos.iter().sum::<u64>(), 364, "cada fila en una sola unidad");
+        assert!(pesos.windows(2).all(|w| w[0] >= w[1]), "orden LPT: {pesos:?}");
+        // 19 consultas con filas; las 4 de más de 25 filas se dividen en 5 + 2 + 2 + 2 tramos.
+        assert_eq!(unidades.len(), 26);
+        let consultas_leidas: std::collections::BTreeSet<_> = unidades.iter()
+            .map(|u| (u.alcance.tribunales[0].clone(), u.alcance.pestanas[0].clone())).collect();
+        assert_eq!(consultas_leidas.len(), 19, "las 15 consultas SIN_RESULTADOS no se vuelven a consultar");
+        assert!(unidades.iter().all(|u| u.alcance.tribunales.len() == 1 && u.alcance.modalidades == ["1"]));
+        let mut concepcion: Vec<_> = unidades.iter()
+            .filter(|u| u.alcance.tribunales == ["45"] && u.alcance.pestanas == ["Cumplimiento"])
+            .map(|u| u.tramo.unwrap()).collect();
+        concepcion.sort_by_key(|t| t.desde);
+        assert_eq!(concepcion.iter().map(|t| (t.desde, t.hasta, t.total)).collect::<Vec<_>>(),
+            [(1, 1, 5), (2, 2, 5), (3, 3, 5), (4, 4, 5), (5, 5, 5)], "Concepción: 133 filas en 5 tramos de una página");
+        assert!(unidades.iter().all(|u| u.peso <= 30), "ninguna unidad supera una página de 30 filas");
+        let maxima = carga_maxima_en_cola(&pesos, 4);
+        assert!(maxima * 100 <= 364 * 35, "una pestaña lleva {maxima} de 364 filas");
+        // El reparto estático anterior (bloques por tribunal) dejaba 151 filas (41,5 %) en una sola pestaña.
+        let filas_de = |t: &str| tribunales.iter().find(|x| x.0 == t).map_or(0, |x| x.1 + x.2);
+        let estatico: Vec<u64> = dividir_alcance(&alcance, 4).iter().map(|b| b.tribunales.iter().map(|t| filas_de(t)).sum()).collect();
+        assert_eq!(estatico.iter().max(), Some(&151));
+
+        // Lo que el resumen no acredita entra completo, y un filtro distinto no permite saltar ni subdividir.
+        let mut parcial = resumen_sintetico(&[("45", "Cumplimiento", 0)], 30);
+        parcial["consultas"][0]["seleccion"]["report"] = json!("4");
+        let una = LoteBitacoras { tribunales: vec!["45".into(), "46".into()], ..alcance.clone() };
+        let unidades = planificar_unidades(&LoteBitacoras { pestanas: vec!["Cumplimiento".into()], ..una }, &parcial);
+        assert_eq!(unidades.len(), 2);
+        assert!(unidades.iter().all(|u| u.tramo.is_none() && u.peso == UMBRAL_SUBDIVISION));
+    }
+
+    /// SITFA paginado de Seguimiento (Cumplimiento, Residencia) para el reparto de la Fase 2: `filas` por tribunal, diez
+    /// por página, cada una con su bitácora. Con `caer_tras`, la pestaña deja de responder después de esas lecturas.
+    struct Paginado {
+        filas: BTreeMap<String, usize>,
+        pares: std::sync::Mutex<BTreeMap<String, String>>,
+        lecturas: std::sync::atomic::AtomicUsize,
+        caer_tras: Option<usize>,
+        caida: AtomicBool,
+    }
+
+    impl Paginado {
+        const POR_PAGINA: usize = 10;
+
+        fn nuevo(filas: &[(&str, usize)], caer_tras: Option<usize>) -> Self {
+            Paginado {
+                filas: filas.iter().map(|(t, n)| (t.to_string(), *n)).collect(),
+                pares: Default::default(), lecturas: Default::default(), caer_tras, caida: AtomicBool::new(false),
+            }
+        }
+
+        fn listado(&self) -> Vec<u8> {
+            let pares = self.pares.lock().unwrap().clone();
+            let tribunal = pares.get("COD_Tribunal_sel").cloned().unwrap_or_default();
+            let total_filas = self.filas.get(&tribunal).copied().unwrap_or(0);
+            let total = total_filas.div_ceil(Self::POR_PAGINA);
+            let pagina = pares.get("NUM_PaginaCumplimiento").and_then(|v| v.parse().ok()).unwrap_or(1usize);
+            let formulario: String = pares.iter().map(|(k, v)| {
+                let valor = match k.as_str() {
+                    "NUM_PaginaCumplimiento" => pagina.to_string(),
+                    "NUM_TotalCumplimiento" => total.to_string(),
+                    _ => v.clone(),
+                };
+                if ["COD_Tribunal_sel", "TIP_Consulta"].contains(&k.as_str()) {
+                    format!("<select name=\"{k}\"><option value=\"{valor}\" selected>{valor}</option></select>")
+                } else {
+                    format!("<input name=\"{k}\" value=\"{valor}\">")
+                }
+            }).collect();
+            let base: usize = tribunal.parse::<usize>().unwrap_or(0) * 1000;
+            let filas: String = ((pagina - 1) * Self::POR_PAGINA..(pagina * Self::POR_PAGINA).min(total_filas)).map(|i| {
+                let n = base + i;
+                let (rit, nombre, causa, ingreso) = (format!("X-{n}-2099"), format!("Persona Ficticia {n}"), 100_000 + n, 500_000 + n);
+                format!("<tr><td>{rit}</td><td>11111111-1</td><td>{nombre}</td><td>PRM Centro Ficticio</td><td>\
+                    <a onclick=\"ShowHistoria('{tribunal}','{rit}','{causa}')\">Causa</a>\
+                    <a onclick=\"ShowObservaciones('{causa}','{tribunal}','{ingreso}','12','3','0')\">Obs</a></td></tr>")
+            }).collect();
+            format!("<html><body><form name=\"InformesPpalForm\" method=\"post\" action=\"/SITFAWEB/InformesDAction.do\">{formulario}\
+                <table id=\"tablaCumplimiento\"><tr><td>RIT</td><td>RUT</td><td>Nombre</td><td>Derivacion</td><td>Acciones</td></tr>{filas}</table>\
+                </form><script>function ShowExcel(){{window.open(\"https://familia.pjud.cl/sitfa/reportes/u1_listdemo.xls\");}}</script></body></html>")
+            .into_bytes()
+        }
+    }
+
+    impl Conexion for Paginado {
+        fn llamar(&self, comando: &str, payload: Value, plazo: Duration) -> Result<Value, String> {
+            if self.caida.load(Ordering::SeqCst) && comando != "unlock" {
+                return Err(super::super::mensaje_codigo("TAB_DISCARDED").unwrap().into());
+            }
+            match comando {
+                "capabilities" => Ok(json!({"tipo": "CSMP_RUS_CAPACIDADES", "version": "2.9.0", "escritura_rus": false,
+                    "protocolos": {"bitacoras_lectura": 1, "descarga_conjunta": 1, "pdf_seleccion": 1, "pdf_copia_fija": 1,
+                        "calendario_lectura": 1, "historia_lectura": 1, "historico_lectura": 2}})),
+                "lock" | "unlock" => Ok(json!({"ok": true})),
+                "prepare" => {
+                    let respuesta = SitfaFicticio::nuevo("seguimiento", &[]).llamar("prepare", payload, plazo)?;
+                    let mut pares = BTreeMap::new();
+                    for par in respuesta["pairs"].as_array().into_iter().flatten() {
+                        if let Some([Value::String(k), Value::String(v)]) = par.as_array().map(Vec::as_slice) {
+                            pares.insert(k.clone(), v.clone());
+                        }
+                    }
+                    *self.pares.lock().unwrap() = pares;
+                    Ok(respuesta)
+                }
+                "search" => {
+                    for par in payload["pairs"].as_array().into_iter().flatten() {
+                        if let Some([Value::String(k), Value::String(v)]) = par.as_array().map(Vec::as_slice) {
+                            self.pares.lock().unwrap().insert(k.clone(), v.clone());
+                        }
+                    }
+                    let cuerpo = self.listado();
+                    Ok(json!({"status": 200, "type": "text/html", "body": base64::engine::general_purpose::STANDARD.encode(&cuerpo)}))
+                }
+                "diary_open" => {
+                    if self.caer_tras.is_some_and(|n| self.lecturas.load(Ordering::SeqCst) >= n) {
+                        self.caida.store(true, Ordering::SeqCst);
+                        return Err(super::super::mensaje_codigo("TAB_DISCARDED").unwrap().into());
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                    self.lecturas.fetch_add(1, Ordering::SeqCst);
+                    let params: BTreeMap<String, String> = serde_json::from_value(payload["params"].clone()).map_err(|e| e.to_string())?;
+                    let cuerpo = popup(&params);
+                    Ok(json!({"status": 200, "type": "text/html", "body": base64::engine::general_purpose::STANDARD.encode(&cuerpo),
+                        "digest": digest(&cuerpo), "params": payload["params"], "startedAt": "2026-10-08T12:00:00Z"}))
+                }
+                otro => Err(format!("comando no previsto en el SITFA paginado: {otro}")),
+            }
+        }
+    }
+
+    /// C6 · D-01/C2: cuatro pestañas leen una carga asimétrica (un tribunal con 140 filas, otros con 0 a 30) por la cola
+    /// LPT; una pestaña cae a mitad de una parte y otra la retoma con lo ya leído: el lote queda COMPLETO, cada fila se
+    /// lee una sola vez y las cuatro pestañas trabajaron.
+    #[test]
+    fn cola_lpt_completa_el_lote_aunque_caiga_una_pestana() {
+        let filas = [("901", 140usize), ("902", 30), ("903", 12), ("904", 5), ("905", 0), ("906", 3)];
+        let catalogo: Catalogo = serde_json::from_value(json!({
+            "pantalla": "seguimiento", "tribunales": filas.iter().map(|(t, _)| (t.to_string(), json!(format!("Tribunal ficticio {t}")))).collect::<serde_json::Map<_, _>>(),
+            "modalidades": {"1": "Residencia"}, "pestanas": ["Espera", "Cumplimiento", "Informes", "Egresados"],
+            "informes": {"1": "Por vencer (a 25 días)"}, "medidas": {"4": "Por vencer (a 45 días)"},
+        })).unwrap();
+        let alcance = LoteBitacoras {
+            tribunales: filas.iter().map(|(t, _)| t.to_string()).collect(), modalidades: vec!["1".into()],
+            pestanas: vec!["Cumplimiento".into()], fechas: None,
+        };
+        let consultas: Vec<(&str, &str, u64)> = filas.iter().map(|(t, n)| (*t, "Cumplimiento", *n as u64)).collect();
+        let partes = planificar_unidades(&alcance, &resumen_sintetico(&consultas, Paginado::POR_PAGINA as u64));
+        // 901: 14 páginas en 7 tramos de 20; 902: 3 páginas en tramos de 20 y 10; 903, 904 y 906 completos; 905 se omite.
+        assert_eq!(partes.len(), 12);
+        let pestanas: Vec<Paginado> = (0..4).map(|i| Paginado::nuevo(&filas, (i == 1).then_some(15))).collect();
+        let canales: Vec<(&(dyn Conexion + Sync), Catalogo)> =
+            pestanas.iter().map(|p| (p as &(dyn Conexion + Sync), catalogo.clone())).collect();
+        let base = carpeta("cola-lpt-pestana-caida");
+        let respaldo = base.join("respaldo");
+        std::fs::create_dir_all(&respaldo).unwrap();
+        let op = Opciones { pausa: Duration::ZERO, calendarios: false, historia: false, historico: false, ..Default::default() };
+        let mut estado = json!({});
+        let mut avisos = Vec::new();
+        let (diarios, carpetas) = bitacoras_repartidas(
+            &pestanas[0], &catalogo, partes, canales, &op, &respaldo, &base, &mut estado, &respaldo.join(PROCESO),
+            &AtomicBool::new(false), &mut |e| if let Evento::Avance(n, v) = e { if n == "warning" { avisos.push(v.to_string()) } },
+        ).unwrap();
+        assert!(pestanas[1].caida.load(Ordering::SeqCst), "la pestaña 2 cayó");
+        assert!(avisos.iter().any(|a| a.contains("Pestaña 2 detenida")), "{avisos:?}");
+        assert_eq!(diarios["estado"], "COMPLETA", "{diarios}");
+        assert_eq!((diarios["leidas"].as_u64(), diarios["fallidas"].as_u64()), (Some(190), Some(0)));
+        assert_eq!(carpetas.len(), 12);
+        let lecturas: Vec<usize> = pestanas.iter().map(|p| p.lecturas.load(Ordering::SeqCst)).collect();
+        assert_eq!(lecturas.iter().sum::<usize>(), 190, "cada fila se pidió una sola vez: {lecturas:?}");
+        assert_eq!(lecturas[1], 15);
+        assert!(lecturas.iter().all(|n| *n > 0), "{lecturas:?}");
+        let partes = estado["bitacoras_partes"].as_array().unwrap();
+        assert_eq!(partes.iter().filter(|p| p["paginas"].is_object()).count(), 9, "7 tramos de 901 y 2 de 902");
+        assert!(partes.iter().all(|p| p["carpeta"].as_str().is_some_and(|c| base.join(relativa(c)).join(MANIFIESTO).is_file())));
+        // «Retomar paquete…» relee las partes del control con su tramo y su peso.
+        let guardadas = partes_guardadas(&base, &estado, None).unwrap().unwrap();
+        assert_eq!(guardadas.iter().filter(|p| p.tramo.is_some()).count(), 9);
+        assert_eq!(guardadas.iter().map(|p| p.peso).sum::<u64>(), 190);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn bitacoras_repartidas_entre_pestanas_dan_el_mismo_paquete_y_se_pueden_retomar() {
         use std::sync::Mutex;
@@ -2610,7 +3008,7 @@ pub(crate) mod pruebas {
         // reutilizan lo ya leído por cada parte.
         let guardadas = partes_guardadas(&raiz, &control, fechas).unwrap().unwrap();
         assert_eq!(guardadas.len(), 2);
-        assert!(guardadas.iter().all(|(_, c)| c.is_some()));
+        assert!(guardadas.iter().all(|p| p.carpeta.is_some()));
         let mut estado = control.clone();
         let principal = nueva();
         let (diarios, carpetas) = bitacoras_repartidas(

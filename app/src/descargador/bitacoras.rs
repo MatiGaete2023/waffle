@@ -77,8 +77,8 @@ const PESTANAS_CALENDARIO: [&str; 2] = ["Cumplimiento", "Informes"];
 /// Ventana por omisión y ventanas que se ofrecen para reutilizar lecturas de otros lotes.
 pub const REUTILIZAR_HORAS: u32 = 12;
 pub const VENTANAS_REUTILIZACION: [u32; 4] = [6, 12, 24, 48];
-/// Lotes de bitácoras revisados: un paquete repartido en pestañas deja hasta cuatro.
-const REUTILIZAR_CARPETAS: usize = 40;
+/// Lotes de bitácoras revisados: un paquete repartido en pestañas deja una carpeta por consulta o tramo (D-01).
+const REUTILIZAR_CARPETAS: usize = 160;
 
 /// `lotes.Batch` de Seguimiento para bitácoras (informe por omisión «1», sin otros filtros conservados).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -155,6 +155,36 @@ impl LoteBitacoras {
         }
         Ok(plan)
     }
+}
+
+/// D-01: tramo de páginas de UNA consulta de Seguimiento (1..=total, inclusivo) para repartir un listado grande entre
+/// pestañas. `total` son las páginas que acreditó la Fase 1: si el listado cambió, el tramo no se lee.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TramoPaginas {
+    pub desde: usize,
+    pub hasta: usize,
+    pub total: usize,
+}
+
+impl TramoPaginas {
+    pub fn a_json(&self) -> Value {
+        json!({"desde": self.desde, "hasta": self.hasta, "total": self.total})
+    }
+
+    pub fn desde_json(v: &Value) -> Option<Self> {
+        let n = |k: &str| v[k].as_u64().and_then(|x| usize::try_from(x).ok());
+        let t = TramoPaginas { desde: n("desde")?, hasta: n("hasta")?, total: n("total")? };
+        (1 <= t.desde && t.desde <= t.hasta && t.hasta <= t.total).then_some(t)
+    }
+}
+
+/// `asdict(batch)` y, en un tramo, sus páginas: dos tramos de la misma consulta no se confunden al retomar.
+fn seleccion_con(lote: &LoteBitacoras, tramo: Option<TramoPaginas>) -> Value {
+    let mut s = lote.seleccion();
+    if let Some(t) = tramo {
+        s["paginas"] = t.a_json();
+    }
+    s
 }
 
 /// Formato de fechas del puente SITFA y de los comprobantes de descarga.
@@ -364,13 +394,32 @@ pub fn ejecutar_con_avance(
     cancelar: &AtomicBool,
     avance: Avance<'_>,
 ) -> Result<Value, String> {
+    ejecutar_tramo(conexion, catalogo, lote_bitacoras, None, destino, opciones, cancelar, avance)
+}
+
+/// `ejecutar_con_avance` de un tramo de páginas de una sola consulta (D-01): recorre las páginas anteriores sin leer
+/// sus filas y lee solo las filas, la historia y el histórico de las páginas del tramo.
+#[allow(clippy::too_many_arguments)]
+pub fn ejecutar_tramo(
+    conexion: &dyn Conexion,
+    catalogo: &Catalogo,
+    lote_bitacoras: &LoteBitacoras,
+    tramo: Option<TramoPaginas>,
+    destino: &Path,
+    opciones: &Opciones,
+    cancelar: &AtomicBool,
+    avance: Avance<'_>,
+) -> Result<Value, String> {
     let plan = lote_bitacoras.plan(catalogo)?;
+    if tramo.is_some() && plan.len() != 1 {
+        return Err("Un tramo de páginas corresponde a una sola consulta.".into());
+    }
     let inicio = opciones.ahora.unwrap_or_else(|| ahora_local().fixed_offset());
     let (mut previos, mut antiguos) = (Vec::new(), BTreeMap::new());
     let carpeta = if let Some(retomar) = &opciones.retomar {
         let carpeta = retomar.canonicalize().map_err(|e| format!("No se pudo abrir el lote recuperado: {e}"))?;
         let anterior = cargar(&carpeta.join(MANIFIESTO))?;
-        if anterior["seleccion"] != lote_bitacoras.seleccion() {
+        if anterior["seleccion"] != seleccion_con(lote_bitacoras, tramo) {
             return Err("El alcance no coincide con el lote recuperado.".into());
         }
         for clave in ["registros", "anteriores_no_reenumeradas"] {
@@ -399,7 +448,7 @@ pub fn ejecutar_con_avance(
         conexion,
         carpeta: carpeta.clone(),
         estado: json!({
-            "version": 1, "tipo": "BITACORAS_LECTURA", "estado": "EN_CURSO", "seleccion": lote_bitacoras.seleccion(),
+            "version": 1, "tipo": "BITACORAS_LECTURA", "estado": "EN_CURSO", "seleccion": seleccion_con(lote_bitacoras, tramo),
             "fecha": inicio.format("%Y-%m-%dT%H:%M:%S%.6f%:z").to_string(), "consultas": [], "registros": [],
             "origen": {"version": "2.9.0", "commit": "desarrollo"},
         }),
@@ -469,7 +518,7 @@ pub fn ejecutar_con_avance(
         }
         for (indice, perfil) in plan.iter().enumerate() {
             (s.avance)("query", json!({"index": indice + 1, "total": plan.len(), "label": perfil.etiqueta}));
-            if !enumerar(&mut s, catalogo, perfil, lote_bitacoras.fechas)? {
+            if !enumerar(&mut s, catalogo, perfil, lote_bitacoras.fechas, tramo)? {
                 break;
             }
         }
@@ -573,7 +622,13 @@ pub fn ejecutar_con_avance(
 }
 
 /// `enumerar_listado`: formulario, páginas del listado y lectura de cada fila. `Ok(false)` detiene el lote.
-fn enumerar(s: &mut Sesion<'_>, catalogo: &Catalogo, perfil: &Perfil, fechas: Option<(NaiveDate, NaiveDate)>) -> Result<bool, Detencion> {
+fn enumerar(
+    s: &mut Sesion<'_>,
+    catalogo: &Catalogo,
+    perfil: &Perfil,
+    fechas: Option<(NaiveDate, NaiveDate)>,
+    tramo: Option<TramoPaginas>,
+) -> Result<bool, Detencion> {
     s.detener_si_cancelada()?;
     let Alcance::Seguimiento { pestana, modalidad, reporte } = &perfil.alcance else {
         return Err(Detencion::Lote("Las bitácoras se consultan desde Seguimiento.".into()));
@@ -611,6 +666,7 @@ fn enumerar(s: &mut Sesion<'_>, catalogo: &Catalogo, perfil: &Perfil, fechas: Op
         lote::validar_fechas_formulario(&pares, fechas).map_err(Detencion::Consulta)?;
         let html = lote::cuerpo(&s.pedir("search", json!({"pairs": pares, "timeout": ESPERA_MS}))?, false)?;
         let primera = match sitfa::validar_respuesta(&html, &pares, &consulta, None)? {
+            Respuesta::SinRegistros if tramo.is_some() => return Err(Detencion::Consulta(LISTADO_CAMBIO.into())),
             Respuesta::SinRegistros => {
                 s.estado["consultas"][q]["estado"] = json!("SIN_REGISTROS");
                 s.persistir(false)?;
@@ -621,9 +677,17 @@ fn enumerar(s: &mut Sesion<'_>, catalogo: &Catalogo, perfil: &Perfil, fechas: Op
         if primera.actual != 1 {
             return Err(Detencion::Consulta("La consulta no comenzó en la primera página.".into()));
         }
+        // D-01: el tramo se planificó con las páginas de la Fase 1; con otro total las filas cambiaron de página.
+        if let Some(t) = tramo {
+            if primera.total != t.total {
+                return Err(Detencion::Consulta(format!("{LISTADO_CAMBIO} (tenía {} páginas y ahora {}).", t.total, primera.total)));
+            }
+            s.estado["consultas"][q]["tramo"] = t.a_json();
+        }
+        let (leer_desde, leer_hasta) = tramo.map_or((1, primera.total), |t| (t.desde, t.hasta));
         let mut vistos = BTreeSet::new();
         let (mut actuales, mut pagina, mut cuerpo_html) = (pares.clone(), primera.clone(), html);
-        for numero in 1..=primera.total {
+        for numero in 1..=leer_hasta {
             s.detener_si_cancelada()?;
             if numero > 1 {
                 actuales = sitfa::siguiente_consulta(&actuales, &consulta, &pagina, numero)?;
@@ -636,6 +700,10 @@ fn enumerar(s: &mut Sesion<'_>, catalogo: &Catalogo, perfil: &Perfil, fechas: Op
                         ))
                     }
                 };
+            }
+            if numero < leer_desde {
+                // Página de otro tramo: solo se recorre para llegar a las propias.
+                continue;
             }
             let seleccion = vinculos::Seleccion {
                 tribunal: perfil.tribunal.clone(),
@@ -696,6 +764,10 @@ fn enumerar(s: &mut Sesion<'_>, catalogo: &Catalogo, perfil: &Perfil, fechas: Op
         }
     }
 }
+
+/// D-01: el listado de un tramo ya no tiene las páginas con que se planificó el reparto.
+pub const LISTADO_CAMBIO: &str =
+    "El listado cambió desde la consulta inicial del paquete; este tramo no se leyó para no perder ni repetir filas. Crea un paquete nuevo";
 
 /// `leer_bitacora`: identidad, lectura de la bitácora de la fila y pausa.
 #[allow(clippy::too_many_arguments)]
