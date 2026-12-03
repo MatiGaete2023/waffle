@@ -1,5 +1,7 @@
 # Diseño de Flow Rust
 
+> **Aviso · Versión Python congelada (3-dic-2026).** La versión Python (Flow Python: `src/`, `descargador/`, `tests/`, `anonimizador/`, `META4_Bitacoras/`, `descargador_lite/` y la rama `flow-python`) **ya no recibe mejoras ni actualizaciones, salvo orden expresa del usuario**. Se conserva solo como referencia funcional y como oráculo de las pruebas de Flow Rust; todo desarrollo nuevo se hace en `app/` (Flow Rust). Ver [PYTHON_CONGELADO.md](../../PYTHON_CONGELADO.md).
+
 La interfaz de escritorio vive en [`app/`](../../app/) (`main.rs`, `ui.rs`, `theme.rs`, `descargador_ui.rs`, `descargador_resultados_ui.rs`, `meta4_ui.rs`, `revision_ui.rs`). Las referencias locales de abajo se generaron en Windows con el ejemplo ficticio y un perfil aislado; para reproducirlas en CI (`entrega=true`), ver [Verificación](VERIFICACION.md).
 
 | Vista | Referencia local | Qué comprobar |

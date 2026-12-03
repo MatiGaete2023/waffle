@@ -1,5 +1,7 @@
 # Diccionario CSMP_CAPTURE_V1
 
+> **Aviso · Versión Python congelada (3-dic-2026).** La versión Python (Flow Python: `src/`, `descargador/`, `tests/`, `anonimizador/`, `META4_Bitacoras/`, `descargador_lite/` y la rama `flow-python`) **ya no recibe mejoras ni actualizaciones, salvo orden expresa del usuario**. Se conserva solo como referencia funcional y como oráculo de las pruebas de Flow Rust; todo desarrollo nuevo se hace en `app/` (Flow Rust). Ver [PYTHON_CONGELADO.md](../../PYTHON_CONGELADO.md).
+
 CSV UTF-8 (BOM aceptado), coma RFC 4180, LF; todas las celdas son cadenas.
 Vacío representa desconocido/no aplicable; en text/response representa literal vacío.
 IDs no se convierten en números ni se construyen desde RIT/nombre. Campos JSON son objetos.

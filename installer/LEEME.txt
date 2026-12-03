@@ -1,6 +1,9 @@
 Flow Rust - Instalación y Actualizaciones
 ========================================
 
+Aviso: la version Python (Flow Python) esta congelada desde el 3-dic-2026 y ya no recibe mejoras ni actualizaciones,
+salvo orden expresa del usuario. Todo desarrollo nuevo se hace en Flow Rust.
+
 Instalación desde OneDrive (o carpeta de red/nube)
 --------------------------------------------------
 Por estabilidad de Windows y sincronización de OneDrive:

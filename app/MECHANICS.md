@@ -1,5 +1,7 @@
 # Hoja de reglas — Flow (Rust)
 
+> **Aviso · Versión Python congelada (3-dic-2026).** La versión Python (Flow Python: `src/`, `descargador/`, `tests/`, `anonimizador/`, `META4_Bitacoras/`, `descargador_lite/` y la rama `flow-python`) **ya no recibe mejoras ni actualizaciones, salvo orden expresa del usuario**. Se conserva solo como referencia funcional y como oráculo de las pruebas de Flow Rust; todo desarrollo nuevo se hace en `app/` (Flow Rust). Ver [PYTHON_CONGELADO.md](../PYTHON_CONGELADO.md).
+
 La ampliación de estas reglas y herramientas se sigue desde el [plan vigente](../docs/migracion_python_rust/PLAN.md). Esta hoja documenta la base del Asistente que analiza Excel.
 
 Fuente: el código Python del ZIP `flow-flow-python`. **No hay código máquina que descompilar**: el ZIP contiene

@@ -1,5 +1,7 @@
 # Verificación de `app/`
 
+> **Aviso · Versión Python congelada (3-dic-2026).** La versión Python (Flow Python: `src/`, `descargador/`, `tests/`, `anonimizador/`, `META4_Bitacoras/`, `descargador_lite/` y la rama `flow-python`) **ya no recibe mejoras ni actualizaciones, salvo orden expresa del usuario**. Se conserva solo como referencia funcional y como oráculo de las pruebas de Flow Rust; todo desarrollo nuevo se hace en `app/` (Flow Rust). Ver [PYTHON_CONGELADO.md](../../PYTHON_CONGELADO.md).
+
 La versión anterior, con los comandos de PowerShell paso a paso y el crate `.aislado`, está en [historico/VERIFICACION_20261123.md](historico/VERIFICACION_20261123.md). El crate `.aislado` ya no hace falta.
 
 ## Niveles

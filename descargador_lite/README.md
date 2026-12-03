@@ -1,5 +1,7 @@
 # SITFA Lite · Descargas RUS
 
+> **Aviso · Versión Python congelada (3-dic-2026).** La versión Python (Flow Python: `src/`, `descargador/`, `tests/`, `anonimizador/`, `META4_Bitacoras/`, `descargador_lite/` y la rama `flow-python`) **ya no recibe mejoras ni actualizaciones, salvo orden expresa del usuario**. Se conserva solo como referencia funcional y como oráculo de las pruebas de Flow Rust; todo desarrollo nuevo se hace en `app/` (Flow Rust). Ver [PYTHON_CONGELADO.md](../PYTHON_CONGELADO.md).
+
 **1.1.0 (rama Rediseno):** consultas en la lista lateral, filtros como fichas, opciones que se cargan solas al
 conectar, período «Sin filtro / Por fecha» con calendario y avance por consulta. Manuales ilustrados y videos narrados
 actualizados a 1.1.

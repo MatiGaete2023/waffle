@@ -1,5 +1,7 @@
 # Flow (Rust) · Estudio D
 
+> **Aviso · Versión Python congelada (3-dic-2026).** La versión Python (Flow Python: `src/`, `descargador/`, `tests/`, `anonimizador/`, `META4_Bitacoras/`, `descargador_lite/` y la rama `flow-python`) **ya no recibe mejoras ni actualizaciones, salvo orden expresa del usuario**. Se conserva solo como referencia funcional y como oráculo de las pruebas de Flow Rust; todo desarrollo nuevo se hace en `app/` (Flow Rust). Ver [PYTHON_CONGELADO.md](../PYTHON_CONGELADO.md).
+
 > Workspace histórico de esta rama. El plan de migración y el escritorio vigente están en [Migración Flow Rust](../MIGRACION_RUST.md).
 
 Un solo programa para Windows, sin instalar Python: lee el Excel de RUS, propone la observación de cada registro y

@@ -1,5 +1,7 @@
 # Flow Rust · migración funcional
 
+> **Aviso · Versión Python congelada (3-dic-2026).** La versión Python (Flow Python: `src/`, `descargador/`, `tests/`, `anonimizador/`, `META4_Bitacoras/`, `descargador_lite/` y la rama `flow-python`) **ya no recibe mejoras ni actualizaciones, salvo orden expresa del usuario**. Se conserva solo como referencia funcional y como oráculo de las pruebas de Flow Rust; todo desarrollo nuevo se hace en `app/` (Flow Rust). Ver [PYTHON_CONGELADO.md](PYTHON_CONGELADO.md).
+
 La aplicación Rust vigente de esta rama es [`app/`](app/), el proyecto de escritorio eframe/egui. Su entrada es `app/src/main.rs` y el ejecutable es `flow_rust.exe`. La referencia funcional congelada es la rama [`flow-python`](https://github.com/MatiGaete2023/waffle/tree/flow-python) (SHA fijado en [`app/qa/REFERENCIA_PYTHON.json`](app/qa/REFERENCIA_PYTHON.json)).
 
 | Documento | Contenido |
