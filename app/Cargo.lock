@@ -1509,10 +1509,8 @@ dependencies = [
 name = "flow-residencia"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
  "calamine",
  "chrono",
- "flate2",
  "flow-csmp",
  "rust_xlsxwriter",
  "serde_json",

@@ -14,6 +14,7 @@ use std::path::Path;
 pub const VERSION_REGLAS: &str = concat!("informe_residencia ", env!("CARGO_PKG_VERSION"), " · reglas 2026-12-01");
 pub const GESTION: &str = "Gestión y Vencimientos";
 pub const ELIMINADOS: &str = "Registros Eliminados";
+const DUPLICADOS: &str = "Duplicados";
 
 /// Tabla de la hoja `Registros Eliminados`, agrupada por hoja origen con sus encabezados exactos.
 pub fn tabla_eliminados(c: &Corrida) -> Vec<Vec<Valor>> {
@@ -348,7 +349,7 @@ fn armar(
     tabla(libro, "Órdenes", &["CLAVE", "CAUSA", "RIT", "PERSONA", "NOMBRE", "ORDEN", "ESTADO", "CIERRE", "FILA EN LISTADO MANUAL", "DETALLE", "FUENTES"], &hallazgos)?;
 
     let duplicados: Vec<Vec<Valor>> = crate::duplicados::detectar(c).iter().map(|d| vec![t(d.grupo_id.clone()), t(d.criterio), t(d.alcance.clone()), t(d.hoja.clone()), n(d.fila as usize), t(d.tribunal.clone()), t(d.rit.clone()), t(d.rut.clone()), t(d.nombre.clone()), t(d.residencia.clone()), t(d.clave.clone()), t(d.observacion.clone())]).collect();
-    tabla(libro, "Duplicados", &["GRUPO_ID", "CRITERIO", "ALCANCE", "HOJA", "FILA FINAL", "TRIBUNAL", "RIT", "RUT", "NOMBRE NNA", "RESIDENCIA", "CLAVE INGRESO", "OBSERVACIÓN"], &duplicados)?;
+    tabla(libro, DUPLICADOS, &["GRUPO_ID", "CRITERIO", "ALCANCE", "HOJA", "FILA FINAL", "TRIBUNAL", "RIT", "RUT", "NOMBRE NNA", "RESIDENCIA", "CLAVE INGRESO", "OBSERVACIÓN"], &duplicados)?;
 
     let gestion: Vec<Vec<Valor>> = c
         .gestion
@@ -379,7 +380,7 @@ fn armar(
     }
     for (nombre, filas) in otras {
         // Una hoja heredada no puede llamarse como una de este control.
-        let reservado = [RESUMEN, "Cobertura", "Cambios", "Cotejos", "Alertas", "Órdenes", GESTION, ELIMINADOS, VINCULOS, INVENTARIO, SIN_DESTINO, EQUIVALENCIAS];
+        let reservado = [RESUMEN, "Cobertura", "Cambios", "Cotejos", "Alertas", "Órdenes", DUPLICADOS, GESTION, ELIMINADOS, VINCULOS, INVENTARIO, SIN_DESTINO, EQUIVALENCIAS];
         if !reservado.iter().any(|r| normalizar(r) == normalizar(nombre)) {
             auxiliar(libro, nombre, filas)?;
         }

@@ -6,6 +6,7 @@
 #>
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $Plan = $env:RESIDENCIA_PLAN
 $Cancelar = $env:RESIDENCIA_CANCELAR
 $reloj = [Diagnostics.Stopwatch]::StartNew()

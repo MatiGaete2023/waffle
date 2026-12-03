@@ -126,6 +126,24 @@ fn p16_el_control_conserva_auxiliares_y_permite_reconstruir_cada_decision() {
 }
 
 #[test]
+fn p16_el_control_recalcula_duplicados_aunque_existan_en_la_base() {
+    let dir = temporal("duplicados_del_mes_anterior");
+    let ruta_base = dir.join("base.xlsx");
+    libro(&ruta_base, &[
+        ("CUMPLIMIENTO", vec![BASE.to_vec()]),
+        ("ESPERA", vec![BASE.to_vec()]),
+        ("dUpLiCaDoS", vec![vec!["DUP anterior ficticio"]]),
+        ("Actas", vec![vec!["Antecedente ficticio"]]),
+    ]);
+    let (insumos, c) = correr(&Fuentes { base: ruta_base, ..ficticias() });
+    let ruta = dir.join("Control.xlsx");
+    salida_control::escribir(&insumos, &c, "ENTREGA-2", "Operativo.xlsx", "abc", &ruta).unwrap();
+    assert_eq!(hojas(&ruta).iter().filter(|n| n.eq_ignore_ascii_case("Duplicados")).count(), 1);
+    assert_eq!(tabla(&ruta, "Duplicados")[0][0], "GRUPO_ID");
+    assert_eq!(tabla(&ruta, "Actas"), [["Antecedente ficticio"]]);
+}
+
+#[test]
 fn p03_sin_confirmar_el_corte_la_exportacion_queda_pendiente() {
     let (insumos, c) = correr(&ficticias());
     let destino = temporal("sin_confirmar");
@@ -153,6 +171,30 @@ fn p18_sin_auxiliares_no_se_publica_una_entrega_que_perderia_datos() {
 
 #[test]
 #[ignore = "requiere Excel de escritorio"]
+fn r04_convierte_la_base_xls_sin_modificar_el_original() {
+    let dir = temporal("base_xls");
+    let origen = dato("plantilla_ficticia.xlsx");
+    let xls = dir.join("base.xls");
+    let comando = "$x=New-Object -ComObject Excel.Application; $x.DisplayAlerts=$false; try { $w=$x.Workbooks.Open($env:FLOW_XLS_ORIGEN,0,$true); $w.SaveAs($env:FLOW_XLS_DESTINO,56); $w.Close($false) } finally { $x.Quit() }";
+    let estado = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", comando])
+        .env("FLOW_XLS_ORIGEN", origen)
+        .env("FLOW_XLS_DESTINO", &xls)
+        .status()
+        .unwrap();
+    assert!(estado.success() && xls.is_file());
+    let original = huella(&xls);
+    let (insumos, c) = correr(&Fuentes { base: xls.clone(), ..ficticias() });
+    let e = salida::exportar(&insumos, &c, Some(corte()), &dir.join("salida"), &Opciones::default()).unwrap();
+    assert_eq!(e.operativo.extension().unwrap(), "xlsx");
+    assert_eq!(tabla(&e.operativo, "CUMPLIMIENTO").len(), 3);
+    assert_eq!(tabla(&e.operativo, "ESPERA").len(), 2);
+    assert_eq!(contenido(&e.carpeta), ["Control Residencia 20261031.xlsx", "Informe Residencia 20261031.xlsx"]);
+    assert_eq!(huella(&xls), original);
+}
+
+#[test]
+#[ignore = "requiere Excel de escritorio"]
 fn p15_p18_entrega_el_par_sin_tocar_originales_y_versiona() {
     let (insumos, c) = correr(&ficticias());
     let original = huella(&dato("plantilla_ficticia.xlsx"));
@@ -160,7 +202,7 @@ fn p15_p18_entrega_el_par_sin_tocar_originales_y_versiona() {
     let e = salida::exportar(&insumos, &c, Some(corte()), &destino, &Opciones::default()).unwrap();
     assert_eq!(huella(&dato("plantilla_ficticia.xlsx")), original);
     assert_eq!(e.carpeta.file_name().unwrap(), "Residencia_20261031");
-    assert_eq!(hojas(&e.operativo), ["CUMPLIMIENTO", "ESPERA", "NNA con Orden de Busqueda", "Registros Eliminados", "Resumen"]);
+    assert_eq!(hojas(&e.operativo), ["CUMPLIMIENTO", "ESPERA", "NNA con Orden de Busqueda", "Registros Eliminados", "Resumen", "Duplicados"]);
     let resumen = tabla(&e.operativo, "Resumen");
     let campo = |c: &str| resumen.iter().find(|f| f[0] == c).unwrap_or_else(|| panic!("{c}"))[1].clone();
     assert_eq!((campo("Corte confirmado").as_str(), campo("Filas con SI en Q").as_str()), ("31-10-2026", "2"));
@@ -242,7 +284,7 @@ fn base_con_justificacion(ruta: &Path) {
             h.write_string(0, c as u16, t).unwrap();
         }
         if con_fila {
-            for (c, v) in fila("Persona Ficticia A", "11111111-2", "P-1-2026", "Aurora").iter().enumerate() {
+            for (c, v) in fila("Persona Ficticia A", "11111111-2", "P-1-2099", "Aurora").iter().enumerate() {
                 h.write_string(1, c as u16, *v).unwrap();
             }
             h.write_string(1, 12, "Justificación que debe sobrevivir").unwrap();
@@ -342,7 +384,7 @@ fn p18_volumen_de_un_mes_300_filas_30_traslados_20_altas() {
         h.write_row(0, 0, BASE).unwrap();
         for (r, i) in rango.enumerate() {
             let (n, rut) = persona(i);
-            let valores = [n.as_str(), rut.as_str(), "P-1-2026", "Juzgado de Concepción", "Aurora", "", "", "NO", "", "NO", "", ""];
+            let valores = [n.as_str(), rut.as_str(), "P-1-2099", "Juzgado de Concepción", "Aurora", "", "", "NO", "", "NO", "", ""];
             for (c, v) in valores.iter().enumerate() {
                 h.write_string(r as u32 + 1, c as u16, *v).unwrap();
             }
@@ -420,9 +462,9 @@ fn perfil_envio_limpio_y_eliminacion_real_en_excel() {
     let ruta = dir.join("base.xlsx");
     let mut libro = Workbook::new();
     let enc = BASE.to_vec();
-    let mut f_activa = fila("Persona Ficticia Activa", "11111111-2", "P-1-2026", "Aurora");
+    let mut f_activa = fila("Persona Ficticia Activa", "11111111-2", "P-1-2099", "Aurora");
     f_activa[7] = "SI";
-    let mut f_ausente = fila("Persona Ficticia Ausente", "22222222-3", "X-2-2026", "Aurora");
+    let mut f_ausente = fila("Persona Ficticia Ausente", "22222222-3", "X-2-2099", "Aurora");
     f_ausente[7] = "SI";
     let h_c = libro.add_worksheet();
     h_c.set_name("CUMPLIMIENTO").unwrap();
@@ -435,8 +477,8 @@ fn perfil_envio_limpio_y_eliminacion_real_en_excel() {
     let h_o = libro.add_worksheet();
     h_o.set_name("NNA con Orden de Busqueda").unwrap();
     h_o.write_row(0, 0, ["N°", "NOMBRE NNA", "RUT NNA", "RIT P", "RIT X", "OBSERVACIONES"]).unwrap();
-    h_o.write_row(1, 0, ["1", "Persona Ficticia Activa", "11111111-2", "P-1-2026", "", "Mantener"]).unwrap();
-    h_o.write_row(2, 0, ["2", "Persona Ficticia Ausente", "22222222-3", "", "X-2-2026", "Debe eliminarse"]).unwrap();
+    h_o.write_row(1, 0, ["1", "Persona Ficticia Activa", "11111111-2", "P-1-2099", "", "Mantener"]).unwrap();
+    h_o.write_row(2, 0, ["2", "Persona Ficticia Ausente", "22222222-3", "", "X-2-2099", "Debe eliminarse"]).unwrap();
     let h_cat = libro.add_worksheet();
     h_cat.set_name("RES-CUPOS-M.EDAD-EMB. PEND").unwrap();
     h_cat.write_row(0, 0, ["NOMBRE RESIDENCIA", "CÓDIGO MEJOR NIÑEZ", "TIPO RESIDENCIA"]).unwrap();
@@ -447,9 +489,9 @@ fn perfil_envio_limpio_y_eliminacion_real_en_excel() {
     consolidado(&fuente, &[["Persona Ficticia Activa", "11111111-2", "Aurora", "01-11-2010", ""]], &[]);
     let (insumos, c) = correr(&Fuentes { base: ruta, capturas: vec![], legado: Some(fuente), control_previo: None });
 
-    // 1. Perfil Revisión Interna: incluye Registros Eliminados y Resumen; CUMPLIMIENTO y Órdenes sin la persona ausente.
+    // 1. Perfil Revisión interna: incluye Registros Eliminados, Resumen y Duplicados.
     let e_rev = salida::exportar(&insumos, &c, Some(corte()), &dir.join("sal_rev"), &Opciones::default()).unwrap();
-    assert_eq!(hojas(&e_rev.operativo), ["CUMPLIMIENTO", "ESPERA", "NNA con Orden de Busqueda", "Registros Eliminados", "Resumen"]);
+    assert_eq!(hojas(&e_rev.operativo), ["CUMPLIMIENTO", "ESPERA", "NNA con Orden de Busqueda", "Registros Eliminados", "Resumen", "Duplicados"]);
     assert_eq!(tabla(&e_rev.operativo, "CUMPLIMIENTO").len(), 2, "encabezado + única fila activa");
     assert_eq!(tabla(&e_rev.operativo, "NNA con Orden de Busqueda").len(), 2, "encabezado + única orden activa");
     let elim = tabla(&e_rev.operativo, "Registros Eliminados");
@@ -464,4 +506,5 @@ fn perfil_envio_limpio_y_eliminacion_real_en_excel() {
     assert!(!enc_cump.iter().any(|h| h == "REGLA ALERTA COLOR"), "{enc_cump:?}");
     assert!(hojas(&e_limpio.control).iter().any(|h| h == "Gestión y Vencimientos"));
     assert!(hojas(&e_limpio.control).iter().any(|h| h == "Registros Eliminados"));
+    assert_eq!(tabla(&e_limpio.control, "Duplicados"), tabla(&e_rev.control, "Duplicados"));
 }

@@ -88,6 +88,7 @@ pub struct Entrega {
 }
 
 const CANCELADA: &str = "Exportación cancelada; no se publicó ningún archivo.";
+const ENTRADA_XLS: &str = "~entrada.xls";
 
 /// `confirmado` es la fecha de corte que el operador confirmó; debe coincidir con la de la corrida.
 pub fn exportar(
@@ -148,14 +149,14 @@ fn construir(
         }
     };
     let fecha = c.corte.format("%Y%m%d");
-    let extension = if extension == "xls" { "xlsx" } else { extension };
-    let nombre_operativo = format!("Informe Residencia {fecha}.{extension}");
+    let origen_xls = extension == "xls";
+    let extension_salida = if origen_xls { "xlsx" } else { extension };
+    let nombre_operativo = format!("Informe Residencia {fecha}.{extension_salida}");
     let nombre_control = format!("Control Residencia {fecha}.xlsx");
     avanzar(Etapa::Preparar)?;
     let operativo = temporal.join(&nombre_operativo);
-    let origen_xls = extension == "xls";
     if origen_xls {
-        crear_nuevo(&temporal.join("~entrada.xls"), datos)?;
+        crear_nuevo(&temporal.join(ENTRADA_XLS), datos)?;
     } else {
         crear_nuevo(&operativo, datos)?;
     }
@@ -187,6 +188,10 @@ fn construir(
             e
         }
     })?;
+    if origen_xls {
+        std::fs::remove_file(temporal.join(ENTRADA_XLS))
+            .map_err(|e| format!("No se pudo retirar la copia temporal del libro .xls: {e}"))?;
+    }
     operativo::comprobar(insumos, c, &operativo, extras.incluir_regla_alerta)?;
     avanzar(Etapa::Control)?;
     let huella = format!("{:x}", Sha256::digest(std::fs::read(&operativo).map_err(|e| format!("No se pudo releer el operativo: {e}"))?));

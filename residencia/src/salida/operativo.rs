@@ -20,30 +20,6 @@ const PLAZO: Duration = Duration::from_secs(20 * 60);
 #[cfg_attr(not(windows), allow(dead_code))]
 const COLUMNAS_FECHA: [Columna; 3] = [Columna::Nacimiento, Columna::FichaIndividual, Columna::Revision];
 
-/// El guion sin comentarios ni sangría, en base64 de UTF-16LE para `-EncodedCommand`: la política de ejecución de
-/// scripts no se aplica a esta forma.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn codificado() -> String {
-    use base64::Engine;
-    let compacto: Vec<&str> = SCRIPT
-        .lines()
-        .map(str::trim)
-        .scan(false, |bloque, linea| {
-            let comentario = *bloque || linea.starts_with("<#") || linea.starts_with('#');
-            *bloque = (*bloque || linea.starts_with("<#")) && !linea.ends_with("#>");
-            Some(if comentario { "" } else { linea })
-        })
-        .filter(|l| !l.is_empty())
-        .collect();
-    let fuente = compacto.join("\n");
-    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
-    std::io::Write::write_all(&mut gzip, fuente.as_bytes()).expect("buffer gzip");
-    let comprimido = gzip.finish().expect("buffer gzip");
-    let bootstrap = format!("$b=[Convert]::FromBase64String('{}');$m=[IO.MemoryStream]::new($b);$g=[IO.Compression.GZipStream]::new($m,[IO.Compression.CompressionMode]::Decompress);iex ([IO.StreamReader]::new($g).ReadToEnd())", base64::engine::general_purpose::STANDARD.encode(comprimido));
-    let utf16: Vec<u8> = bootstrap.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    base64::engine::general_purpose::STANDARD.encode(utf16)
-}
-
 #[cfg_attr(not(windows), allow(dead_code))]
 fn valor_json(v: &Valor) -> Value {
     let (tipo, valor) = match v {
@@ -239,7 +215,7 @@ pub(super) fn plan(
     });
     let nombres: Vec<&str> = hojas.values().map(|h| h.nombre.as_str()).collect();
     let duplicados = if incluir_duplicados { crate::duplicados::detectar(c).iter().map(|d| json!([d.grupo_id,d.criterio,d.alcance,d.hoja,d.fila,d.tribunal,d.rit,d.rut,d.nombre,d.residencia,d.clave,d.observacion])).collect::<Vec<_>>() } else { Vec::new() };
-    json!({"copia": copia, "origen": if extras.origen_xls { copia.with_file_name("~entrada.xls") } else { copia.to_path_buf() }, "origen_xls": extras.origen_xls, "incluir_regla_alerta": incluir_regla_alerta, "incluir_duplicados": incluir_duplicados, "duplicados": duplicados, "duplicados_encabezados": ["GRUPO_ID","CRITERIO","ALCANCE","HOJA","FILA FINAL","TRIBUNAL","RIT","RUT","NOMBRE NNA","RESIDENCIA","CLAVE INGRESO","OBSERVACIÓN"], "hojas": nombres, "insertar": insertar, "altas": altas, "copiar": copiar,
+    json!({"copia": copia, "origen": if extras.origen_xls { copia.with_file_name(super::ENTRADA_XLS) } else { copia.to_path_buf() }, "origen_xls": extras.origen_xls, "incluir_regla_alerta": incluir_regla_alerta, "incluir_duplicados": incluir_duplicados, "duplicados": duplicados, "duplicados_encabezados": ["GRUPO_ID","CRITERIO","ALCANCE","HOJA","FILA FINAL","TRIBUNAL","RIT","RUT","NOMBRE NNA","RESIDENCIA","CLAVE INGRESO","OBSERVACIÓN"], "hojas": nombres, "insertar": insertar, "altas": altas, "copiar": copiar,
         "celdas": celdas, "borrar": borrar, "eliminados_origen": eliminados_origen,
         "numeracion": numeracion, "columnas_alerta": columnas_alerta,
         "colores": colores, "filtros": filtros, "formato_fechas": fechas, "ordenes": ordenes,
@@ -260,11 +236,16 @@ pub(super) fn aplicar(
     use std::process::{Command, Stdio};
     let datos = temporal.join("~plan.json");
     let senal = temporal.join("~cancelar");
+    let guion = temporal.join("~operativo.ps1");
     let fallo = |e: std::io::Error| format!("No se pudo preparar Excel: {e}");
     super::crear_nuevo(&datos, &serde_json::to_vec(&plan(insumos, c, copia, extras)).map_err(|e| format!("Plan inválido: {e}"))?)?;
+    super::crear_nuevo(&guion, SCRIPT.as_bytes())?;
     let raiz = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+    // El archivo se crea en la carpeta temporal propia de la entrega. La línea de órdenes tiene longitud fija.
     let mut hijo = Command::new(Path::new(&raiz).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe"))
-        .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &codificado()])
+        .args(["-NoProfile", "-NonInteractive", "-Command",
+            "$ErrorActionPreference='Stop'; & ([ScriptBlock]::Create((Get-Content -LiteralPath $env:RESIDENCIA_SCRIPT -Raw -Encoding UTF8)))"])
+        .env("RESIDENCIA_SCRIPT", &guion)
         .env("RESIDENCIA_PLAN", &datos)
         .env("RESIDENCIA_CANCELAR", &senal)
         .stdin(Stdio::null())
@@ -304,7 +285,7 @@ pub(super) fn aplicar(
     };
     let salida = salida.join().unwrap_or_default();
     let errores = errores.join().unwrap_or_default();
-    for propio in [&datos, &senal] {
+    for propio in [&datos, &senal, &guion] {
         let _ = std::fs::remove_file(propio);
     }
     match salida.lines().find(|l| l.starts_with("RESULTADO ")) {
@@ -375,9 +356,7 @@ mod pruebas {
     use crate::corrida::{Fuentes, Operador};
 
     #[test]
-    fn el_guion_cabe_en_la_linea_de_ordenes_y_no_envia_ni_guarda_fuera_de_la_copia() {
-        // Límite de CreateProcess en Windows, con margen para el ejecutable y los demás argumentos.
-        assert!(codificado().len() < 32_000, "{}", codificado().len());
+    fn el_guion_libera_excel_y_no_envia_ni_guarda_fuera_de_la_copia() {
         assert!(SCRIPT.contains("FinalReleaseComObject") && SCRIPT.contains("$xl.Quit()"));
         assert!(!SCRIPT.to_lowercase().contains(".send("));
         // Evitar regresiones de sintaxis y de orden de hojas (Duplicados va después de Resumen).

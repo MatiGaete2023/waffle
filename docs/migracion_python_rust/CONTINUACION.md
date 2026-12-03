@@ -1,4 +1,34 @@
-# Continuación · relevo del orquestador (26 de noviembre de 2026)
+# Continuación · relevo del orquestador
+
+## Punto de retomada · 3 de diciembre de 2026
+
+- Repositorio `MatiGaete2023/waffle`. En este equipo, el clon de integración es `D:\cmgaete\Downloads\Morph\waffle`. Trabajar en `estudio/integracion-residencia-resiliencia-20261203`; la rama de destino tras validar la tanda es `estudio/paridad-python-rust-20261119`.
+- Base publicada comprobada en GitHub `449787063ea3a49e4dc4d1d6f2c674b0979ba61c`, que contiene Fase 0 y B (`4b78b16`). La integración local contiene C, el endurecimiento de C5b (`6190d3e`) y el alcance de A retomado por Codex (`7874950`; informe `3ca9baf`). Los worktrees alternativos de C se conservan para trazabilidad.
+- Fuente vigente: [Estado](ESTADO.md), [plan técnico de la tanda](informes/INFORME_AUDITORIA_Y_PLAN_MULTIAGENTE_20261203.md) y [registro](REGISTRO_IMPLEMENTACION.md). Informes de autoría y evidencia: [A](informes/AGENTE_A_20261203_correos_residencia_ui.md), [B](informes/AGENTE_B_20261203_residencia_duplicados.md) y [C seleccionado](informes/AGENTE_C_20261203_descargador_lotes.md).
+
+### Evidencia local
+
+| Criterio | Evidencia |
+|---|---|
+| Multipestaña, 3.A y C5b | Las pruebas `planificador_lpt_reparte_17_tribunales_sin_que_una_pestana_supere_el_35_por_ciento`, `cola_lpt_completa_el_lote_aunque_caiga_una_pestana`, `diferencia_declarada_3a_detecta_una_expectativa_alterada` y `historico_propaga_fecha_ingreso_en_raw_json_del_zip` están en la app. D-05 no aplica al reparto vigente: cada pestaña tiene su propia caché y la Fase 1 distribuida no la alimenta. |
+| Correos, BIT-01 y MOT-01 | Las pruebas `plantilla_sin_trabajo_y_borradores_eliminados_se_pueden_recuperar` y `mot01_y_bit01_usan_la_evidencia_verificada_del_zip` cubren la plantilla, deshacer, el ZIP, RES en Excel y la nomenclatura en Word. |
+| Residencia y reempaquetado | `residencia_muestra_duplicados_y_distingue_lecturas_fallidas`, `reempaquetar_desde_respaldo_incluye_historia_sin_reconsultar` y `ui_flujo_csmp_ofrece_accion_sin_conexion`. Se generaron ocho capturas locales de Windows desde el ejecutable de producción, incluida la vista Duplicados. |
+| Batería y oráculos | `tools/probar_app.sh todo` con `FLOW_E3_PAQUETE`, `FLOW_E3_HISTORIA` y `FLOW_E3_ESPERADO` generados desde `be9d9aee717d`: 158 pruebas de biblioteca, 180 del ejecutable y 4 del instalador. Quedaron los dos filtros deliberados del script. El crate `flow-csmp` pasó sus 7 pruebas con su propio lockfile. |
+| Exportación y continuidad de Residencia | En Excel de escritorio, el guion embebido se ejecuta desde el temporal propio de la entrega. `p16_el_control_recalcula_duplicados_aunque_existan_en_la_base` comprueba que Control regenere Duplicados una sola vez y conserve hojas auxiliares ajenas. Las pruebas de segunda entrega cubren reordenación de filas y restitución de datos manuales. `r04_convierte_la_base_xls_sin_modificar_el_original` cubre la conversión a `.xlsx`, la huella intacta del `.xls` original y que se publiquen solo Informe y Control. |
+| Ejecutable | La entrega local posterior a la corrección de Excel se prepara en `app/target/entrega-local-excel/`. El archivo `SHA256.txt` y el autodiagnóstico identifican el commit del binario. La entrega anterior `entrega-local-3ca9baf` sirve de referencia histórica. Las salidas de `target/` se regeneran si se cambia de equipo. |
+
+### Qué queda para cerrar
+
+1. La revisión automática rechazó el push del código y los informes por falta de autorización expresa de transferencia a GitHub. Con autorización, verificar la punta remota y publicar un avance normal a la rama de integración. Si el remoto avanzó, revisar el historial antes de integrarlo.
+2. Ejecutar el workflow [Flow Rust local · Windows](../../.github/workflows/flow-rust-local.yml) con `workflow_dispatch` y `entrega=true` en la rama de integración. Verificar que el SHA del run sea el publicado y que Linux y Windows terminen en éxito. Acreditar los artefactos `Flow_Rust_Windows_exe` y `Flow_Rust_Local_Capturas_Windows`, incluyendo el SHA-256, el autodiagnóstico y la inspección de capturas.
+3. Tras validar la integración, incorporar la tanda a `estudio/paridad-python-rust-20261119` siguiendo las reglas de la rama y verificar su CI. La punta de destino observada era `d2c245e`, ancestro de la integración. Volver a verificar ambas referencias antes de promover. Usar el ejecutable y el SHA-256 para actualizar sin reinstalar.
+4. El usuario contrasta con SITFA y Office, comparte solo conteos o diagnósticos anonimizados y decide el acta de aceptación. Dejar el estado como pendiente hasta tener evidencia de CI y reservar `ACEPTADO` para el acta.
+
+### Reproducción del contexto E3
+
+Usar un checkout o un archivo de la referencia indicada en [Verificación](VERIFICACION.md). En este equipo, los paquetes sintéticos y la expectativa quedaron en `app/target/auditoria-e3-3ca9baf/datos-exactos/`. Las capturas están en `app/target/auditoria-e3-3ca9baf/capturas/`. El generador se ejecutó con las dependencias públicas fijadas por hash en un directorio aislado; Windows necesitó permitir la escritura de los XLSX temporales del generador.
+
+## Archivo histórico · 26 y 27 de noviembre de 2026
 
 Para continuar la coordinación como **Orquestador (Antigravity)** con tres agentes ChatGPT en paralelo (**A**, **B**, **C**) en modo ZIP + `.patch`. La fuente del estado es [ESTADO.md](ESTADO.md); este archivo resume el proyecto, el reparto, el procedimiento y las lecciones.
 

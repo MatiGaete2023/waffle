@@ -16,6 +16,12 @@ Una entrada por encargo, de diez líneas como máximo, la más reciente arriba:
 
 No se copian salidas completas ni listas de mutaciones: la prueba afirma sus conteos y la CI del commit es la evidencia.
 
+## 2026-12-03 · Verificación de cierre y continuidad de Residencia
+
+- Cambió: arranque del adaptador Excel, regeneración de Duplicados al reutilizar el Informe del mes anterior y conversión de bases `.xls` mediante una copia temporal.
+- Acredita: batería con el contexto E3 regenerado de Flow Python y prueba permanente de Duplicados en el Control del mes siguiente.
+- Estado de entrega y pasos pendientes en [CONTINUACION.md](CONTINUACION.md).
+
 ## 2026-12-03 · Tanda de integración Flow Rust y Residencia
 
 - Cambió: reempaquetado local, plantillas y gestión de borradores, acreditación de bitácora, regla Espera SIS y vista integrada de Residencia.
