@@ -39,6 +39,15 @@ Requiere Python 3.12 con `requirements/linux-py312.lock` o `windows-py312.lock`.
 - Generadores: `app/qa/generar_<nombre>.py`. Regenerar solo si cambian el generador o la referencia Python (`app/qa/REFERENCIA_PYTHON.json`), y revisar `git diff -- app/tests/datos`.
 - Corpus del motor: `rust/casos/*.json`, generado por `rust/oraculo/generar_casos.py` y verificado con `cargo test --manifest-path rust/Cargo.toml --locked -p flow-motor`.
 
+## Crates de la tanda de integración
+
+```bash
+cargo test --manifest-path crates/flow-csmp/Cargo.toml --locked
+cargo test --manifest-path residencia/Cargo.toml --locked --all-features -- --include-ignored --test-threads=1
+```
+
+Las pruebas de Residencia con Excel de escritorio solo corren en Windows con Office y usan libros ficticios.
+
 ## Verificadores estáticos
 
 Solo se corren en local cuando el cambio toca lo que revisan; la CI (`linux`) los corre en cada push:
@@ -55,6 +64,8 @@ python3 tools/check_links.py
 ```
 
 ## Windows y entrega
+
+- El disparador `push` cubre `estudio/paridad-python-rust-20261119` y `estudio/agente-**`; otra rama (por ejemplo la de integración) se valida con `workflow_dispatch`.
 
 - El `.exe` y el instalador salen en el artefacto `Flow_Rust_Windows_exe` (`flow_rust.exe`, `SHA256.txt`, `Instalar_Flow.cmd`, `Instalar_Flow.ps1`, `Desinstalar_Flow.ps1`, `LEEME.txt` y, con `entrega=true`, el instalador Inno Setup `Instalar_Flow_Rust_*_Windows.exe`).
 - Con `workflow_dispatch` y `entrega=true`, la CI además compila `--release`, corre `--self-test`, verifica el contraste V1 con `rust/` y sube las capturas sintéticas en `Flow_Rust_Local_Capturas_Windows` (contrastables con [DISENO.md](DISENO.md)).

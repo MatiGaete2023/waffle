@@ -16,6 +16,12 @@ Una entrada por encargo, de diez líneas como máximo, la más reciente arriba:
 
 No se copian salidas completas ni listas de mutaciones: la prueba afirma sus conteos y la CI del commit es la evidencia.
 
+## 2026-12-03 · Documentación del repositorio al día
+
+- Cambió: `ESTADO.md` (secciones del 1-dic y de la Tanda 3 reunidas en «Descargador · varias pestañas», siguiente paso y pendientes nuevos, 1.B/2.C/3.A/BIT-01/MOT-01 `HECHO`), `PLAN.md` (decisiones del 3-dic), `CONTINUACION.md` reescrito, `VERIFICACION.md`, `DISENO.md` (Residencia), `README.md` y documentos de Residencia.
+- A `historico/`: Tanda 3, revisión y análisis del 24-nov, y el relevo del 26-27 de noviembre.
+- Acredita: `check_links` (0 rotos), `check_contactos --stage`, `check_real_ids` y `verificar_referencia_python` en verde.
+
 ## 2026-12-03 · Corrida real multipestaña: contrato, telemetría y Modo Rápido
 
 - Cambió: `paquete.rs` (filas del calendario heredan la cobertura de su consulta 3.A), `telemetria.rs` nuevo y ganchos en `flujo_paquete.rs`, `bitacoras.rs`, `historia.rs`; `preferencias.rs`/`puente.rs`/`descargador_ui.rs` y extensión Integral 2.13.1 (tope 4, pausa mínima 100 ms); limpieza A-03 de código muerto (0 advertencias).
@@ -64,7 +70,7 @@ No se copian salidas completas ni listas de mutaciones: la prueba afirma sus con
 
 ## 2026-11-27 · Integración de la Tanda 3
 - Cambió: se integraron las ramas B (`cefcd77`), C (`b8ed66e`) y A (`358fed1`). El puente registra la búsqueda y descarga conjunta al validar la versión y los protocolos de la extensión.
-- Evidencia: [informe A](informes/AGENTE_A_20261127_correos.md), [informe B](informes/AGENTE_B_20261127_meta4_lite.md), [informe C](informes/AGENTE_C_20261127_descargador.md) y [plan técnico](PLAN_TANDA_3_20261127.md).
+- Evidencia: [informe A](informes/AGENTE_A_20261127_correos.md), [informe B](informes/AGENTE_B_20261127_meta4_lite.md), [informe C](informes/AGENTE_C_20261127_descargador.md) y [plan técnico](historico/PLAN_TANDA_3_20261127.md).
 - Diferencias declaradas: comprobante JSON para consultas vacías, extensiones Integral 2.11.0 y Lite 1.2.0, destinatarios aprendidos al guardar borradores.
 - Pendiente: CI del conjunto y prueba operativa.
 
@@ -285,7 +291,7 @@ No se copian salidas completas ni listas de mutaciones: la prueba afirma sus con
 
 ## 2026-11-24 · Revisión del plan y de la documentación · `751634b`
 
-- Cambió: [REVISION_20261124.md](REVISION_20261124.md). Sin cambios de código.
+- Cambió: [REVISION_20261124.md](historico/REVISION_20261124.md). Sin cambios de código.
 - Hallazgos: los oráculos de `app/qa` usan el Python de esta rama, que difiere de `flow-python` (`afc4d12`) en `descargador/flujo_paquete.py` y `src/nurus/personal/revision_bitacoras.py`; la matriz tenía capacidades pendientes sin encargo; la suite corre en Linux con `--features eframe/x11`, sin `.aislado`.
 
 ## 2026-11-24 · E-Q5 y E-Q6 · `61b307c` a `09448d4`

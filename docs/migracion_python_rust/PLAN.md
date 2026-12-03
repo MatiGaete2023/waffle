@@ -1,20 +1,29 @@
 # Plan · Python → Flow Rust
 
-Vigente desde el 24 de noviembre de 2026. Reemplaza al [plan del 20 de noviembre](historico/PLAN_20261120.md) y a los [encargos](historico/ENCARGOS_IA.md). El estado de cada capacidad está en [ESTADO.md](ESTADO.md).
+Vigente desde el 24 de noviembre de 2026; actualizado el 3 de diciembre. Reemplaza al [plan del 20 de noviembre](historico/PLAN_20261120.md) y a los [encargos](historico/ENCARGOS_IA.md). El estado de cada capacidad está en [ESTADO.md](ESTADO.md).
 
 ## Tanda de integración · 3 de diciembre de 2026
 
-El [plan técnico de integración](informes/INFORME_AUDITORIA_Y_PLAN_MULTIAGENTE_20261203.md) fija las decisiones 1.B, 2.C, 3.A, BIT-01 y MOT-01. El orquestador retomó el encargo A tras integrar B y seleccionar la implementación de C. La rama de integración está publicada (`ec2f71a`). El [relevo](CONTINUACION.md) registra las comprobaciones locales y los pasos pendientes: ejecutar a mano la CI con `entrega=true`, promover a `estudio/paridad-python-rust-20261119` y hacer el contraste operativo.
+El [plan técnico de integración](informes/INFORME_AUDITORIA_Y_PLAN_MULTIAGENTE_20261203.md) fija las decisiones 1.B, 2.C, 3.A, BIT-01 y MOT-01, que quedaron `HECHO` con la CI de integración en verde ([run #29](https://github.com/MatiGaete2023/waffle/actions/runs/47173929134), `83ba8d6`, `entrega=true`). El [relevo](CONTINUACION.md) lista lo que falta: nueva corrida real, decisión sobre la velocidad de la historia, promoción (en espera) y prueba operativa.
+
+### Decisiones del 3 de diciembre de 2026 (usuario)
+
+- **Promoción a `estudio/paridad-python-rust-20261119`: todavía no.** Se hace solo cuando el usuario la pida.
+- **D-05: se deja como está.**
+- **Capturas de la CI #29:** revisadas y descargadas por el usuario.
+- **Modo Rápido Seguro:** hasta 4 lecturas simultáneas por pestaña y pausa mínima de 100 ms (la protección no se había visto activarse).
+- **Telemetría:** cada descarga de paquete deja un JSON anónimo con el estado de la descarga (registros, tiempos, trabajo por pestaña, lecturas y cobertura) para buscar fallas y mejoras.
+- **Versión Python congelada** ([PYTHON_CONGELADO.md](../../PYTHON_CONGELADO.md)): sin mejoras salvo orden expresa.
 
 ## Tanda 3 · Decisiones del 27 de noviembre de 2026
 
-El [plan técnico del 27](PLAN_TANDA_3_20261127.md) conserva las decisiones D1-A a D6-C y los criterios de cada encargo. El orden de integración es B, C y A.
+El [plan técnico del 27](historico/PLAN_TANDA_3_20261127.md) conserva las decisiones D1-A a D6-C y los criterios de cada encargo. El orden de integración es B, C y A.
 
 - A · E-P3-A1: aprendizaje de destinatarios al guardar borradores, importación de tribunales y sugerencias que el usuario acepta en Correos.
 - B · E-P3-B1: comprobante JSON para consultas vacías en Meta 4 y modo rápido de SITFA Lite con la extensión 1.2.0.
 - C · E-P3-C1 y E-X3: modo rápido del Descargador Integral con la extensión 2.11.0, comprobante JSON y diagnóstico de encabezados HTML y XLS.
 
-La Tanda 4 contempla un piloto WebView2 y evaluar la extracción directa de HTML según los encabezados observados en SITFA real. La validación de esta tanda sigue en [ESTADO.md](ESTADO.md).
+La Tanda 3 quedó integrada y cubierta por la CI de integración. La Tanda 4 contempla un piloto WebView2 y evaluar la extracción directa de HTML según los encabezados observados en SITFA real.
 
 ## Decisiones del 1 de diciembre de 2026 (usuario) · Descargador
 
@@ -111,7 +120,7 @@ En este orden, salvo que el usuario indique otro:
 - **E-A11 · `NURUS_DECISIONES` completo al actualizar desde Excel (F10; agente A · Antigravity) — `HECHO` (`1430942`, `b6e0b70`, informe `02f2dd5`; CI verde, run 45719672640, `sync` regenerado; idéntico en Linux).** Decisión del usuario implícita al entregar el prompt: se adopta la conducta de Python (choca si difiere cualquier parte del estado); revertible. Python (`sync.py`) compara y restaura todo el estado de la fila (`record_edits.encode/decode/restore`) y marca la resolución para revisar si cambió RES; Rust solo combina la gestión de correo y las anulaciones. Oráculo `generar_sync.py` ampliado.
 - **E-T6 · Borrador de prueba en Outlook (F13; agente A · Antigravity) — `HECHO` (mismos commits y run 45719672640).** De paso, la búsqueda inicial de actualizaciones pasó a un hilo aparte (sin los ~2 s al abrir Flow). Botón en Ajustes que guarda en Outlook un borrador sintético (solo `Save()`, CC fijo) para que el usuario confirme en su equipo que la integración funciona; F13 no tiene prueba con Outlook real.
 - **E-I3 · Actualizaciones desde una carpeta elegida, p. ej. OneDrive (F26; agente A · Antigravity) — implementado (`ea0d235`, `ddfc348`, informe `15b6b89`; CI verde, run 45703688750); `HECHO` (CI de la rama principal verde con todos los oráculos regenerados, runs 45708615263 y 45708628960).** Carpeta adicional en Ajustes, copia a la fija por temporal y renombrado, no aplica sin `SHA256.txt` ni si el `.exe` cambia entre dos lecturas separadas por 2 s; instalador exige la huella (`-SinHuella` explícito) y el desinstalador solo borra si está el programa; `installer/LEEME.txt`. Observación: con un `.exe` nuevo en la carpeta adicional, abrir Flow tarda ~2 s más por esa comprobación. Decisión del usuario: el instalador y las actualizaciones se dejan en OneDrive institucional. El actualizador y el instalador deben aceptar una carpeta configurada en Ajustes además de la fija, copiar a la fija antes de aplicar, verificar la huella SHA-256 y no aplicar un archivo a medio sincronizar. Instalación por usuario con acceso en el menú, sobre el `.exe` que la CI ya entrega con su huella; debe respetar la carpeta de actualizaciones de E-I2. Faltan decidir la firma y dónde se aloja; se decide tras la prueba corta del `.exe` (ver [CONTINUACION.md](CONTINUACION.md)).
-- **E-D10 y E-D11 · `REVERTIDOS` el 25-nov por decisión del usuario (commit `f9df427`, CI Windows verde, run 45637998137).** Se habían implementado y pasado la CI de Windows (run 45609310864, commit `a8a0338`): ausentes con y sin cobertura (D-10) y R11 sin redactar con varias órdenes en una causa compartida (D-11). El usuario eligió volver a Python en ambos: Rust rotula «egresadas» toda fila ausente y redacta R11 como Python. Los riesgos R-D y R-A del [análisis](ANALISIS_INFORME_RUS_SITFA_20261124.md) quedan como riesgos heredados conocidos.
+- **E-D10 y E-D11 · `REVERTIDOS` el 25-nov por decisión del usuario (commit `f9df427`, CI Windows verde, run 45637998137).** Se habían implementado y pasado la CI de Windows (run 45609310864, commit `a8a0338`): ausentes con y sin cobertura (D-10) y R11 sin redactar con varias órdenes en una causa compartida (D-11). El usuario eligió volver a Python en ambos: Rust rotula «egresadas» toda fila ausente y redacta R11 como Python. Los riesgos R-D y R-A del [análisis](historico/ANALISIS_INFORME_RUS_SITFA_20261124.md) quedan como riesgos heredados conocidos.
 - **Corrección del oráculo de correos (E-A5).** `correos_iguales_a_python` dependía del día (Python y Rust ponían la fecha de hoy en el asunto): `generar_correos.py` fija `date.today()` en 2099-01-01 (campo `hoy` del JSON) y Rust usa `util::hoy()`, fijable en pruebas.
 
 ## Tramo 4 · Meta 4, Anonimizador y distribución

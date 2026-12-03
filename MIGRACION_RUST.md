@@ -13,7 +13,7 @@ La aplicación Rust vigente de esta rama es [`app/`](app/), el proyecto de escri
 | [Continuación](docs/migracion_python_rust/CONTINUACION.md) | Coordinación, reparto de agentes y procedimiento de integración |
 | [Registro](docs/migracion_python_rust/REGISTRO_IMPLEMENTACION.md) | Entradas cortas por encargo desde el 24-nov-2026 |
 | [Informes](docs/migracion_python_rust/informes/README.md) | Informes firmados de agentes en paralelo |
-| [Revisión del 24-nov](docs/migracion_python_rust/REVISION_20261124.md) | Fundamento de la consolidación |
+| [Revisión del 24-nov](docs/migracion_python_rust/historico/REVISION_20261124.md) | Fundamento de la consolidación |
 | [Histórico](docs/migracion_python_rust/historico/) | Registro, encargos, matriz e informes anteriores al 24-nov |
 
 El workspace [`rust/`](rust/) es la implementación anterior; `app/` reutiliza sus crates `flow-meta4`, `flow-anonimo` y `flow-dominio`, además del corpus `rust/casos` y los fixtures de prueba.

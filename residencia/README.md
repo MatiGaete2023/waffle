@@ -1,5 +1,7 @@
 # Informe de Residencia CSMP · prototipo
 
+> **Integrado en Flow Rust desde el 3-dic-2026** (Flow Studio → Residencia). El estado vigente está en [ESTADO.md](../docs/migracion_python_rust/ESTADO.md).
+
 Aplicación local para Windows que toma la planilla institucional y los paquetes de Waffle (o las exportaciones Excel
 anteriores), muestra las diferencias con su evidencia y emite dos libros: el **operativo** (Cumplimiento, Espera y Resumen) y el
 de **control**. No modifica los archivos originales.

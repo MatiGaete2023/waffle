@@ -1,6 +1,6 @@
 # Informe de Residencia · bitácora de ejecución y traspaso
 
-**Actualizado:** 1 de diciembre de 2026. Leer primero la actualización de esta página para retomar el prototipo.
+**Actualizado:** 3 de diciembre de 2026. **El prototipo quedó integrado en Flow Rust** (Flow Studio → Residencia, tanda de integración del 3-dic). El estado vigente está en [ESTADO.md](../migracion_python_rust/ESTADO.md). Esta bitácora se conserva como traspaso del prototipo.
 Reglas de negocio: [plan](Plan_ejecucion_Informe_Residencia.md). Reglas del repositorio: [`AGENTS.md`](../../AGENTS.md).
 Guía de uso y pruebas: [`residencia/docs/operacion.md`](../../residencia/docs/operacion.md).
 

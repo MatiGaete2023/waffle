@@ -1,6 +1,11 @@
 # Informe Integral de Auditoría, Soluciones Técnicas y Plan de Ejecución Multiagente (Flow Rust + Residencia)
 
 - **Fecha:** 3 de diciembre de 2026 (Actualizado con decisiones `1B · 2C · 3A · 4A`, cierre de **Agente B `4b78b16`**, y nuevas reglas de dominio **`BIT-01`** y **`MOT-01`**)
+- **Estado de ejecución (3-dic, tarde; la fuente es [ESTADO.md](../ESTADO.md)):**
+  - Productos 0 a 5: `HECHO`, integrados en la rama de integración y con la [CI #29](https://github.com/MatiGaete2023/waffle/actions/runs/47173929134) en verde (`83ba8d6`, `entrega=true`). Ninguno está `ACEPTADO`: eso lo declara el usuario en un acta.
+  - D-05: el usuario decidió dejarla como está.
+  - Tras la primera corrida real se corrigió la cobertura de las filas de calendario bajo 3.A (`ad55c61`). Se agregaron telemetría y el tope 4 / 100 ms (extensión 2.13.1). Estos cambios quedan pendientes de CI.
+  - La promoción a `estudio/paridad-python-rust-20261119` espera la orden del usuario.
 - **Repositorio:** `MatiGaete2023/waffle`
 - **Ramas auditadas:**
   1. `estudio/agente-a-resiliencia-ui-20261202` (`HEAD 0761554`, base común `d2c245e`) — Flow Rust (Descargador v2.13.0, Asistente, Meta 4, Anonimizador, UI «Flow Studio»).

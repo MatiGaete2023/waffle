@@ -2,7 +2,7 @@
 
 > **Aviso · Versión Python congelada (3-dic-2026).** La versión Python (Flow Python: `src/`, `descargador/`, `tests/`, `anonimizador/`, `META4_Bitacoras/`, `descargador_lite/` y la rama `flow-python`) **ya no recibe mejoras ni actualizaciones, salvo orden expresa del usuario**. Se conserva solo como referencia funcional y como oráculo de las pruebas de Flow Rust; todo desarrollo nuevo se hace en `app/` (Flow Rust). Ver [PYTHON_CONGELADO.md](PYTHON_CONGELADO.md).
 
-La aplicación vigente de esta rama (`estudio/paridad-python-rust-20261119`) es el escritorio [`app/`](app/), que compila `flow_rust.exe` (eframe/egui) junto con el instalador por usuario [`installer/`](installer/).
+La aplicación vigente es el escritorio [`app/`](app/), que compila `flow_rust.exe` (eframe/egui) junto con el instalador por usuario [`installer/`](installer/). Integra el Asistente, el Descargador, Meta 4, el Anonimizador y el Informe de Residencia. La migración vive en `estudio/paridad-python-rust-20261119`; la tanda en curso se valida en `estudio/integracion-residencia-resiliencia-20261203`.
 
 ```powershell
 cargo run --manifest-path app/Cargo.toml --locked
@@ -26,7 +26,9 @@ cargo run --manifest-path app/Cargo.toml --locked
 
 ## Estructura del repositorio
 
-- `app/` — aplicación Flow Rust (`flow_rust.exe`), extensión Integral `2.13.0` (descargas en hasta cuatro pestañas con reparto dinámico entre pestañas), pruebas y generadores de oráculos (`app/qa/`, `app/tests/datos/`).
+- `app/` — aplicación Flow Rust (`flow_rust.exe`), extensión Integral `2.13.1` (hasta cuatro pestañas con reparto dinámico, hasta 4 lecturas simultáneas por pestaña y telemetría anónima por paquete), pruebas y generadores de oráculos (`app/qa/`, `app/tests/datos/`).
+- `crates/flow-csmp/` — lector y validador del contrato `CSMP_CAPTURE`, compartido por `app/` y `residencia/`.
+- `residencia/` — crate `flow-residencia` del Informe de Residencia (integrado en Flow Studio); plan y bitácora en [`docs/residencia/`](docs/residencia/README.md).
 - `installer/` — instalador y desinstalador por usuario (`Instalar_Flow.cmd`, `Instalar_Flow.ps1`, `Desinstalar_Flow.ps1`, `FlowRust.iss`, `LEEME.txt`).
 - `rust/` — workspace histórico del que `app/` reutiliza `flow-meta4`, `flow-anonimo`, `flow-dominio`, el corpus `rust/casos/` y fixtures de prueba.
 - `tools/` — script de pruebas (`probar_app.sh`), verificadores estáticos, anonimizador Excel y verificador del instalador Windows.
