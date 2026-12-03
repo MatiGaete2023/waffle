@@ -5,7 +5,7 @@
 //! pregunta. No decide valores de columnas (eso es T05 a T07).
 
 use chrono::NaiveDate;
-use flow_csmp::{leer_captura, persona_por_rut, Captura, Fila};
+use flow_csmp::{leer_captura, persona_por_rut, rut_canonico, Captura, Fila};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -402,7 +402,10 @@ pub fn id_persona_verificada(r: Fila<'_>) -> String {
         obj.iter()
             .find(|(k, _)| matches!(crate::texto::normalizar(k).as_str(), "RUT" | "RUT NNA" | "RUT DEL NNA" | "RUT RCEI" | "RUT (->RCEI)"))
             .and_then(|(_, v)| v.as_str())
-            .map(crate::texto::rut_utilizable)
+            .map(|v| {
+                let c = rut_canonico(v);
+                if c.is_empty() { crate::texto::rut_utilizable(v) } else { c }
+            })
             .filter(|s| !s.is_empty())
     });
     if let Some(rut) = rut {

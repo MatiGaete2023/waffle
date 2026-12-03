@@ -115,7 +115,16 @@ fn fila_manual(c: &Corrida, nombre: &str, rit: &str) -> String {
     let rut_persona = c
         .filas
         .iter()
-        .find(|f| nombre_cotejo(&f.valores.get(&Columna::Nombre).map(Valor::texto).unwrap_or_default()) == nombre)
+        .find(|f| {
+            nombre_cotejo(&f.valores.get(&Columna::Nombre).map(Valor::texto).unwrap_or_default()) == nombre
+                && (rit.is_empty()
+                    || normalizar(&f.valores.get(&Columna::Rit).map(Valor::texto).unwrap_or_default()) == rit)
+        })
+        .or_else(|| {
+            c.filas
+                .iter()
+                .find(|f| nombre_cotejo(&f.valores.get(&Columna::Nombre).map(Valor::texto).unwrap_or_default()) == nombre)
+        })
         .and_then(|f| f.valores.get(&Columna::Rut))
         .map(|v| rut_utilizable(&v.texto()))
         .unwrap_or_default();
@@ -224,6 +233,8 @@ pub fn resumen(c: &Corrida, entrega: &str, operativo: &str, huella_operativo: Op
         .collect();
     let personas = ruts.iter().filter(|r| !r.is_empty()).collect::<BTreeSet<_>>().len();
     let sin_rut = ruts.iter().filter(|r| r.is_empty()).count();
+    let dup = crate::duplicados::detectar(c);
+    let (grupos_dup, filas_dup) = crate::duplicados::resumen(&dup);
     let mut resumen = vec![
         vec![t("Identificador de entrega"), t(entrega)],
         vec![t("Corte confirmado"), t(c.corte.format("%d-%m-%Y").to_string())],
@@ -251,6 +262,8 @@ pub fn resumen(c: &Corrida, entrega: &str, operativo: &str, huella_operativo: Op
         ("Alertas de gestión y vencimientos", c.gestion.len()),
         ("Registros eliminados", c.eliminados.len()),
         ("Registros sin vincular", c.pendientes.len()),
+        ("Grupos duplicados (Nombre/RUT)", grupos_dup),
+        ("Filas involucradas en duplicados", filas_dup),
     ] {
         resumen.push(vec![t(campo), n(valor)]);
     }

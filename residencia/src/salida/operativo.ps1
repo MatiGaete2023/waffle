@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
   Aplica con Excel de escritorio un plan JSON sobre una COPIA de la planilla (nunca sobre el original):
   inserta filas, traslada (con formato y notas), escribe las celdas autorizadas, elimina las filas salientes,
@@ -203,13 +203,6 @@ try {
     $h = $libro.Worksheets.Item($i)
     if (-not $hoja.ContainsKey($h.Name) -and $h.Name -cne $nombreOrdenes) { $h.Visible = -1; [void]$h.Delete() }
   }
-  if ($p.incluir_duplicados) {
-    $dup = $libro.Worksheets.Add([Type]::Missing, $libro.Worksheets.Item($libro.Worksheets.Count)); $dup.Name = 'Duplicados'
-    for ($c = 0; $c -lt $p.duplicados_encabezados.Count; $c++) { $dup.Cells.Item(1,$c+1) = [string]$p.duplicados_encabezados[$c] }
-    for ($r = 0; $r -lt $p.duplicados.Count; $r++) { for ($c = 0; $c -lt $p.duplicados[$r].Count; $c++) { $dup.Cells.Item($r+2,$c+1) = $p.duplicados[$r][$c] } }
-    $dup.Range($dup.Cells.Item(1,1),$dup.Cells.Item([Math]::Max(1,$p.duplicados.Count+1),$p.duplicados_encabezados.Count)).AutoFilter()
-    $dup.Rows.Item(1).Font.Bold = $true
-  }
   if ($p.ordenes) {
     $ho = $null
     for ($i = 1; $i -le $libro.Worksheets.Count; $i++) {
@@ -273,6 +266,22 @@ try {
     $r.Range($r.Cells.Item(1, 1), $r.Cells.Item($n, 2)).WrapText = $true
     $r.Range($r.Cells.Item(1, 1), $r.Cells.Item($n, 2)).VerticalAlignment = -4160
   }
+  # Hoja de duplicados (solo en perfil Revision interna; nunca en Envio institucional limpio).
+  if ($p.incluir_duplicados) {
+    $dup = $libro.Worksheets.Add([Type]::Missing, $libro.Worksheets.Item($libro.Worksheets.Count))
+    $dup.Name = 'Duplicados'
+    $dup.Cells.NumberFormat = '@'
+    $encDup = @($p.duplicados_encabezados)
+    for ($c = 0; $c -lt $encDup.Count; $c++) { $dup.Cells.Item(1, $c + 1) = [string]$encDup[$c] }
+    $filasDup = @($p.duplicados)
+    for ($ri = 0; $ri -lt $filasDup.Count; $ri++) {
+      $filaDup = @($filasDup[$ri])
+      for ($c = 0; $c -lt $filaDup.Count; $c++) { $dup.Cells.Item($ri + 2, $c + 1) = [string]$filaDup[$c] }
+    }
+    $dup.Rows.Item(1).Font.Bold = $true
+    $dup.UsedRange.Columns.ColumnWidth = 20
+    [void]$dup.Range($dup.Cells.Item(1, 1), $dup.Cells.Item([Math]::Max(1, $filasDup.Count + 1), $encDup.Count)).AutoFilter()
+  }
   $primera = $libro.Worksheets.Item([string]$p.hojas[0])
   if ($primera.Index -ne 1) { [void]$primera.Move($libro.Worksheets.Item(1)) }
   $segunda = $libro.Worksheets.Item([string]$p.hojas[1])
@@ -302,7 +311,8 @@ try {
   if ($p.ordenes -and $libro.Worksheets.Item(3).Name -cne $nombreOrdenes) { throw 'Falta la hoja de ordenes.' }
   if ($p.eliminados -and $libro.Worksheets.Item(3 + $conOrdenes).Name -cne 'Registros Eliminados') { throw 'Falta la hoja Registros Eliminados.' }
   if ($p.resumen -and $libro.Worksheets.Item(3 + $conOrdenes + $conElim).Name -cne 'Resumen') { throw 'Falta la hoja Resumen.' }
-  if ($p.incluir_duplicados -and $libro.Worksheets.Item($esperadas).Name -cne 'Duplicados') { throw 'Falta la hoja Duplicados.' }`r`n  $notasDespues = Get-Notas $libro
+  if ($p.incluir_duplicados -and $libro.Worksheets.Item($esperadas).Name -cne 'Duplicados') { throw 'Falta la hoja Duplicados.' }
+  $notasDespues = Get-Notas $libro
   if ($notasDespues -ne $notasAntes) { throw "El numero de notas cambio de $notasAntes a $notasDespues." }
   $version = [string]$xl.Version
   $libro.Close($false); $libro = $null
@@ -314,10 +324,10 @@ catch {
 }
 finally {
   if ($libro) { try { $libro.Close($false) } catch {} }
-  foreach ($objeto in @($primera,$segunda,$tercera,$hoja,$h,$a,$de,$rango,$celda,$regla,$condiciones,$formulas,$dup,$used)) {
+  foreach ($objeto in @($primera,$segunda,$tercera,$ho,$he,$r,$dup,$h,$a,$de,$rango,$celda,$regla,$condiciones,$formulas,$used)) {
     if ($objeto -and [Runtime.InteropServices.Marshal]::IsComObject($objeto)) { try { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($objeto) } catch {} }
   }
   if ($xl) { try { $xl.Quit() } catch {}; [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($xl) }
-  Remove-Variable xl, libro, hoja, h, a, de, rango, celda, regla, condiciones, formulas, primera, segunda, tercera, dup, used, objeto -ErrorAction SilentlyContinue
+  Remove-Variable xl, libro, hoja, ho, he, r, dup, h, a, de, rango, celda, regla, condiciones, formulas, primera, segunda, tercera, used, objeto -ErrorAction SilentlyContinue
   [GC]::Collect(); [GC]::WaitForPendingFinalizers(); [GC]::Collect()
 }

@@ -12,7 +12,9 @@ use flow_residencia::salida::{self, control as salida_control, Etapa, Opciones};
 use rust_xlsxwriter::{Note, Workbook};
 use sha2::{Digest, Sha256};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 fn corte() -> chrono::NaiveDate {

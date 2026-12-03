@@ -7,15 +7,22 @@ use chrono::NaiveDate;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
+#[cfg(windows)]
+use std::sync::atomic::Ordering;
+#[cfg(windows)]
 use std::time::{Duration, Instant};
 
+#[cfg_attr(not(windows), allow(dead_code))]
 const SCRIPT: &str = include_str!("operativo.ps1");
+#[cfg(windows)]
 const PLAZO: Duration = Duration::from_secs(20 * 60);
+#[cfg_attr(not(windows), allow(dead_code))]
 const COLUMNAS_FECHA: [Columna; 3] = [Columna::Nacimiento, Columna::FichaIndividual, Columna::Revision];
 
 /// El guion sin comentarios ni sangría, en base64 de UTF-16LE para `-EncodedCommand`: la política de ejecución de
 /// scripts no se aplica a esta forma.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn codificado() -> String {
     use base64::Engine;
     let compacto: Vec<&str> = SCRIPT
@@ -37,6 +44,7 @@ fn codificado() -> String {
     base64::engine::general_purpose::STANDARD.encode(utf16)
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn valor_json(v: &Valor) -> Value {
     let (tipo, valor) = match v {
         Valor::Vacio => ("vacio", Value::Null),
@@ -50,6 +58,7 @@ fn valor_json(v: &Valor) -> Value {
     json!({"t": tipo, "v": valor})
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn celda(hoja: &str, fila: u32, col: usize, v: &Valor) -> Value {
     let mut obj = valor_json(v);
     obj["hoja"] = json!(hoja);
@@ -59,6 +68,7 @@ fn celda(hoja: &str, fila: u32, col: usize, v: &Valor) -> Value {
 }
 
 /// Columnas contiguas en origen y destino que se pueden copiar de una vez (base 1).
+#[cfg_attr(not(windows), allow(dead_code))]
 fn bloques(mapa: &[(usize, usize)]) -> Vec<Value> {
     let mut salida: Vec<(usize, usize, usize)> = Vec::new();
     for &(origen, destino) in mapa {
@@ -70,6 +80,7 @@ fn bloques(mapa: &[(usize, usize)]) -> Vec<Value> {
     salida.into_iter().map(|(desde, hasta, destino)| json!({"desde": desde + 1, "hasta": hasta + 1, "destino": destino + 1})).collect()
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) struct ExtrasOperativo<'a> {
     pub resumen: Option<&'a [Vec<String>]>,
     pub eliminados: Option<&'a [Vec<Valor>]>,
@@ -78,6 +89,7 @@ pub(super) struct ExtrasOperativo<'a> {
     pub origen_xls: bool,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) fn plan(
     insumos: &Insumos,
     c: &Corrida,
@@ -227,7 +239,7 @@ pub(super) fn plan(
     });
     let nombres: Vec<&str> = hojas.values().map(|h| h.nombre.as_str()).collect();
     let duplicados = if incluir_duplicados { crate::duplicados::detectar(c).iter().map(|d| json!([d.grupo_id,d.criterio,d.alcance,d.hoja,d.fila,d.tribunal,d.rit,d.rut,d.nombre,d.residencia,d.clave,d.observacion])).collect::<Vec<_>>() } else { Vec::new() };
-    json!({"copia": copia, "origen": if extras.origen_xls { copia.with_file_name("~entrada.xls") } else { copia.to_path_buf() }, "origen_xls": extras.origen_xls, "incluir_duplicados": incluir_duplicados, "duplicados": duplicados, "duplicados_encabezados": ["GRUPO_ID","CRITERIO","ALCANCE","HOJA","FILA FINAL","TRIBUNAL","RIT","RUT","NOMBRE NNA","RESIDENCIA","CLAVE INGRESO","OBSERVACIÓN"], "hojas": nombres, "insertar": insertar, "altas": altas, "copiar": copiar,
+    json!({"copia": copia, "origen": if extras.origen_xls { copia.with_file_name("~entrada.xls") } else { copia.to_path_buf() }, "origen_xls": extras.origen_xls, "incluir_regla_alerta": incluir_regla_alerta, "incluir_duplicados": incluir_duplicados, "duplicados": duplicados, "duplicados_encabezados": ["GRUPO_ID","CRITERIO","ALCANCE","HOJA","FILA FINAL","TRIBUNAL","RIT","RUT","NOMBRE NNA","RESIDENCIA","CLAVE INGRESO","OBSERVACIÓN"], "hojas": nombres, "insertar": insertar, "altas": altas, "copiar": copiar,
         "celdas": celdas, "borrar": borrar, "eliminados_origen": eliminados_origen,
         "numeracion": numeracion, "columnas_alerta": columnas_alerta,
         "colores": colores, "filtros": filtros, "formato_fechas": fechas, "ordenes": ordenes,
@@ -360,12 +372,112 @@ pub(super) fn comprobar(insumos: &Insumos, c: &Corrida, ruta: &Path, incluir_reg
 #[cfg(test)]
 mod pruebas {
     use super::*;
+    use crate::corrida::{Fuentes, Operador};
 
     #[test]
     fn el_guion_cabe_en_la_linea_de_ordenes_y_no_envia_ni_guarda_fuera_de_la_copia() {
         // Límite de CreateProcess en Windows, con margen para el ejecutable y los demás argumentos.
         assert!(codificado().len() < 32_000, "{}", codificado().len());
-        assert!(SCRIPT.contains("ReleaseComObject") && SCRIPT.contains("$xl.Quit()"));
+        assert!(SCRIPT.contains("FinalReleaseComObject") && SCRIPT.contains("$xl.Quit()"));
         assert!(!SCRIPT.to_lowercase().contains(".send("));
+        // Evitar regresiones de sintaxis y de orden de hojas (Duplicados va después de Resumen).
+        assert!(!SCRIPT.contains("`r`n"), "operativo.ps1 no debe contener `r`n literal");
+        let pos_resumen = SCRIPT.find("$r.Name = 'Resumen'").expect("creación Resumen");
+        let pos_dup = SCRIPT.find("$dup.Name = 'Duplicados'").expect("creación Duplicados");
+        assert!(pos_dup > pos_resumen, "Duplicados debe crearse después de Resumen para ocupar la posición $esperadas");
+        assert!(SCRIPT.contains("SaveAs([string]$p.copia, 51)"), "debe convertir .xls con SaveAs 51");
+    }
+
+    #[test]
+    fn plan_respeta_decision_2c_y_origen_xls() {
+        let dir = std::env::temp_dir().join(format!("residencia_plan_2c_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = dir.join("base.xlsx");
+        let mut wb = rust_xlsxwriter::Workbook::new();
+        for nombre in ["CUMPLIMIENTO", "ESPERA"] {
+            let h = wb.add_worksheet();
+            h.set_name(nombre).unwrap();
+            for (c, tit) in [
+                "NOMBRE NNA", "RUT NNA", "RIT CAUSA", "TRIBUNAL COMPETENTE", "NOMBRE RESIDENCIA",
+                "FECHA NACIMIENTO", "EDAD", "ORDEN DE BÚSQUEDA", "FECHA FICHA INDIVIDUAL",
+                "MEDIDA AMBULATORIA", "ÚLTIMA REVISIÓN CSMP", "JURISDICCIÓN",
+            ]
+            .iter()
+            .enumerate()
+            {
+                h.write_string(0, c as u16, *tit).unwrap();
+            }
+            h.write_string(1, 0, "Persona Duplicada Uno").unwrap();
+            h.write_string(1, 1, "11111111-2").unwrap();
+            h.write_string(1, 2, "P-1-2099").unwrap();
+            h.write_string(1, 3, "Juzgado Sintético").unwrap();
+            h.write_string(1, 4, "Aurora").unwrap();
+            h.write_string(1, 7, "NO").unwrap();
+            h.write_string(1, 9, "NO").unwrap();
+        }
+        wb.save(&base).unwrap();
+        let leg = dir.join("legado.xlsx");
+        let mut wbl = rust_xlsxwriter::Workbook::new();
+        for (nombre, extra) in [
+            ("Cumplimiento", ["FEC. INGRESO EFECTIVO", "FEC. EGRESO PROYECTADO", "DÍAS DE CUMPLIMIENTO", "DÍAS PARA EGRESAR"]),
+            ("Espera", ["T ESPERA", "REVISIÓN", "DURACIÓN", "PROXS. AUDS."]),
+        ] {
+            let h = wbl.add_worksheet();
+            h.set_name(nombre).unwrap();
+            let cab = [
+                "RIT", "TRIBUNAL", "RUT", "NOMBRE", "NACIONALIDAD / PAÍS", "TIPO", "SEXO", "DERIVACIÓN", "CURADOR",
+                "FEC. RESOLUCIÓN", "80 BIS", "FEC. NACIMIENTO", "EDAD", "FEC. ACT. F. INDIVIDUAL", "FEC. ACT. F. AMBULATORIA",
+                "FEC. ACT. F. FAE/FAS", "FEC. OÍDO", extra[0], extra[1], extra[2], extra[3],
+            ];
+            for (c, tit) in cab.iter().enumerate() {
+                h.write_string(0, c as u16, *tit).unwrap();
+            }
+            h.write_string(1, 0, "P-1-2099").unwrap();
+            h.write_string(1, 1, "Juzgado Sintético").unwrap();
+            h.write_string(1, 2, "11111111-2").unwrap();
+            h.write_string(1, 3, "Persona Duplicada Uno").unwrap();
+            h.write_string(1, 7, "Aurora").unwrap();
+        }
+        wbl.save(&leg).unwrap();
+        let insumos = crate::corrida::cargar(&Fuentes { base, capturas: vec![], legado: Some(leg), control_previo: None }).unwrap();
+        let corrida = crate::corrida::evaluar(&insumos, NaiveDate::from_ymd_opt(2026, 10, 31).unwrap(), &Operador::default()).unwrap();
+        let copia = dir.join("Informe Residencia 20261031.xlsx");
+
+        let rev = plan(
+            &insumos,
+            &corrida,
+            &copia,
+            &ExtrasOperativo {
+                resumen: None,
+                eliminados: None,
+                incluir_regla_alerta: true,
+                incluir_duplicados: true,
+                origen_xls: true,
+            },
+        );
+        assert_eq!(rev["incluir_duplicados"], json!(true));
+        assert_eq!(rev["duplicados"].as_array().unwrap().len(), 2);
+        assert_eq!(rev["duplicados_encabezados"].as_array().unwrap().len(), 12);
+        assert_eq!(rev["origen_xls"], json!(true));
+        assert!(rev["origen"].as_str().unwrap().ends_with("~entrada.xls"));
+
+        let limpio = plan(
+            &insumos,
+            &corrida,
+            &copia,
+            &ExtrasOperativo {
+                resumen: None,
+                eliminados: None,
+                incluir_regla_alerta: false,
+                incluir_duplicados: false,
+                origen_xls: false,
+            },
+        );
+        assert_eq!(limpio["incluir_duplicados"], json!(false));
+        assert!(limpio["duplicados"].as_array().unwrap().is_empty());
+        assert_eq!(limpio["incluir_regla_alerta"], json!(false));
+        assert_eq!(limpio["origen_xls"], json!(false));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -207,6 +207,13 @@ pub fn historia(i: &Importacion, causa: &Causa, corte: NaiveDate, discordantes: 
 /// Bitácora por ingreso: intervenciones del Centro acreditadas por la revisión de Waffle.
 pub fn bitacoras(i: &Importacion, ingresos: &[ClaveIngreso], corte: NaiveDate) -> BTreeMap<ClaveIngreso, Bitacora> {
     let mut salida: BTreeMap<ClaveIngreso, Bitacora> = ingresos.iter().map(|k| (k.clone(), Bitacora::default())).collect();
+    let mut por_id: BTreeMap<(String, String, String), Vec<ClaveIngreso>> = BTreeMap::new();
+    for k in ingresos {
+        por_id
+            .entry((k.tribunal.clone(), k.causa.clone(), k.ingreso.clone()))
+            .or_default()
+            .push(k.clone());
+    }
     let mut advertidas: BTreeSet<ClaveIngreso> = BTreeSet::new();
     for f in &i.fuentes {
         let revision = Revision::al_corte(&f.captura, corte);
@@ -218,12 +225,18 @@ pub fn bitacoras(i: &Importacion, ingresos: &[ClaveIngreso], corte: NaiveDate) -
             .collect();
         for q in f.captura.filas("consultas").filter(|q| q.get("screen") == "bitacoras") {
             let filtro = filtros(q);
-            for (k, b) in salida.iter_mut() {
-                let id = &filtro["remote_identity"];
-                if q.get("court_code") == k.tribunal && id["cause_id"] == k.causa.as_str() && id["ingreso_id"] == k.ingreso.as_str() {
+            let id = &filtro["remote_identity"];
+            let (Some(causa), Some(ingreso)) = (id["cause_id"].as_str(), id["ingreso_id"].as_str()) else {
+                continue;
+            };
+            let clave_busqueda = (q.get("court_code").to_string(), causa.to_string(), ingreso.to_string());
+            let Some(claves) = por_id.get(&clave_busqueda) else { continue };
+            let avisos = filtro["revision_bitacoras"]["warnings"].as_u64().is_some_and(|n| n > 0)
+                || con_aviso.contains(q.get("query_id"));
+            for k in claves {
+                if let Some(b) = salida.get_mut(k) {
                     b.con_fuente = true;
-                    let avisos = filtro["revision_bitacoras"]["warnings"].as_u64().is_some_and(|n| n > 0);
-                    if avisos || con_aviso.contains(q.get("query_id")) {
+                    if avisos {
                         advertidas.insert(k.clone());
                     }
                 }
