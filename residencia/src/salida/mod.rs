@@ -153,7 +153,12 @@ fn construir(
     let nombre_control = format!("Control Residencia {fecha}.xlsx");
     avanzar(Etapa::Preparar)?;
     let operativo = temporal.join(&nombre_operativo);
-    crear_nuevo(&operativo, datos)?;
+    let origen_xls = extension == "xls";
+    if origen_xls {
+        crear_nuevo(&temporal.join("~entrada.xls"), datos)?;
+    } else {
+        crear_nuevo(&operativo, datos)?;
+    }
     avanzar(Etapa::Operativo)?;
     let entrega_id = format!("{fecha}-{marca}");
     let mut resumen: Vec<Vec<String>> = vec![vec!["CAMPO".into(), "VALOR".into()]];
@@ -164,11 +169,15 @@ fn construir(
             resumen: Some(resumen.as_slice()),
             eliminados: Some(eliminados.as_slice()),
             incluir_regla_alerta: true,
+            incluir_duplicados: true,
+            origen_xls,
         },
         PerfilEntrega::EnvioLimpio => operativo::ExtrasOperativo {
             resumen: None,
             eliminados: None,
             incluir_regla_alerta: false,
+            incluir_duplicados: false,
+            origen_xls,
         },
     };
     let detalle = operativo::aplicar(insumos, c, &operativo, temporal, &opciones.cancelar, &extras).map_err(|e| {

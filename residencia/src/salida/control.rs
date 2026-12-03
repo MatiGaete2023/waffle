@@ -334,6 +334,9 @@ fn armar(
         .collect();
     tabla(libro, "Órdenes", &["CLAVE", "CAUSA", "RIT", "PERSONA", "NOMBRE", "ORDEN", "ESTADO", "CIERRE", "FILA EN LISTADO MANUAL", "DETALLE", "FUENTES"], &hallazgos)?;
 
+    let duplicados: Vec<Vec<Valor>> = crate::duplicados::detectar(c).iter().map(|d| vec![t(d.grupo_id.clone()), t(d.criterio), t(d.alcance.clone()), t(d.hoja.clone()), n(d.fila as usize), t(d.tribunal.clone()), t(d.rit.clone()), t(d.rut.clone()), t(d.nombre.clone()), t(d.residencia.clone()), t(d.clave.clone()), t(d.observacion.clone())]).collect();
+    tabla(libro, "Duplicados", &["GRUPO_ID", "CRITERIO", "ALCANCE", "HOJA", "FILA FINAL", "TRIBUNAL", "RIT", "RUT", "NOMBRE NNA", "RESIDENCIA", "CLAVE INGRESO", "OBSERVACIÓN"], &duplicados)?;
+
     let gestion: Vec<Vec<Valor>> = c
         .gestion
         .iter()

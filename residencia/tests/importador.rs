@@ -1,6 +1,6 @@
 //! T03 · Importador de paquetes Waffle: P01 (contrato) y la parte de P03 que corresponde al importador.
 
-use informe_residencia::entrada::waffle::{importar, Campo, Cobertura, Corte, Importacion, Producto, Pregunta};
+use flow_residencia::entrada::waffle::{importar, Campo, Cobertura, Corte, Importacion, Producto, Pregunta};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read, Write};

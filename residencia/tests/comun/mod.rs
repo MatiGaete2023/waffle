@@ -4,13 +4,17 @@
 
 use rust_xlsxwriter::Workbook;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TEMPORAL_ID: AtomicU64 = AtomicU64::new(0);
 
 pub fn dato(nombre: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/datos").join(nombre)
 }
 
 pub fn temporal(nombre: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("residencia_{nombre}_{}", std::process::id()));
+    let id = TEMPORAL_ID.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("residencia_{nombre}_{}_{}", std::process::id(), id));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir

@@ -4,8 +4,8 @@ mod comun;
 
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
-use informe_residencia::corrida::Fuentes;
-use informe_residencia::ui::{App, Paso};
+use flow_residencia::corrida::Fuentes;
+use flow_residencia::ui::{App, Paso};
 
 fn arnes() -> Harness<'static, App> {
     Harness::builder()
@@ -70,7 +70,7 @@ fn con_paquetes_el_corte_es_su_fecha_y_no_se_edita() {
 #[test]
 fn paquetes_de_fechas_distintas_usan_la_mas_reciente_y_lo_avisan() {
     let dir = comun::temporal("ui_fechas");
-    let fuentes = informe_residencia::demo::preparar(&dir).unwrap();
+    let fuentes = flow_residencia::demo::preparar(&dir).unwrap();
     let mut zip = zip::ZipArchive::new(std::fs::File::open(&fuentes.capturas[1]).unwrap()).unwrap();
     let destino = dir.join("posterior.zip");
     let mut nuevo = zip::ZipWriter::new(std::fs::File::create(&destino).unwrap());

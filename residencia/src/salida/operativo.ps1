@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
   Aplica con Excel de escritorio un plan JSON sobre una COPIA de la planilla (nunca sobre el original):
   inserta filas, traslada (con formato y notas), escribe las celdas autorizadas, elimina las filas salientes,
@@ -39,7 +39,7 @@ try {
   $xl.EnableEvents = $false
   $xl.AskToUpdateLinks = $false
   $xl.AutomationSecurity = 3
-  $libro = $xl.Workbooks.Open([string]$p.copia, 0, $false)
+  $libro = $xl.Workbooks.Open([string]$p.origen, 0, $false)
   if ($libro.ReadOnly) { throw 'La copia se abrio en solo lectura.' }
   try { $xl.Calculation = -4135 } catch {}
   $hoja = @{}
@@ -203,6 +203,13 @@ try {
     $h = $libro.Worksheets.Item($i)
     if (-not $hoja.ContainsKey($h.Name) -and $h.Name -cne $nombreOrdenes) { $h.Visible = -1; [void]$h.Delete() }
   }
+  if ($p.incluir_duplicados) {
+    $dup = $libro.Worksheets.Add([Type]::Missing, $libro.Worksheets.Item($libro.Worksheets.Count)); $dup.Name = 'Duplicados'
+    for ($c = 0; $c -lt $p.duplicados_encabezados.Count; $c++) { $dup.Cells.Item(1,$c+1) = [string]$p.duplicados_encabezados[$c] }
+    for ($r = 0; $r -lt $p.duplicados.Count; $r++) { for ($c = 0; $c -lt $p.duplicados[$r].Count; $c++) { $dup.Cells.Item($r+2,$c+1) = $p.duplicados[$r][$c] } }
+    $dup.Range($dup.Cells.Item(1,1),$dup.Cells.Item([Math]::Max(1,$p.duplicados.Count+1),$p.duplicados_encabezados.Count)).AutoFilter()
+    $dup.Rows.Item(1).Font.Bold = $true
+  }
   if ($p.ordenes) {
     $ho = $null
     for ($i = 1; $i -le $libro.Worksheets.Count; $i++) {
@@ -275,16 +282,19 @@ try {
     if ($tercera.Index -ne 3) { [void]$tercera.Move($libro.Worksheets.Item(3)) }
   }
   [void]$primera.Activate()
+  if (-not $p.incluir_regla_alerta) {
+    foreach ($nombre in $p.hojas) { $h=$libro.Worksheets.Item([string]$nombre); for ($col=$h.UsedRange.Columns.Count; $col -ge 1; $col--) { if ([string]$h.Cells.Item(1,$col).Text -ceq 'REGLA ALERTA COLOR') { [void]$h.Columns.Item($col).Delete() } } }
+  }
   try { $xl.Calculation = -4105 } catch {}
   Test-Cancelacion
-  $libro.Save()
+  if ([bool]$p.origen_xls) { $libro.SaveAs([string]$p.copia, 51) } else { $libro.Save() }
   $libro.Close($false); $libro = $null
 
   # 8. Reapertura: hojas y notas tal como las ve Excel.
   $libro = $xl.Workbooks.Open([string]$p.copia, 0, $true)
   $conOrdenes = [int][bool]$p.ordenes
   $conElim = [int][bool]$p.eliminados
-  $esperadas = 2 + $conOrdenes + $conElim + [int][bool]$p.resumen
+  $esperadas = 2 + $conOrdenes + $conElim + [int][bool]$p.resumen + [int][bool]$p.incluir_duplicados
   if ($libro.Worksheets.Count -ne $esperadas) { throw "El operativo no quedo con $esperadas hojas." }
   for ($i = 0; $i -lt 2; $i++) {
     if ($libro.Worksheets.Item($i + 1).Name -cne [string]$p.hojas[$i]) { throw 'El orden de las hojas operativas no es el esperado.' }
@@ -292,7 +302,7 @@ try {
   if ($p.ordenes -and $libro.Worksheets.Item(3).Name -cne $nombreOrdenes) { throw 'Falta la hoja de ordenes.' }
   if ($p.eliminados -and $libro.Worksheets.Item(3 + $conOrdenes).Name -cne 'Registros Eliminados') { throw 'Falta la hoja Registros Eliminados.' }
   if ($p.resumen -and $libro.Worksheets.Item(3 + $conOrdenes + $conElim).Name -cne 'Resumen') { throw 'Falta la hoja Resumen.' }
-  $notasDespues = Get-Notas $libro
+  if ($p.incluir_duplicados -and $libro.Worksheets.Item($esperadas).Name -cne 'Duplicados') { throw 'Falta la hoja Duplicados.' }`r`n  $notasDespues = Get-Notas $libro
   if ($notasDespues -ne $notasAntes) { throw "El numero de notas cambio de $notasAntes a $notasDespues." }
   $version = [string]$xl.Version
   $libro.Close($false); $libro = $null
@@ -304,7 +314,10 @@ catch {
 }
 finally {
   if ($libro) { try { $libro.Close($false) } catch {} }
+  foreach ($objeto in @($primera,$segunda,$tercera,$hoja,$h,$a,$de,$rango,$celda,$regla,$condiciones,$formulas,$dup,$used)) {
+    if ($objeto -and [Runtime.InteropServices.Marshal]::IsComObject($objeto)) { try { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($objeto) } catch {} }
+  }
   if ($xl) { try { $xl.Quit() } catch {}; [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($xl) }
-  Remove-Variable xl, libro, hoja, h, a, de, rango, celda, regla, condiciones, formulas, primera -ErrorAction SilentlyContinue
+  Remove-Variable xl, libro, hoja, h, a, de, rango, celda, regla, condiciones, formulas, primera, segunda, tercera, dup, used, objeto -ErrorAction SilentlyContinue
   [GC]::Collect(); [GC]::WaitForPendingFinalizers(); [GC]::Collect()
 }

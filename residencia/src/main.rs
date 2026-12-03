@@ -6,14 +6,14 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use informe_residencia::corrida::{self, Operador};
-use informe_residencia::salida::{self, Opciones};
-use informe_residencia::ui::{App, Paso};
+use flow_residencia::corrida::{self, Operador};
+use flow_residencia::salida::{self, Opciones};
+use flow_residencia::ui::{App, Paso};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 fn demo(destino: &Path) -> Result<String, String> {
-    let fuentes = informe_residencia::demo::preparar(&informe_residencia::demo::carpeta_temporal())?;
+    let fuentes = flow_residencia::demo::preparar(&flow_residencia::demo::carpeta_temporal())?;
     let insumos = corrida::cargar(&fuentes)?;
     let corte = chrono::NaiveDate::from_ymd_opt(2026, 10, 31).ok_or("fecha")?;
     let c = corrida::evaluar(&insumos, corte, &Operador::default())?;
@@ -85,7 +85,7 @@ fn ventana(capturas: Option<PathBuf>) -> Result<(), String> {
             None => Ok(Box::new(App::default()) as Box<dyn eframe::App>),
             Some(destino) => {
                 let mut app = App::default();
-                let fuentes = informe_residencia::demo::preparar(&informe_residencia::demo::carpeta_temporal())?;
+                let fuentes = flow_residencia::demo::preparar(&flow_residencia::demo::carpeta_temporal())?;
                 app.usar_fuentes(fuentes);
                 app.cargar(&cc.egui_ctx);
                 Ok(Box::new(Capturas { app, destino, cuadro: 0, paso: 0, pedido: false }))

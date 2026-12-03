@@ -1,12 +1,12 @@
 //! T06 y T07 · Reglas puras Q, V, W, H e I (P05–P13).
 
 use chrono::NaiveDate;
-use informe_residencia::decision::{Accion, Resultado};
-use informe_residencia::reglas::ambulatoria::{self, Historico, Programa};
-use informe_residencia::reglas::bitacora::{self, Intervencion};
-use informe_residencia::reglas::edad;
-use informe_residencia::reglas::orden::{self, Contexto, Estado, Historia, Inventario, Persona, Tramite};
-use informe_residencia::valor::Valor;
+use flow_residencia::decision::{Accion, Resultado};
+use flow_residencia::reglas::ambulatoria::{self, Historico, Programa};
+use flow_residencia::reglas::bitacora::{self, Intervencion};
+use flow_residencia::reglas::edad;
+use flow_residencia::reglas::orden::{self, Contexto, Estado, Historia, Inventario, Persona, Tramite};
+use flow_residencia::valor::Valor;
 
 fn d(s: &str) -> NaiveDate {
     s.parse().unwrap()

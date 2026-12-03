@@ -1,5 +1,5 @@
 [package]
-name = "informe_residencia"
+name = "flow-residencia"
 version = "0.1.0"
 edition = "2021"
 description = "Informe de Residencia CSMP (plan en docs/residencia)"
@@ -19,18 +19,24 @@ calamine = { version = "0.38", features = ["dates"] }
 rust_xlsxwriter = "0.103"
 unicode-normalization = "0.1"
 base64 = "0.22"
-eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
-egui = "0.31"
-egui_extras = { version = "0.31", default-features = false }
-rfd = "0.15"
-image = { version = "0.25", default-features = false, features = ["png"] }
+flate2 = "1"
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"], optional = true }
+egui = { version = "0.31", optional = true }
+egui_extras = { version = "0.31", default-features = false, optional = true }
+rfd = { version = "0.15", optional = true }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+
+[features]
+default = []
+standalone = ["dep:eframe", "dep:egui", "dep:egui_extras", "dep:rfd", "dep:image"]
 
 [[bin]]
 name = "informe_residencia"
 path = "src/main.rs"
+required-features = ["standalone"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
-eframe = { version = "0.31", default-features = false, features = ["x11"] }
+eframe = { version = "0.31", default-features = false, features = ["x11"], optional = true }
 
 [dev-dependencies]
 egui_kittest = { version = "=0.31.1", features = ["eframe"] }
@@ -40,3 +46,8 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[[test]]
+name = "interfaz"
+path = "tests/interfaz.rs"
+required-features = ["standalone"]
