@@ -429,6 +429,38 @@ impl Flujo {
         });
     }
 
+    /// D-04: reconstruye `Captura_CSMP.zip` desde `respaldo/` sin conectar a SITFA ni re-descargar.
+    fn reempaquetar(
+        &mut self,
+        ctx: &egui::Context,
+        carpeta: PathBuf,
+        historia_en_paquete: bool,
+        consolidado: bool,
+    ) {
+        self.limpiar();
+        self.por_hoja = false;
+        let (envio, recepcion) = mpsc::channel();
+        self.recepcion = Some(recepcion);
+        let cancelar = Arc::new(AtomicBool::new(false));
+        self.cancelar = Some(cancelar.clone());
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let mut emitir = |evento: flujo_paquete::Evento| {
+                let _ = envio.send(MensajeFlujo::Evento(evento));
+                ctx.request_repaint();
+            };
+            let resultado = flujo_paquete::reempaquetar_desde_respaldo(
+                &carpeta,
+                historia_en_paquete,
+                consolidado,
+                &cancelar,
+                &mut emitir,
+            );
+            let _ = envio.send(MensajeFlujo::Termino(resultado));
+            ctx.request_repaint();
+        });
+    }
+
     /// Sección «Paquete en una acción»: la acción principal con Seguimiento, su avance y su resultado.
     #[allow(clippy::too_many_arguments)]
     fn mostrar(
@@ -502,6 +534,17 @@ impl Flujo {
                         opciones.informes = self.informes;
                         opciones.pausa = Duration::from_secs_f64(preferencias::limitar_pausa(pausa));
                         self.retomar(ui.ctx(), conexion, catalogo.clone(), carpeta, opciones);
+                    }
+                }
+                if ui
+                    .button("Re-empaquetar desde respaldo…")
+                    .on_hover_text("Reconstruye Captura_CSMP.zip usando el respaldo/ local (sin conectar a SITFA), incluyendo historia si fue descargada")
+                    .clicked()
+                {
+                    if let Some(carpeta) =
+                        rfd::FileDialog::new().set_title("Carpeta «Paquete CSMP …» a re-empaquetar").pick_folder()
+                    {
+                        self.reempaquetar(ui.ctx(), carpeta, opciones.historia_en_paquete, opciones.consolidado);
                     }
                 }
                 if !seguimiento {

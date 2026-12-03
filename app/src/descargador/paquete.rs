@@ -1791,7 +1791,10 @@ fn exportar_historico(entradas: Option<&[Value]>, d: &mut Datos, capturada: &str
                 ("original_file", format!("respaldo/historico/{}", texto(&e["archivo"]))), ("original_row", s("fila")),
                 ("source_sha256", texto(&e["sha256"])), ("coverage", cobertura.into()),
             ]);
-            let crudo = json!({"Programa": f["programa"], "Fecha egreso": f["fecha_egreso"], "Causal egreso": f["causal_egreso"]});
+            let mut crudo = json!({"Programa": f["programa"], "Fecha egreso": f["fecha_egreso"], "Causal egreso": f["causal_egreso"]});
+            if let Some(fi) = f.get("fecha_ingreso").and_then(Value::as_str) {
+                crudo["Fecha ingreso"] = json!(fi);
+            }
             filas.push(con(base, &[
                 ("historico_id", format!("{qid}-{}", s("fila"))), ("program_name", s("programa")), ("egreso_date", s("fecha_egreso")),
                 ("egreso_cause", s("causal_egreso")), ("ownership", texto(&e["ownership"])), ("raw_json", json_python(&crudo, false)),
@@ -2682,5 +2685,48 @@ mod tests {
         }
         println!("PAQUETE: {iguales}/{}, fallos {}", escenarios.len(), fallos.len());
         assert!(fallos.is_empty(), "{} escenarios difieren de Flow Python", fallos.len());
+    }
+
+    /// MOT-01 (C5b): `Fecha Ingreso` capturada en `historico.json` viaja en `raw_json` de `historico_proteccion.csv`
+    /// dentro del ZIP sin alterar las columnas del contrato `CSMP_CAPTURE`.
+    #[test]
+    fn historico_propaga_fecha_ingreso_en_raw_json_del_zip() {
+        let base = std::env::temp_dir().join(format!("flow-mot01-hist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let carpeta_hist = base.join("hist");
+        std::fs::create_dir_all(&carpeta_hist).unwrap();
+        let html = br#"<html><body>
+            <div>RUT: 11.111.111-1</div>
+            <h3>Ingreso Historico Proteccion</h3>
+            <table>
+                <tr><th>Programa</th><th>Fecha Ingreso</th><th>Fecha Egreso</th><th>Causal Egreso</th></tr>
+                <tr><td>RESIDENCIA FICTICIA SUR</td><td>12/03/2026</td><td></td><td></td></tr>
+            </table>
+        </body></html>"#;
+        let persona = json!({
+            "tribunal": "45",
+            "tribunal_nombre": "Juzgado Ficticio",
+            "person_id": "rut-0123456789abcdef0123",
+            "rut": "11111111-1",
+            "nombre": "NNA Ficticio",
+        });
+        let entrada = crate::descargador::historico::capturar(
+            &carpeta_hist, html, &persona, "2026-12-03T10:00:00Z", "sha-ficticio",
+        ).unwrap();
+        assert_eq!(entrada["estado"], "LEIDA");
+        assert_eq!(entrada["filas"][0]["fecha_ingreso"], "12/03/2026");
+
+        let cargadas = crate::descargador::historico::cargar(&carpeta_hist, "2026-12-03T10:05:00Z").unwrap();
+        let mut d = Datos { cid: "cap-mot01".into(), tablas: Vec::new(), n: 0, motivos: BTreeMap::new() };
+        exportar_historico(Some(&cargadas), &mut d, "2026-12-03T10:05:00Z", false, 0);
+        let filas = d.filas("historico_proteccion");
+        assert_eq!(filas.len(), 1);
+        assert_eq!(filas[0]["program_name"], "RESIDENCIA FICTICIA SUR");
+        assert_eq!(filas[0]["egreso_date"], "");
+        let raw: Value = serde_json::from_str(filas[0]["raw_json"].as_str().unwrap()).unwrap();
+        assert_eq!(raw["Fecha ingreso"], "12/03/2026");
+        assert_eq!(raw["Programa"], "RESIDENCIA FICTICIA SUR");
+        assert_eq!(raw["Fecha egreso"], "");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

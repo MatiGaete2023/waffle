@@ -613,6 +613,7 @@ pub fn leer_historico(
         .ok_or("HISTORICO_NO_VERIFICADA")?;
     let col = |h: &str| cabecera.iter().position(|c| *c == normalizar(h)).ok_or("HISTORICO_NO_VERIFICADA");
     let (col_fecha, col_causal) = (col("Fecha egreso")?, col("Causal egreso")?);
+    let col_ingreso = cabecera.iter().position(|c| *c == normalizar("Fecha ingreso"));
     let (mut resultado, mut advertencias) = (vec![], vec![]);
     for (i, fila) in filas.iter().enumerate() {
         let c = celdas(*fila);
@@ -625,8 +626,12 @@ pub fn leer_historico(
             continue;
         }
         let literal: serde_json::Map<String, Value> = originales.iter().cloned().zip(valores.iter().map(|v| json!(v))).collect();
-        resultado.push(json!({"Programa":valores[col_programa],"Fecha egreso":valores[col_fecha],"Causal egreso":valores[col_causal],
-            "fila":i + 1,"literal":literal}));
+        let mut fila_json = json!({"Programa":valores[col_programa],"Fecha egreso":valores[col_fecha],"Causal egreso":valores[col_causal],
+            "fila":i + 1,"literal":literal});
+        if let Some(ci) = col_ingreso {
+            fila_json["Fecha ingreso"] = json!(valores[ci]);
+        }
+        resultado.push(fila_json);
     }
     let campos = campos_titular(&doc, &egreso, &programas);
     let unidos = campos.iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>().join(" | ");
@@ -1068,5 +1073,40 @@ mod tests {
         let declaradas = casos.iter().filter(|c| DIFERENCIAS_3A.iter().any(|(caso, ..)| c["caso"] == *caso)).count();
         assert_eq!(declaradas, DIFERENCIAS_3A.len(), "falta un caso de la diferencia declarada 3A en el fixture");
         assert!(fallos.is_empty(), "{} lecturas difieren de Flow Python", fallos.len());
+    }
+
+    /// MOT-01 (C5b): `leer_historico` extrae la columna opcional `"Fecha Ingreso"` cuando viene en el HTML y la omite
+    /// si la tabla antigua no la trae (compatibilidad con oráculos congelados).
+    #[test]
+    fn leer_historico_extrae_fecha_ingreso_opcional() {
+        let html_con = br#"<html><body>
+            <div>RUT: 11.111.111-1</div>
+            <h3>Ingreso Historico Proteccion</h3>
+            <table>
+                <tr><th>Programa</th><th>Fecha Ingreso</th><th>Fecha Egreso</th><th>Causal Egreso</th></tr>
+                <tr><td>RESIDENCIA FICTICIA</td><td>10/03/2026</td><td></td><td></td></tr>
+                <tr><td>PRM ANTERIOR</td><td>01/01/2025</td><td>15/06/2025</td><td>Egreso</td></tr>
+            </table>
+        </body></html>"#;
+        let leido = leer_historico(html_con, "ficticio.html", CAPTURADA, &["11111111-1"], "11111111-1").unwrap();
+        assert_eq!(leido["ownership"], "VERIFICADA");
+        let filas = leido["filas"].as_array().unwrap();
+        assert_eq!(filas.len(), 2);
+        assert_eq!(filas[0]["Programa"], "RESIDENCIA FICTICIA");
+        assert_eq!(filas[0]["Fecha ingreso"], "10/03/2026");
+        assert_eq!(filas[0]["Fecha egreso"], "");
+        assert_eq!(filas[1]["Fecha ingreso"], "01/01/2025");
+        assert_eq!(filas[1]["Fecha egreso"], "15/06/2025");
+
+        let html_sin = br#"<html><body>
+            <div>RUT: 11.111.111-1</div>
+            <h3>Ingreso Historico Proteccion</h3>
+            <table>
+                <tr><th>Programa</th><th>Fecha Egreso</th><th>Causal Egreso</th></tr>
+                <tr><td>PRM ANTERIOR</td><td>15/06/2025</td><td>Egreso</td></tr>
+            </table>
+        </body></html>"#;
+        let sin = leer_historico(html_sin, "ficticio.html", CAPTURADA, &["11111111-1"], "11111111-1").unwrap();
+        assert!(sin["filas"][0].get("Fecha ingreso").is_none());
     }
 }

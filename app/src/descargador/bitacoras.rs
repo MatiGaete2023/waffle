@@ -2276,7 +2276,7 @@ mod tests {
     }
 
     /// Diferencias declaradas con Flow Python, por escenario del oráculo (decisiones del usuario, informe 03-dic).
-    const DECLARADAS: [&str; 3] = ["historico_falla", "historico_sin_tabla", "cal_enviado_guiones"];
+    const DECLARADAS: [&str; 4] = ["historico", "historico_falla", "historico_sin_tabla", "cal_enviado_guiones"];
 
     /// Comprueba lo propio de Flow Rust en un escenario declarado y lo lleva a la forma de Python para comparar el
     /// resto byte a byte. Devuelve si el escenario tenía una diferencia declarada.
@@ -2290,6 +2290,22 @@ mod tests {
     ) -> bool {
         let python = &e["manifiesto"];
         match e["escenario"].as_str().unwrap() {
+            "historico" => {
+                // MOT-01 (C5b): Flow Rust captura la columna opcional "Fecha Ingreso" del Ingreso Histórico Protección;
+                // Flow Python no la incluía en `historico.json`.
+                let capturas = historicos["historico.json"]["capturas"].as_object_mut().unwrap();
+                assert_eq!(capturas.len(), 2);
+                for (clave, c) in capturas.iter_mut() {
+                    let filas = c["filas"].as_array_mut().unwrap();
+                    assert_eq!(filas.len(), 2, "{clave}");
+                    assert_eq!(filas[0]["fecha_ingreso"], "2/10/2026", "{clave}");
+                    assert_eq!(filas[1]["fecha_ingreso"], "11/25/2025", "{clave}");
+                    for f in filas.iter_mut() {
+                        f.as_object_mut().unwrap().remove("fecha_ingreso");
+                    }
+                }
+                true
+            }
             "historico_falla" => {
                 // D-02: la extensión respondió HISTORICO_LINK; Python lo anota como respaldo inválido, Flow Rust conserva
                 // el código real. Una falla no transitoria se sigue recordando: mismas órdenes que Python.

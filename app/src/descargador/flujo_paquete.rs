@@ -1572,6 +1572,165 @@ fn correr(
     }
 }
 
+/// D-04 · Re-empaqueta un «Paquete CSMP …» ya descargado usando solo su `respaldo/`, sin conectar a SITFA ni volver
+/// a descargar listados, bitácoras ni historias. Útil cuando la historia se descargó con `historia_en_paquete = false`.
+pub fn reempaquetar_desde_respaldo(
+    carpeta: &Path,
+    historia_en_paquete: bool,
+    consolidado: bool,
+    cancelar: &AtomicBool,
+    emitir: &mut dyn FnMut(Evento),
+) -> Result<Resultado, String> {
+    let raiz = carpeta.canonicalize().map_err(|_| CONTROL_AJENO.to_string())?;
+    let control_leido = leer_control(&raiz)?;
+    let mut estado = control_leido.datos;
+    let respaldo = raiz.join("respaldo");
+    let control = respaldo.join(PROCESO);
+    let respaldo_canonico = respaldo.canonicalize().map_err(|_| CONTROL_AJENO.to_string())?;
+    let mut op = Opciones::desde_json(estado.get("opciones").ok_or(OPCIONES_INVALIDAS)?)?;
+    op.historia_en_paquete = historia_en_paquete;
+    op.consolidado = consolidado;
+    if !op.bitacoras {
+        op = Opciones { calendarios: false, historia: false, historia_en_paquete: false, historico: false, reutilizar: false, ..op };
+    } else if historia_en_paquete {
+        op.historia = true;
+    }
+    estado["opciones"] = op.a_json();
+
+    let consultas_rel = estado["carpetas"]["consultas"].as_str().ok_or(FUENTES_FUERA)?;
+    let consultas = raiz.join(relativa(consultas_rel));
+    let consultas_canon = consultas.canonicalize().map_err(|_| FUENTES_FUERA.to_string())?;
+    if !consultas_canon.starts_with(&respaldo_canonico) || !consultas_canon.join("resumen.json").is_file() {
+        return Err(FUENTES_FUERA.into());
+    }
+
+    let mut carpetas_bit: Vec<PathBuf> = Vec::new();
+    if op.bitacoras {
+        if let Some(partes) = estado["bitacoras_partes"].as_array().filter(|p| !p.is_empty()) {
+            for p in partes {
+                if let Some(rel) = p["carpeta"].as_str() {
+                    let c = raiz.join(relativa(rel));
+                    if c.canonicalize().is_ok_and(|x| x.starts_with(&respaldo_canonico)) && c.join(MANIFIESTO).is_file() {
+                        carpetas_bit.push(c);
+                    }
+                }
+            }
+        } else if let Some(rel) = estado["carpetas"]["bitacoras"].as_str() {
+            let c = raiz.join(relativa(rel));
+            if c.canonicalize().is_ok_and(|x| x.starts_with(&respaldo_canonico)) && c.join(MANIFIESTO).is_file() {
+                carpetas_bit.push(c);
+            }
+        }
+    }
+    let manifiestos: Vec<PathBuf> = carpetas_bit.iter().map(|c| c.join(MANIFIESTO)).collect();
+    if manifiestos.is_empty() == op.bitacoras {
+        return Err(CONTROL_FUERA.into());
+    }
+
+    let mut informes_k: Vec<String> = estado["carpetas"]
+        .as_object()
+        .map(|m| m.keys().filter(|k| k.starts_with("informes-")).cloned().collect())
+        .unwrap_or_default();
+    informes_k.sort();
+    let mut carpetas_informes = Vec::new();
+    for k in &informes_k {
+        if let Some(rel) = estado["carpetas"][k].as_str() {
+            let c = raiz.join(relativa(rel));
+            if c.canonicalize().is_ok_and(|x| x.starts_with(&respaldo_canonico)) && c.join("resumen.json").is_file() {
+                carpetas_informes.push(c);
+            }
+        }
+    }
+
+    fase(&mut estado, &control, "paquete", cancelar, emitir)?;
+    let manifiesto = manifiestos.first().cloned().unwrap_or_default();
+    let historias: Vec<PathBuf> = carpetas_bit.iter().map(|c| c.join("historia").join("historias.json")).collect();
+    let resumenes_historia: Vec<Option<Value>> = if op.historia {
+        historias
+            .iter()
+            .map(|h| std::fs::read(h).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let resumen_historia = resumenes_historia.first().cloned().flatten();
+    let mut historia_ok = !resumenes_historia.is_empty()
+        && resumenes_historia.iter().all(|r| r.as_ref().is_some_and(|r| r["estado"] == "COMPLETA"));
+    let historias_existentes: Vec<PathBuf> = if op.historia && op.historia_en_paquete {
+        historias.iter().filter(|h| h.is_file()).cloned().collect()
+    } else {
+        Vec::new()
+    };
+    let ruta_historia = historias_existentes.first().cloned();
+    let mut lotes = vec![consultas.clone()];
+    lotes.extend(carpetas_informes.iter().cloned());
+    let opciones_paquete = |historia: Option<&Path>| OpcionesPaquete {
+        bitacoras: manifiestos.clone(),
+        emparejar: true,
+        historia: historia.map(Path::to_path_buf),
+        historias_extra: if historia.is_some() { historias_existentes.iter().skip(1).cloned().collect() } else { Vec::new() },
+        historico: op.historico.then(|| carpetas_bit[0].clone()),
+        historicos_extra: if op.historico { carpetas_bit.iter().skip(1).cloned().collect() } else { Vec::new() },
+        meses: op.meses,
+        avisos: Vec::new(),
+        consolidado: op.consolidado,
+        bitacoras_omitidas: !op.bitacoras,
+    };
+    let objetivo = raiz.join(ZIP);
+    let temporal = respaldo.join(format!(".captura-{}", ahora().format("%Y%m%d%H%M%S%6f")));
+    std::fs::create_dir_all(&temporal).map_err(|e| format!("No se pudo preparar el paquete: {e}"))?;
+    let nuevo = temporal.join(ZIP);
+    let resultado = match paquete::exportar_con(&lotes, &nuevo, &opciones_paquete(ruta_historia.as_deref())) {
+        Ok(e) => Ok(e),
+        Err(_) if ruta_historia.is_some() => {
+            emitir(Evento::Aviso(HISTORIA_AVISO.into()));
+            historia_ok = false;
+            let _ = std::fs::remove_file(&nuevo);
+            paquete::exportar_con(&lotes, &nuevo, &opciones_paquete(None))
+        }
+        Err(e) => Err(e),
+    };
+    let resultado = match resultado {
+        Ok(e) => e,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&temporal);
+            return Err(e);
+        }
+    };
+    if let Err(e) = checkpoint(cancelar) {
+        let _ = std::fs::remove_dir_all(&temporal);
+        return Err(e);
+    }
+    publicar_captura(&nuevo, &objetivo, &respaldo)?;
+    let _ = std::fs::remove_dir_all(&temporal);
+    let historico_incompleto = op.historico && resultado.historico_incompleto;
+    if historico_incompleto {
+        emitir(Evento::Aviso(HISTORICO_AVISO.into()));
+    }
+    let parcial = historico_incompleto || (op.historia && !historia_ok) || resultado.aviso_cobertura.is_some();
+    estado["estado"] = json!(if parcial { "PARCIAL" } else { "COMPLETO" });
+    estado["paquete"] = json!(objetivo.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    anotar(&mut estado, &format!("re-empaquetado desde respaldo ({})", if parcial { "PARCIAL" } else { "COMPLETO" }));
+    escribir_control(&control, &estado)?;
+    let mut valor = resultado.respuesta_interfaz();
+    valor["path"] = json!(objetivo.to_string_lossy().into_owned());
+    valor["sheets_folder"] = json!(consultas.to_string_lossy().into_owned());
+    valor["diary_manifest"] = json!(manifiesto.to_string_lossy().into_owned());
+    valor["partial"] = json!(parcial);
+    if op.historia {
+        valor["historia"] = resumen_historia.clone().unwrap_or_else(|| json!({"estado": "INCOMPLETA"}));
+    }
+    emitir(Evento::Paquete(valor));
+    Ok(Resultado {
+        paquete: objetivo,
+        parcial,
+        consultas,
+        manifiesto,
+        historia: resumen_historia,
+        historico_incompleto,
+    })
+}
+
 /// Lo que `respuesta_interfaz` agregó tras el resumen de bitácoras (la nota del XLSX consolidado).
 fn resultado_nota(valor: &Value) -> String {
     valor["reuse"].as_str().and_then(|r| r.strip_prefix(paquete::SIN_BITACORAS_ANADIDAS)).unwrap_or("").to_string()
@@ -3410,6 +3569,50 @@ mod pruebas_flujo {
         let proceso_final: Value =
             serde_json::from_slice(&std::fs::read(carpeta.join("respaldo").join(PROCESO)).unwrap()).unwrap();
         assert_eq!(proceso_final["estado"], "COMPLETO");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// D-04: re-empaquetar desde `respaldo/` incorpora la historia descargada sin reconsultar SITFA.
+    #[test]
+    fn reempaquetar_desde_respaldo_incluye_historia_sin_reconsultar() {
+        let base = std::env::temp_dir().join(format!("flow-c5-reempaq-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let catalogo: Catalogo = serde_json::from_value(super::pruebas::catalogo_json_publico("seguimiento")).unwrap();
+        let lote = crate::descargador::SeleccionLote {
+            tribunales: vec!["901".into()],
+            pestanas: vec!["Cumplimiento".into()],
+            modalidades: vec!["2".into()],
+            medidas: vec![TODAS_LAS_MEDIDAS.into()],
+            ..Default::default()
+        };
+        let plan = catalogo.planificar(Edicion::Integral, &lote).unwrap();
+        let alcance = LoteBitacoras {
+            tribunales: lote.tribunales,
+            modalidades: lote.modalidades,
+            pestanas: lote.pestanas,
+            fechas: None,
+        };
+        let op = Opciones {
+            pausa: Duration::from_millis(1),
+            historia: true,
+            historia_en_paquete: false,
+            ..Default::default()
+        };
+        let cancelar = AtomicBool::new(false);
+        let res = ejecutar(&super::pruebas::Doble::nuevo(), &catalogo, Edicion::Integral, &plan, &alcance, &base, &op, &cancelar, &mut |_| {}).unwrap();
+        let raiz = res.paquete.parent().unwrap().to_path_buf();
+        let cap_sin = crate::captura::leer_captura(&std::fs::read(&res.paquete).unwrap()).unwrap();
+        assert_eq!(cap_sin.estado("historia_tramites"), "NO_SOLICITADA");
+
+        let res_con = reempaquetar_desde_respaldo(&raiz, true, false, &cancelar, &mut |_| {}).unwrap();
+        let cap_con = crate::captura::leer_captura(&std::fs::read(&res_con.paquete).unwrap()).unwrap();
+        assert_ne!(cap_con.estado("historia_tramites"), "NO_SOLICITADA");
+        let respaldo_prev = std::fs::read_dir(raiz.join("respaldo"))
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("Captura_CSMP anterior "));
+        assert!(respaldo_prev, "debe conservar el ZIP anterior al re-empaquetar");
         let _ = std::fs::remove_dir_all(&base);
     }
 }
