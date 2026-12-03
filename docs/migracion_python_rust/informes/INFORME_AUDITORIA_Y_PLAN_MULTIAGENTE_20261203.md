@@ -4,7 +4,7 @@
 - **Estado de ejecución (3-dic, tarde; la fuente es [ESTADO.md](../ESTADO.md)):**
   - Productos 0 a 5: `HECHO`, integrados en la rama de integración y con la [CI #29](https://github.com/MatiGaete2023/waffle/actions/runs/47173929134) en verde (`83ba8d6`, `entrega=true`). Ninguno está `ACEPTADO`: eso lo declara el usuario en un acta.
   - D-05: el usuario decidió dejarla como está.
-  - Tras la primera corrida real se corrigió la cobertura de las filas de calendario bajo 3.A (`ad55c61`). Se agregaron telemetría y el tope 4 / 100 ms (extensión 2.13.1). Estos cambios quedan pendientes de CI.
+  - Tras la primera corrida real se corrigió la cobertura de las filas de calendario bajo 3.A (`ad55c61`). Se agregaron telemetría y el tope 4 / 100 ms (extensión 2.13.1). Estos cambios quedan `HECHO` con la CI [run #30](https://github.com/MatiGaete2023/waffle/actions/runs/47193165678) (`36f4949`).
   - La promoción a `estudio/paridad-python-rust-20261119` espera la orden del usuario.
 - **Repositorio:** `MatiGaete2023/waffle`
 - **Ramas auditadas:**
