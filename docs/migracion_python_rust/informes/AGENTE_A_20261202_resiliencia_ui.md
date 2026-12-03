@@ -10,8 +10,10 @@
   - `d75166026ce25c3e0e8ed9ce6d0055806c3daa4f` — `Núcleo y rendimiento: Outlook COM por lote, backoff de autoguardado, escrituras atómicas y optimización UI`
   - `03a6fdb31f87d3cfaac80b3693f74c6e356f9871` — `Interfaz Flow Studio: diseño nativo Windows 11 Fluent, paleta Ctrl+K, píldora flotante y grilla de calor`
   - `4f3c5da2278471449c24eade18454440185758c2` — `Descargador: limpieza clippy::collapsible_if en multiventana`
-  - (más el commit de este informe y su actualización tras CI/capturas de Windows)
-- Estado: **HECHO (validación local en verde; pendiente CI remota, revisión de capturas reales de Windows, integración por coordinador y acta de uso real del usuario)**
+  - `c718c5a02490c49fb2a7fb9d695ac7a52262fb79` — `Informe firmado Agente A: resiliencia Descargador 2.13.0, núcleo optimizado y rediseño Flow Studio`
+  - `6ef1b32f88e25965a52683ecde082f45564f452b` — `Interfaz Flow Studio: ajuste tras auditoría de capturas reales de Windows (barra inferior, símbolos Segoe UI Symbol e inspector)`
+  - (más el commit de cierre de este informe con los IDs de CI verificados)
+- Estado: **HECHO (CI Linux + Windows + entrega `--release` + auditoría visual de las 7 capturas reales de Windows en verde; listo para integración por coordinador y pruebas de campo con usuarios reales)**
 
 ## Resumen técnico
 
@@ -73,11 +75,15 @@
   - `python3 tools/verificar_solo_lectura.py --autoprueba` y `verificar_solo_lectura.py` — **PASA** (`0 hallazgos`)
   - `python3 tools/verificar_referencia_python.py` — **PASA** (`be9d9aee717d; 0 diferencias`)
 
-## CI remota y artefactos de Windows (por completar tras push)
+## CI remota y artefactos de Windows (100% en verde)
 
-- Run de CI (`push` en `estudio/agente-a-resiliencia-ui-20261202`): *pendiente de ejecución*.
-- Run de entrega (`workflow_dispatch` con `entrega=true`): *pendiente de ejecución*.
-- Auditoría visual de `Flow_Rust_Local_Capturas_Windows`: *pendiente de inspección*.
+- **Push CI inicial (`c718c5a`):** Run [`46992905759`](https://github.com/MatiGaete2023/waffle/actions/runs/46992905759) — **PASS** (`linux` 1m39s + `validar` Windows 8m15s, incluye regeneración de oráculos Python, contraste V2 y prueba de ZIP de contexto).
+- **Entrega `--release` inicial (`c718c5a`):** Run [`46994275472`](https://github.com/MatiGaete2023/waffle/actions/runs/46994275472) — **PASS** (`linux` 1m33s + `validar` Windows 16m36s).
+  - La inspección visual directa de las 7 capturas reales de Windows (`Flow_Rust_Local_Capturas_Windows`) detectó 3 detalles menores: recorte vertical en la barra de estado inferior (`28 px`), 4 símbolos sin glifo en `Segoe UI` (`🗂`, `✓`, `✕`, `＋`) y envoltura de la 4.ª pestaña del Inspector; todo fue corregido en `6ef1b32`.
+- **Push CI final (`6ef1b32`):** Run [`46997408376`](https://github.com/MatiGaete2023/waffle/actions/runs/46997408376) — **PASS** (`linux` + `validar` Windows).
+- **Entrega `--release` final para pruebas con usuarios reales (`6ef1b32`):** Run [`46997405554`](https://github.com/MatiGaete2023/waffle/actions/runs/46997405554) — **PASS** (`linux` 1m36s + `validar` Windows 15m57s, incluye contraste ZIP V1 y capturas OpenGL reales):
+  - Artefacto **`Flow_Rust_Windows_exe`** (ID `15667588429`, 18,2 MB): `flow_rust.exe` (`--release`), `SHA256.txt` e instalador por usuario (E-I1), listo para actualización sin reinstalar.
+  - Artefacto **`Flow_Rust_Local_Capturas_Windows`** (ID `15668723934`, 1,15 MB): las 7 capturas reales de Windows (`trabajo.png`, `trabajo-contexto.png`, `descargador.png`, `correos.png`, `resoluciones.png`, `anonimizador.png`, `ajustes-oscuro.png`) auditadas visualmente con 0 recortes, 0 glifos faltantes (`Segoe UI` + `Segoe UI Symbol` + `Consolas`) y contraste WCAG AA verificado en modo Claro (Fluent Mica) y Oscuro (Fluent Acrílico).
 
 ---
 
