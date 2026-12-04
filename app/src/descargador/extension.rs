@@ -185,6 +185,12 @@ mod tests {
         let a = archivos(Edicion::Integral);
         let m: serde_json::Value = serde_json::from_slice(a.iter().find(|(n, _)| *n == "manifest.json").unwrap().1).unwrap();
         assert_eq!(m["version"], "2.13.1");
+        // Chrome muestra `version_name`: debe empezar con la misma versión que `version`.
+        for edicion in [Edicion::Integral, Edicion::Lite] {
+            let m: serde_json::Value = serde_json::from_slice(archivos(edicion)[0].1).unwrap();
+            let nombre = m["version_name"].as_str().unwrap_or(m["version"].as_str().unwrap());
+            assert!(nombre.starts_with(m["version"].as_str().unwrap()), "{edicion:?}: «{nombre}» no dice {}", m["version"]);
+        }
         let js = std::str::from_utf8(a.iter().find(|(n, _)| *n == "pagina.js").unwrap().1).unwrap();
         assert!(js.contains("flow_rust_rapido") && js.contains("diaryIndex") && js.contains("search_and_download"));
         let conexion = std::str::from_utf8(a.iter().find(|(n, _)| *n == "conexion.js").unwrap().1).unwrap();
