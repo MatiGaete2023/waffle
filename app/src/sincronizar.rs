@@ -838,12 +838,7 @@ mod pruebas {
                 d.push(format!("fila {i} reglas: Rust {:?} · Python {reglas:?}", r.eventos));
             }
             // R6 (decisión del 20-nov): el nombre del programa en tipo título («Dos», no «DOS»).
-            let mut esperada = texto(propuesta).replace("AFT Ejemplo DOS", "AFT Ejemplo Dos");
-            // R9 (decisión del 4-dic): la medida vencida y la por vencer dicen el correo al Tribunal.
-            for (regla, registro) in crate::config::TEXTOS_REGISTRO {
-                let prefijo = |t: &'static str| t.split("{FECHA_EGRESO_PROYECTADO}").next().unwrap();
-                esperada = esperada.replace(prefijo(crate::config::texto_base(regla)), prefijo(registro));
-            }
+            let esperada = texto(propuesta).replace("AFT Ejemplo DOS", "AFT Ejemplo Dos");
             if r.propuesta != esperada {
                 d.push(format!("fila {i} propuesta: Rust {:?} · Python {esperada:?}", r.propuesta));
             }

@@ -21,8 +21,8 @@ No se copian salidas completas ni listas de mutaciones: la prueba afirma sus con
 - Pedido del usuario tras una corrida CSMP de 2 pestañas: 966 bitácoras leídas y 280 conservadas; todas las partes pesaban 25.
 - `flujo_paquete::ingresos_consulta_inicial` y `bitacoras::Opciones::solo_ingresos`: la Fase 2 solo lee filas de ingresos verificados de la Fase 1; `historia` filtra por causa. Telemetría `filas_fuera_de_seleccion`.
 - `planificar_unidades`: con otro filtro de medidas suma registros y omite las partes sin resultados.
-- R9: `config::TEXTOS_REGISTRO` (vencida y por vencer con correo al Tribunal) bajo la redacción del registro; `cronologia` no los reitera.
-- Pruebas: `solo_se_leen_los_ingresos_de_la_consulta_inicial`, `r9_medida_vencida_y_por_vencer_dicen_el_correo_al_tribunal`, pesos en `planificador_lpt_reparte_17_tribunales…`, corpus Paquete B con R9.
+- R9: `config::TEXTOS_CORREO` (claves `…_CORREO`, editables) solo para los `record_id` de consultas de Cumplimiento con reporte 4 o 5 (`PaqueteTrabajo::correo_medidas` → `Prepaso::correo_medidas`); el evento sigue siendo el de Python y `cronologia` no los reitera. La primera versión (global) se revirtió el mismo día.
+- Pruebas: `solo_se_leen_los_ingresos_de_la_consulta_inicial`, `r9_solo_las_filas_de_la_descarga_de_medidas_dicen_el_correo_al_tribunal`, `solo_las_consultas_de_medidas_4_y_5_marcan_el_correo`, pesos en `planificador_lpt_reparte_17_tribunales…`; corpus y oráculos de Python sin excepciones nuevas.
 - Pendiente: CI con `entrega=true` y nueva corrida real del usuario.
 
 ## 2026-12-03 · Historia compartida entre pestañas

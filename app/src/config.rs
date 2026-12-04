@@ -92,19 +92,24 @@ pub const TEXTOS: [(&str, &str); 58] = [
 ];
 
 pub fn texto_base(key: &str) -> &'static str {
-    TEXTOS.iter().find(|(k, _)| *k == key).map(|(_, t)| *t).unwrap_or("")
+    TEXTOS.iter().chain(&TEXTOS_CORREO).find(|(k, _)| *k == key).map(|(_, t)| *t).unwrap_or("")
 }
 
-/// Redacción del registro mensual, decisión R9 del 04-dic-2026: la medida vencida y la por vencer (45 días) dejan
-/// constancia del correo al Tribunal que prepara la acción «medidas». Sin la redacción del registro rigen los textos
-/// de Flow Python de `TEXTOS`.
-pub const TEXTOS_REGISTRO: [(&str, &str); 2] = [
-    ("CUMPLIMIENTO.C04_VENCIDA", "Se remite correo electrónico al Tribunal informando que la medida se encuentra vencida en RUS desde el {FECHA_EGRESO_PROYECTADO}."),
-    ("CUMPLIMIENTO.C05_POR_VENCER", "Se remite correo electrónico al Tribunal a fin de informar que la medida se encuentra próxima a vencer en RUS el {FECHA_EGRESO_PROYECTADO}."),
+/// Decisión R9 del 04-dic-2026: en las filas descargadas con el filtro de medidas «Por vencer (a 45 días)» (reporte 4)
+/// o «Vencidos» (reporte 5), la observación deja constancia del correo al Tribunal. Son textos propios y editables;
+/// la regla (el evento) sigue siendo la de Flow Python, y en toda otra fila rige su texto de `TEXTOS`.
+pub const TEXTOS_CORREO: [(&str, &str); 2] = [
+    ("CUMPLIMIENTO.C04_VENCIDA_CORREO", "Se remite correo electrónico al Tribunal informando que la medida se encuentra vencida en RUS desde el {FECHA_EGRESO_PROYECTADO}."),
+    ("CUMPLIMIENTO.C05_POR_VENCER_CORREO", "Se remite correo electrónico al Tribunal a fin de informar que la medida se encuentra próxima a vencer en RUS el {FECHA_EGRESO_PROYECTADO}."),
 ];
 
-pub fn texto_registro(key: &str) -> Option<&'static str> {
-    TEXTOS_REGISTRO.iter().find(|(k, _)| *k == key).map(|(_, t)| *t)
+/// Texto R9 de una regla, si lo tiene.
+pub fn clave_correo(regla: &str) -> Option<&'static str> {
+    match regla {
+        "CUMPLIMIENTO.C04_VENCIDA" => Some("CUMPLIMIENTO.C04_VENCIDA_CORREO"),
+        "CUMPLIMIENTO.C05_POR_VENCER" => Some("CUMPLIMIENTO.C05_POR_VENCER_CORREO"),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -291,12 +296,7 @@ impl Config {
     }
 
     pub fn texto(&self, k: &str) -> String {
-        self.textos.get(k).cloned().unwrap_or_else(|| self.texto_vigente(k).to_string())
-    }
-
-    /// Texto sin edición del usuario: el del registro mensual (R9) si la redacción del registro está activa.
-    pub fn texto_vigente(&self, k: &str) -> &'static str {
-        self.redaccion_registro.then(|| texto_registro(k)).flatten().unwrap_or_else(|| texto_base(k))
+        self.textos.get(k).cloned().unwrap_or_else(|| texto_base(k).to_string())
     }
 
     /// Completa lo que una configuración anterior no tiene, sin cambiar lo existente.

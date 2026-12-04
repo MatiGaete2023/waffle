@@ -985,7 +985,7 @@ mod tests {
     #[test]
     fn prorroga_con_medida_por_vencer_o_vencida_marca_segun_umbral() {
         let r = evaluar_cumplimiento(&con_prorroga("2026-10-07", vec![]), "2026-10-29", 15.0);
-        assert_eq!(texto(&r), "Se remite correo electrónico al Tribunal a fin de informar que la medida se encuentra próxima a vencer en RUS el 29 de octubre de 2026. Se hace presente que en resolución de fecha 7 de octubre de 2026 (folio 3), consta el trámite «Prorroga».");
+        assert_eq!(texto(&r), "Medida próxima a vencer en RUS el 29 de octubre de 2026. Se hace presente que en resolución de fecha 7 de octubre de 2026 (folio 3), consta el trámite «Prorroga».");
         assert_eq!(marcas(&r), ["PRORROGA_REVISAR"]);
         let antigua = evaluar_cumplimiento(&con_prorroga("2026-07-01", vec![]), "2026-10-29", 15.0);
         assert!(!antigua.observacion.contains("Prorroga") && antigua.marcas.is_empty());
@@ -994,10 +994,10 @@ mod tests {
         let fuera = evaluar_cumplimiento(&con_prorroga("2026-07-15", vec![]), "2026-10-29", 15.0);
         assert!(fuera.marcas.is_empty());
         let vencida = evaluar_cumplimiento(&con_prorroga("2026-08-01", vec![]), "2026-10-01", -13.0);
-        assert_eq!(texto(&vencida), "Se remite correo electrónico al Tribunal informando que la medida se encuentra vencida en RUS desde el 1 de octubre de 2026. Se hace presente que en resolución de fecha 1 de agosto de 2026 (folio 3), consta el trámite «Prorroga».");
+        assert_eq!(texto(&vencida), "Medida vencida en RUS desde el 1 de octubre de 2026. Se hace presente que en resolución de fecha 1 de agosto de 2026 (folio 3), consta el trámite «Prorroga».");
         assert_eq!(marcas(&vencida), ["PRORROGA_REVISAR"]);
         let vieja = evaluar_cumplimiento(&con_prorroga("2026-06-20", vec![]), "2026-10-01", -13.0);
-        assert_eq!(texto(&vieja), "Se remite correo electrónico al Tribunal informando que la medida se encuentra vencida en RUS desde el 1 de octubre de 2026.");
+        assert_eq!(texto(&vieja), "Medida vencida en RUS desde el 1 de octubre de 2026.");
         assert!(vieja.marcas.is_empty());
         let sin_reflejar = evaluar_cumplimiento(&con_prorroga("2026-10-07", vec![]), "2026-09-01", 100.0);
         assert_eq!(marcas(&sin_reflejar), ["PRORROGA_REVISAR"]);
@@ -1005,7 +1005,7 @@ mod tests {
         let mut compartida = con_prorroga("2026-10-07", vec![]);
         compartida.varios_ingresos = true;
         let r = evaluar_cumplimiento(&compartida, "2026-10-29", 15.0);
-        assert_eq!(texto(&r), "Se remite correo electrónico al Tribunal a fin de informar que la medida se encuentra próxima a vencer en RUS el 29 de octubre de 2026.");
+        assert_eq!(texto(&r), "Medida próxima a vencer en RUS el 29 de octubre de 2026.");
         assert_eq!(marcas(&r), ["PRORROGA_REVISAR"]);
     }
 
@@ -1017,7 +1017,7 @@ mod tests {
         };
         let previa = con_prorroga("2026-10-07", vec![nota("Persona X: Se hace presente que a folio 3 se prorroga la medida.")]);
         let r = evaluar_cumplimiento(&previa, "2026-10-29", 15.0);
-        assert_eq!(texto(&r), "Se remite correo electrónico al Tribunal a fin de informar que la medida se encuentra próxima a vencer en RUS el 29 de octubre de 2026.");
+        assert_eq!(texto(&r), "Medida próxima a vencer en RUS el 29 de octubre de 2026.");
         assert!(r.marcas.is_empty());
         let otra = con_prorroga("2026-10-07", vec![nota("Persona X: Se hace presente que a folio 99 se prorroga la medida.")]);
         assert_eq!(marcas(&evaluar_cumplimiento(&otra, "2026-10-29", 15.0)), ["PRORROGA_REVISAR"]);
@@ -1148,8 +1148,6 @@ mod tests {
         solo_r6: u64,
         r6_guion: u64,
         r1_y_r6: u64,
-        solo_r9: u64,
-        r9: u64,
         r2_ok: u64,
         r2_aplica: u64,
         r2_cobertura: u64,
@@ -1282,18 +1280,6 @@ mod tests {
                 let rs = crate::util::titulo_programa_registro(nombre);
                 let esp_ajustada = base_esp.replace(&py, &rs);
                 let es_r6 = esp_ajustada != base_esp;
-                // R9: la medida vencida y la por vencer dicen el correo al Tribunal (`config::TEXTOS_REGISTRO`).
-                let mut esp_r9 = esp_ajustada.clone();
-                for (regla, _) in crate::config::TEXTOS_REGISTRO {
-                    let (antes, despues) = (crate::config::texto_base(regla), crate::config::texto_registro(regla).unwrap());
-                    let prefijo = |t: &'static str| t.split("{FECHA_EGRESO_PROYECTADO}").next().unwrap();
-                    esp_r9 = esp_r9.replace(prefijo(antes), prefijo(despues));
-                }
-                let es_r9 = esp_r9 != esp_ajustada;
-                if es_r9 {
-                    p.r9 += 1;
-                }
-                let esp_ajustada = esp_r9;
                 let es_guion = es_r6 && rs.contains(" - ") && !py.contains(" - ");
 
                 if esp_ajustada == obt_obs {
@@ -1302,7 +1288,6 @@ mod tests {
                         (true, false) => p.solo_r1 += 1,
                         (false, true) if es_guion => p.r6_guion += 1,
                         (false, true) => p.solo_r6 += 1,
-                        (false, false) if es_r9 => p.solo_r9 += 1,
                         (false, false) => p.fallos.push(format!("{}: diferencia sin regla", c["id"])),
                     }
                 } else {
@@ -1328,17 +1313,15 @@ mod tests {
     #[test]
     fn paquete_b_redaccion_mensual() {
         let p = evaluar_paquete_b();
-        let diferencias = p.solo_r1 + p.solo_r6 + p.r6_guion + p.r1_y_r6 + p.solo_r9;
+        let diferencias = p.solo_r1 + p.solo_r6 + p.r6_guion + p.r1_y_r6;
         println!(
-            "PAQUETE_B: evaluados {}, identicos {}, R1 {}, R6 {}, R6_GUION {}, R1+R6 {}, solo R9 {} (con R9 {}), suma {}, R2 {} (con aviso R3_MULTI {}), R3 {}, R4 {}, R5 fuera del motor por fila (emitidas {}), fallos {}",
+            "PAQUETE_B: evaluados {}, identicos {}, R1 {}, R6 {}, R6_GUION {}, R1+R6 {}, suma {}, R2 {} (con aviso R3_MULTI {}), R3 {}, R4 {}, R5 fuera del motor por fila (emitidas {}), fallos {}",
             p.evaluados,
             p.identicos,
             p.solo_r1,
             p.solo_r6,
             p.r6_guion,
             p.r1_y_r6,
-            p.solo_r9,
-            p.r9,
             diferencias,
             cobertura(p.r2_ok, p.r2_aplica),
             p.r2_cobertura,
@@ -1352,7 +1335,6 @@ mod tests {
         }
         assert_eq!(p.evaluados, CASOS_PAQUETE_B, "cambió la cantidad de casos evaluados del corpus");
         assert_eq!(diferencias + p.identicos, p.evaluados, "hay casos sin clasificar");
-        assert!(p.r9 > 0, "R9 sin cobertura en el corpus");
         assert!(p.fallos.is_empty(), "Hubo fallos inesperados en Paquete B");
     }
 

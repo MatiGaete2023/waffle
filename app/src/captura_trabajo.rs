@@ -41,6 +41,9 @@ pub struct PaqueteTrabajo {
     pub omitidos: usize,
     /// Fuentes de lectura por `record_id` del paquete.
     pub contextos: HashMap<String, ContextoFila>,
+    /// `record_id` descargados en Cumplimiento con el filtro de medidas «Por vencer (a 45 días)» (reporte 4) o
+    /// «Vencidos» (reporte 5): su observación dice el correo al Tribunal (R9).
+    pub correo_medidas: HashSet<String>,
 }
 
 impl PaqueteTrabajo {
@@ -150,9 +153,24 @@ pub fn abrir(bytes: &[u8]) -> Result<(PaqueteTrabajo, Vec<Sheet>), String> {
                 .into(),
         );
     }
+    let consultas_medidas: HashSet<&str> = fuente
+        .filas("consultas")
+        .filter(|q| q.get("screen") == "seguimiento" && q.get("tab") == "Cumplimiento")
+        .filter(|q| {
+            serde_json::from_str::<Value>(q.get("filters_json"))
+                .is_ok_and(|filtros| matches!(filtros["report"].as_str(), Some("4" | "5")))
+        })
+        .map(|q| q.get("query_id"))
+        .collect();
+    let correo_medidas = fuente
+        .filas("registros")
+        .filter(|r| consultas_medidas.contains(r.get("query_id")))
+        .map(|r| r.get("record_id").to_string())
+        .collect();
     Ok((
         PaqueteTrabajo {
             contextos: HashMap::new(),
+            correo_medidas,
             fuente,
             modos,
             columnas_por_fila,
@@ -1056,6 +1074,64 @@ fn contextos(fuente: &Captura, corte: NaiveDate) -> HashMap<String, ContextoFila
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R9: solo las filas de consultas de Cumplimiento con el filtro de medidas 4 o 5 dicen el correo al Tribunal.
+    #[test]
+    fn solo_las_consultas_de_medidas_4_y_5_marcan_el_correo() {
+        use sha2::{Digest, Sha256};
+        use std::io::{Read, Write};
+        let fixture = include_bytes!("../../contracts/csmp_capture_v1/fixtures/completa.zip");
+        let mut origen = zip::ZipArchive::new(std::io::Cursor::new(fixture.as_slice())).unwrap();
+        let leer = |origen: &mut zip::ZipArchive<_>, nombre: &str| {
+            let mut datos = Vec::new();
+            origen.by_name(nombre).unwrap().read_to_end(&mut datos).unwrap();
+            datos
+        };
+        // q1: reporte 4 · q2: reporte 5 · q3: Cumplimiento con todas las medidas · q4: Espera.
+        let filtros = [("q1", "Cumplimiento", r#"{"report": "4"}"#), ("q2", "Cumplimiento", r#"{"report": "5"}"#),
+                       ("q3", "Cumplimiento", r#"{"report": "0"}"#), ("q4", "Espera", r#"{"report": "4"}"#)];
+        let consultas = leer(&mut origen, "data/consultas.csv");
+        let mut lector = csv::Reader::from_reader(consultas.as_slice());
+        let cabecera = lector.headers().unwrap().clone();
+        let campo = |k| cabecera.iter().position(|h| h == k).unwrap();
+        let mut escritor = csv::Writer::from_writer(Vec::new());
+        escritor.write_record(&cabecera).unwrap();
+        for fila in lector.records() {
+            let mut fila: Vec<String> = fila.unwrap().iter().map(str::to_owned).collect();
+            let (_, tab, json) = filtros.iter().find(|(q, _, _)| fila[campo("query_id")] == *q).unwrap();
+            fila[campo("tab")] = tab.to_string();
+            fila[campo("filters_json")] = json.to_string();
+            escritor.write_record(&fila).unwrap();
+        }
+        let consultas = escritor.into_inner().unwrap();
+        let mut manifiesto: Value = serde_json::from_slice(&leer(&mut origen, "manifest.json")).unwrap();
+        for consulta in manifiesto["queries"].as_array_mut().unwrap() {
+            let (_, tab, json) = filtros.iter().find(|(q, _, _)| consulta["query_id"] == *q).unwrap();
+            consulta["tab"] = (*tab).into();
+            consulta["filters_json"] = (*json).into();
+        }
+        let ficha = manifiesto["files"].as_array_mut().unwrap().iter_mut().find(|f| f["path"] == "data/consultas.csv").unwrap();
+        ficha["bytes"] = consultas.len().into();
+        ficha["sha256"] = format!("{:x}", Sha256::digest(&consultas)).into();
+        let mut salida = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for i in 0..origen.len() {
+            let nombre = origen.by_index(i).unwrap().name().to_string();
+            let datos = match nombre.as_str() {
+                "manifest.json" => serde_json::to_vec(&manifiesto).unwrap(),
+                "data/consultas.csv" => consultas.clone(),
+                otro => leer(&mut origen, otro),
+            };
+            salida.start_file(nombre, zip::write::SimpleFileOptions::default()).unwrap();
+            salida.write_all(&datos).unwrap();
+        }
+        let bytes = salida.finish().unwrap().into_inner();
+        let (paquete, _) = abrir(&bytes).unwrap_or_else(|e| panic!("{e}"));
+        let mut marcadas: Vec<&str> = paquete.correo_medidas.iter().map(String::as_str).collect();
+        marcadas.sort_unstable();
+        assert_eq!(marcadas, ["r0", "r1"]);
+        let (sin_filtro, _) = abrir(fixture).unwrap_or_else(|e| panic!("{e}"));
+        assert!(sin_filtro.correo_medidas.is_empty());
+    }
 
     #[test]
     #[ignore = "requiere FLOW_E3_PAQUETE"]

@@ -7,7 +7,7 @@ use crate::util::*;
 use chrono::{Duration, NaiveDate};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 pub(crate) use historia::ESPERA_INGRESO_EFECTIVO_SIS;
 
@@ -56,6 +56,8 @@ pub struct Resultado {
     pub avisos: Vec<String>,
     /// Programas vigentes que la propuesta afirma con `HISTORIA.OTRO_PROGRAMA`, para consignarlos en Trabajo.
     pub otros_programas: Vec<String>,
+    /// La observación usa el texto R9 del correo al Tribunal: no se reitera.
+    pub correo_medidas: bool,
 }
 
 /// Datos de toda la nómina que las reglas usan por fila.
@@ -69,6 +71,8 @@ pub struct Prepaso {
     pub consignados: HashMap<usize, Vec<String>>,
     /// El paquete se descargó sin bitácoras: las reglas no concluyen nada de que falten.
     pub sin_bitacoras: bool,
+    /// Filas descargadas con el filtro de medidas por vencer (45 días) o vencidas (R9).
+    pub correo_medidas: HashSet<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -133,6 +137,9 @@ struct Ctx<'a> {
     consignados: &'a [String],
     otros_programas: Vec<String>,
     sin_bitacoras: bool,
+    /// R9: la fila viene de la descarga de medidas por vencer o vencidas.
+    correo_medidas: bool,
+    correo_usado: bool,
 }
 
 impl<'a> Ctx<'a> {
@@ -145,7 +152,9 @@ impl<'a> Ctx<'a> {
             return None;
         }
         self.eventos.push(key.to_string());
-        let plantilla = self.cfg.texto(key);
+        let correo = self.correo_medidas.then(|| crate::config::clave_correo(key)).flatten();
+        self.correo_usado |= correo.is_some();
+        let plantilla = self.cfg.texto(correo.unwrap_or(key));
         let letras: Vec<char> = estructura(key).chars().collect();
         let partes = if letras.len() == 1 {
             vec![(format_map(&plantilla, vars), letras[0])]
@@ -745,6 +754,8 @@ pub(crate) fn evaluar_con_captura(
         consignados: pre.consignados.get(&idx).map_or(&[], Vec::as_slice),
         otros_programas: Vec::new(),
         sin_bitacoras: pre.sin_bitacoras,
+        correo_medidas: cfg.redaccion_registro && pre.correo_medidas.contains(&idx),
+        correo_usado: false,
     };
     if mode == Mode::Cumplimiento {
         if let Some(e) = f.date("egreso_proy") {
@@ -776,7 +787,7 @@ pub(crate) fn evaluar_con_captura(
             eventos.push(e);
         }
     }
-    Resultado { observacion, eventos, marcas: ctx.marcas, avisos: ctx.avisos, otros_programas: ctx.otros_programas }
+    Resultado { observacion, eventos, marcas: ctx.marcas, avisos: ctx.avisos, otros_programas: ctx.otros_programas, correo_medidas: ctx.correo_usado }
 }
 
 /// Acciones (correos y proyectos) según las reglas aplicadas, nunca por palabras de la observación.
@@ -1010,7 +1021,7 @@ mod tests {
         let hoja2 = Some(hoy + chrono::Duration::days(10));
         let mut cfg = Config::default();
         let r = evaluar(&cfg, Mode::Cumplimiento, &f, hoy, &Prepaso::default(), 0, hoja2);
-        assert!(r.observacion.contains("la medida se encuentra próxima a vencer"), "{}", r.observacion);
+        assert!(r.observacion.contains("Medida próxima a vencer"), "{}", r.observacion);
         assert!(!r.observacion.contains("Próximo informe"), "{}", r.observacion);
         assert!(r.eventos.iter().any(|e| e == "CUMPLIMIENTO.C10_HOJA2"));
         cfg.redaccion_registro = false;
@@ -1018,10 +1029,8 @@ mod tests {
         assert!(python.observacion.contains("Próximo informe de avance de AFT el FARO LAJA"), "{}", python.observacion);
     }
 
-    /// R9 (04-dic-2026): con la redacción del registro, la medida vencida y la por vencer (45 días) dicen el correo al
-    /// Tribunal con la fecha de egreso y preparan la acción «medidas»; sin ella rige el texto de Flow Python.
     #[test]
-    fn r9_medida_vencida_y_por_vencer_dicen_el_correo_al_tribunal() {
+    fn r9_solo_las_filas_de_la_descarga_de_medidas_dicen_el_correo_al_tribunal() {
         let cols = fila_cols(&["rit", "tribunal", "nombre", "programa", "egreso_proy", "dias_egresar", "dias_cumpl"]);
         let hoy = NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
         let fila = |egreso: NaiveDate, dias: f64| vec![
@@ -1031,35 +1040,41 @@ mod tests {
             Cell::Text("AFT el Faro LAJA".into()),
             Cell::Date(egreso),
             Cell::Number(dias),
-            Cell::Number(200.0),
+            Cell::Number(dias),
         ];
-        let mut cfg = Config::default();
-        let casos = [
-            (hoy - chrono::Duration::days(3), -3.0, "CUMPLIMIENTO.C04_VENCIDA",
-                "Se remite correo electrónico al Tribunal informando que la medida se encuentra vencida en RUS desde el 1 de diciembre de 2026.",
-                "Medida vencida en RUS desde el 1 de diciembre de 2026."),
-            (hoy + chrono::Duration::days(45), 45.0, "CUMPLIMIENTO.C05_POR_VENCER",
-                "Se remite correo electrónico al Tribunal a fin de informar que la medida se encuentra próxima a vencer en RUS el 18 de enero de 2027.",
-                "Medida próxima a vencer en RUS el 18 de enero de 2027."),
-        ];
-        for (egreso, dias, regla, registro, python) in casos {
-            let vals = fila(egreso, dias);
+        let de_medidas = Prepaso { correo_medidas: [0].into(), ..Default::default() };
+        for (vals, regla, correo, python) in [
+            (fila(hoy - chrono::Duration::days(3), -3.0), "CUMPLIMIENTO.C04_VENCIDA",
+             "Se remite correo electrónico al Tribunal informando que la medida se encuentra vencida en RUS desde el 1 de diciembre de 2026.",
+             "Medida vencida en RUS desde el 1 de diciembre de 2026."),
+            (fila(hoy + chrono::Duration::days(45), 45.0), "CUMPLIMIENTO.C05_POR_VENCER",
+             "Se remite correo electrónico al Tribunal a fin de informar que la medida se encuentra próxima a vencer en RUS el 18 de enero de 2027.",
+             "Medida próxima a vencer en RUS el 18 de enero de 2027."),
+        ] {
             let f = Fila { values: &vals, cols: &cols };
-            cfg.redaccion_registro = true;
-            let r = evaluar(&cfg, Mode::Cumplimiento, &f, hoy, &Prepaso::default(), 0, None);
-            assert!(r.observacion.contains(registro), "{}", r.observacion);
+            let mut cfg = Config::default();
+            // Descargada con el filtro de medidas 4 o 5: el correo al Tribunal, la misma regla y la acción «medidas».
+            let r = evaluar(&cfg, Mode::Cumplimiento, &f, hoy, &de_medidas, 0, None);
+            assert!(r.observacion.contains(correo), "{}", r.observacion);
+            assert!(r.correo_medidas);
             assert!(r.eventos.iter().any(|e| e == regla), "{:?}", r.eventos);
             assert!(acciones(&r.eventos, None, hoy).contains(&"medidas"));
+            // Cualquier otra fila (otra consulta, sin paquete): el texto de siempre.
+            let otra = evaluar(&cfg, Mode::Cumplimiento, &f, hoy, &Prepaso::default(), 0, None);
+            assert!(otra.observacion.contains(python) && !otra.observacion.contains("correo"), "{}", otra.observacion);
+            assert!(!otra.correo_medidas);
+            assert_eq!(otra.eventos, r.eventos);
+            // El texto R9 se edita aparte y no toca el de las demás filas.
+            let clave = crate::config::clave_correo(regla).unwrap();
+            cfg.textos.insert(clave.into(), "Correo enviado: {FECHA_EGRESO_PROYECTADO}.".into());
+            let editada = evaluar(&cfg, Mode::Cumplimiento, &f, hoy, &de_medidas, 0, None);
+            assert!(editada.observacion.contains("Correo enviado: "), "{}", editada.observacion);
+            assert_eq!(evaluar(&cfg, Mode::Cumplimiento, &f, hoy, &Prepaso::default(), 0, None).observacion, otra.observacion);
+            // Sin la redacción del registro rige Flow Python también en la descarga de medidas.
             cfg.redaccion_registro = false;
-            let p = evaluar(&cfg, Mode::Cumplimiento, &f, hoy, &Prepaso::default(), 0, None);
-            assert!(p.observacion.contains(python) && !p.observacion.contains("correo"), "{}", p.observacion);
+            let sin_redaccion = evaluar(&cfg, Mode::Cumplimiento, &f, hoy, &de_medidas, 0, None);
+            assert!(!sin_redaccion.observacion.contains("orreo"), "{}", sin_redaccion.observacion);
         }
-        // Un texto editado por el usuario sigue mandando sobre el del registro.
-        cfg.redaccion_registro = true;
-        cfg.textos.insert("CUMPLIMIENTO.C04_VENCIDA".into(), "Vencida el {FECHA_EGRESO_PROYECTADO}.".into());
-        let vals = fila(hoy - chrono::Duration::days(3), -3.0);
-        let r = evaluar(&cfg, Mode::Cumplimiento, &Fila { values: &vals, cols: &cols }, hoy, &Prepaso::default(), 0, None);
-        assert!(r.observacion.contains("Vencida el 1 de diciembre de 2026."), "{}", r.observacion);
     }
 
     #[test]

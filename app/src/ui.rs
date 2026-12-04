@@ -4470,7 +4470,7 @@ impl App {
                     ui.set_width(ui.available_width());
                     theme::seccion(ui, p, "Textos de las observaciones");
                     egui::ComboBox::from_id_salt("txt").width(380.0).selected_text(self.texto_sel.clone()).show_ui(ui, |ui| {
-                        for (k, _) in config::TEXTOS {
+                        for &(k, _) in config::TEXTOS.iter().chain(&config::TEXTOS_CORREO) {
                             let marca = if self.cfg.textos.contains_key(k) { " ✎" } else { "" };
                             ui.selectable_value(&mut self.texto_sel, k.to_string(), format!("{k}{marca}"));
                         }
@@ -4478,7 +4478,7 @@ impl App {
                     let k = self.texto_sel.clone();
                     let mut t = self.cfg.texto(&k);
                     if ui.add(egui::TextEdit::multiline(&mut t).desired_rows(5).desired_width(f32::INFINITY)).changed() {
-                        if t == self.cfg.texto_vigente(&k) {
+                        if t == config::texto_base(&k) {
                             self.cfg.textos.remove(&k);
                         } else {
                             self.cfg.textos.insert(k.clone(), t);

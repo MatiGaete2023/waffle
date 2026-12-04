@@ -10,7 +10,7 @@
 ### Sesión del 4 de diciembre
 
 1. Corrida real CSMP con 2 pestañas, sin historia: COMPLETA en 4 min 38 s. Leyó 966 bitácoras y el paquete conservó 280: la Fase 2 lista todas las medidas y CSMP consulta las por vencer («4») y vencidas («5»). Todas las partes pesaron 25, así que una pestaña quedó 2 min ociosa. La protección se activó 90 veces (9 lecturas de 11–15 s).
-2. Implementado: la Fase 2 lee solo los ingresos verificados de la consulta inicial (arreglo 1); los pesos suman los registros de los filtros de medidas (arreglo 2); y la decisión **R9** del usuario, con los textos de medida vencida y por vencer que dicen el correo al Tribunal.
+2. Implementado: la Fase 2 lee solo los ingresos verificados de la consulta inicial (arreglo 1); los pesos suman los registros de los filtros de medidas (arreglo 2); y la decisión **R9** del usuario: solo en las filas de la descarga de medidas por vencer (reporte 4) o vencidas (reporte 5), los textos de medida vencida y por vencer dicen el correo al Tribunal. No reemplaza la regla general.
 3. Pendiente: CI con `entrega=true`, y nueva corrida real con `telemetria_descarga.json` (mirar `filas_fuera_de_seleccion` y la duración de la fase de bitácoras). La protección adaptativa no se tocó: suavizarla es decisión del usuario.
 
 ### Sesión del 3 de diciembre
