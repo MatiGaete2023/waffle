@@ -369,6 +369,8 @@ struct Estado {
     pendientes: Mutex<HashMap<String, Pendiente>>,
     despacho: Mutex<Despacho>,
     visto: Mutex<Option<Instant>>,
+    /// Aviso para la página de conexión, entregado una vez en la próxima respuesta `idle` de `/next`.
+    aviso: Mutex<Option<&'static str>>,
     memoria_cuerpos: AtomicUsize,
     cerrado: AtomicBool,
     /// La última verificación de la extensión fue Integral: habilita `LECTURAS_INTEGRAL`.
@@ -505,7 +507,11 @@ fn atender(estado: &Estado, peticion: &mut Peticion<'_>, mantener: bool) -> bool
             if resta.is_zero() || estado.cerrado.load(Ordering::SeqCst) {
                 drop(cola);
                 let paralelo = if estado.integral.load(Ordering::SeqCst) { tomar(&estado.despacho).limite() } else { 1 };
-                return responder(peticion, 200, json!({"idle":true,"parallel":paralelo}), mantener);
+                let mut inactiva = json!({"idle":true,"parallel":paralelo});
+                if let Some(aviso) = tomar(&estado.aviso).take() {
+                    inactiva["notice"] = json!(aviso);
+                }
+                return responder(peticion, 200, inactiva, mantener);
             }
             cola = estado.hay_tarea.wait_timeout(cola, resta).unwrap_or_else(|e| e.into_inner()).0;
         }
@@ -553,6 +559,7 @@ fn atender(estado: &Estado, peticion: &mut Peticion<'_>, mantener: bool) -> bool
         }
         *fijado = Some(origen);
         *tomar(&estado.visto) = Some(Instant::now());
+        *tomar(&estado.aviso) = None;
         drop(fijado);
         tomar(&estado.despacho).en_vuelo.clear();
         estado.hay_tarea.notify_all();
@@ -686,6 +693,7 @@ impl Puente {
             pendientes: Mutex::new(HashMap::new()),
             despacho: Mutex::new(Despacho::default()),
             visto: Mutex::new(None),
+            aviso: Mutex::new(None),
             memoria_cuerpos: AtomicUsize::new(0),
             cerrado: AtomicBool::new(false),
             integral: AtomicBool::new(false),
@@ -773,6 +781,12 @@ impl Puente {
     /// La extensión se conectó y sigue consultando, o tiene una tarea tomada dentro de su plazo.
     /// Con tope 1 la extensión no consulta `/next` mientras ejecuta una tarea: una búsqueda SITFA
     /// de más de `VIGENCIA_CONEXION` no significa que la pestaña se haya desconectado.
+    /// Fase 2 dejó esta pestaña fuera del reparto: su página de conexión lo muestra y suelta SITFA al recibirlo.
+    pub fn avisar_pestana_liberada(&self) {
+        *tomar(&self.estado.aviso) = Some("TAB_RELEASED");
+        self.estado.hay_tarea.notify_all();
+    }
+
     pub fn conectado(&self) -> bool {
         if self.estado.cerrado.load(Ordering::SeqCst) || tomar(&self.estado.origen).is_none() {
             return false;
@@ -1016,6 +1030,26 @@ mod tests {
         }
         let capturada = mensaje_error("evidence_capture", &json!({"error": "EVIDENCE_CAPTURE", "motivo": "ventana"}));
         assert_eq!(codigo_de_error(&capturada), Some("EVIDENCE_CAPTURE"));
+    }
+
+    /// Una pestaña que Fase 2 dejó fuera del reparto recibe el aviso una sola vez, en la próxima consulta sin tareas; una
+    /// conexión nueva lo descarta.
+    #[test]
+    fn pestana_liberada_avisa_una_vez_en_la_consulta_inactiva() {
+        let p = Puente::abrir().unwrap();
+        let origen = format!("chrome-extension://{}", "a".repeat(32));
+        let vacio = json!({});
+        assert_eq!(pedir(&p, "POST", "/connect", &origen, &vacio).0, 200);
+        p.avisar_pestana_liberada();
+        let (estado, r) = pedir(&p, "GET", "/next", &origen, &vacio);
+        assert_eq!((estado, &r["idle"], &r["notice"]), (200, &json!(true), &json!("TAB_RELEASED")));
+        let (_, r) = pedir(&p, "GET", "/next", &origen, &vacio);
+        assert!(r.get("notice").is_none(), "se entrega una sola vez: {r}");
+        p.avisar_pestana_liberada();
+        assert_eq!(pedir(&p, "POST", "/connect", &origen, &vacio).0, 200);
+        let (_, r) = pedir(&p, "GET", "/next", &origen, &vacio);
+        assert!(r.get("notice").is_none(), "una conexión nueva lo descarta: {r}");
+        p.cerrar();
     }
 
     #[test]

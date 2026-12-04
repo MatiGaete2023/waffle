@@ -13,6 +13,8 @@
 2. Implementado: la Fase 2 lee solo los ingresos verificados de la consulta inicial (arreglo 1); los pesos suman los registros de los filtros de medidas (arreglo 2); y la decisión **R9** del usuario: solo en las filas de la descarga de medidas por vencer (reporte 4) o vencidas (reporte 5), los textos de medida vencida y por vencer dicen el correo al Tribunal. No reemplaza la regla general.
 3. CI con `entrega=true` verde: [47371251010](https://github.com/MatiGaete2023/waffle/actions/runs/47371251010), commit `39fa31f`, que además corrige la etiqueta de Chrome de la extensión a 2.13.1, `flow_rust.exe` SHA-256 `81e2399e30b563d2a43f78e801799b742a02fbd4e0c0ed5d3c21003b22f5c456`. Pendiente: nueva corrida real con `telemetria_descarga.json` (mirar `filas_fuera_de_seleccion` y la duración de la fase de bitácoras). La protección adaptativa no se tocó: suavizarla es decisión del usuario.
 
+4. Nueva corrida real (4 pestañas, 17 tribunales): bitácoras en 1171 s. La pestaña 3 pareció caída a los 0 s (falsa desconexión tras una historia de 75 s) y dejó SITFA bloqueado. Implementado: código de la caída en la telemetría, segunda oportunidad de 30 s con sondeo, aviso `TAB_RELEASED` a la página de conexión y extensión **2.13.2**; pesos de tramos con 100 filas por página. Detalle en el [registro](REGISTRO_IMPLEMENTACION.md). Pendiente: CI con `entrega=true`, «Recargar» la Integral 2.13.2 y otra corrida real (mirar `desenlace`/`codigo` en `respaldo/telemetria_reparto.json`). La historia sigue a una lectura por sus umbrales de lentitud: subirlos es decisión del usuario.
+
 ### Sesión del 3 de diciembre
 
 1. Rama publicada (`ec2f71a`) y [CI #29](https://github.com/MatiGaete2023/waffle/actions/runs/47173929134) con `entrega=true` en verde sobre `83ba8d6`. El usuario revisó y descargó las capturas.
@@ -39,7 +41,7 @@
 ### Qué queda
 
 1. ~~CI de la rama con `entrega=true`.~~ **Hecho:** [run #30](https://github.com/MatiGaete2023/waffle/actions/runs/47193165678) sobre `36f4949`, `linux` y `validar` en verde; `flow_rust.exe` SHA-256 `9b1da756854b506994a96e87d7588457be39fc03b301b02b89a7176c40c0941b`. Contrato 3.A corregido, telemetría y tope 4 / 100 ms quedan `HECHO`.
-2. **Nueva corrida real del usuario.** Actualizar el `.exe`, «Recargar» la Integral 2.13.1 y rehacer el paquete fallido con «Re-empaquetar desde respaldo…». Pedir solo `telemetria_descarga.json`.
+2. **Nueva corrida real del usuario.** Actualizar el `.exe`, «Recargar» la Integral 2.13.2 y rehacer el paquete fallido con «Re-empaquetar desde respaldo…». Pedir solo `telemetria_descarga.json`.
 3. ~~Velocidad de la historia.~~ El usuario eligió repartir historias enteras entre pestañas; quedó implementado (`AyudaHistoria` en `historia.rs` y las pestañas libres en `bitacoras_repartidas`). CI [run #31](https://github.com/MatiGaete2023/waffle/actions/runs/47203711828) en verde (`fcc38ae`, SHA-256 `57e29805a88a77327a8938ea27c17ba4aca323157c25a8bf17e1949fd57e4e39`). Falta medirlo en la corrida real con `historias_leidas_por_otra_pestana`; si `historia_ayuda_por_pestana` muestra fallas sin historias pedidas, SITFA bloquea a la pestaña ayudante. Riesgo a vigilar: las pestañas comparten la sesión de SITFA.
 4. **Promoción en espera.** Al recibir la orden, volver a verificar las puntas de las dos ramas (la de destino era `d2c245e`, ancestro de la integración), avanzar sin `--force` y verificar su CI.
 5. **Contraste con SITFA y Office y acta**, a cargo del usuario. `ACEPTADO` solo en el acta.

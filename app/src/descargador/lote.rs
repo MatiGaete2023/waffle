@@ -52,6 +52,8 @@ pub trait Conexion {
     fn llamar(&self, comando: &str, payload: Value, plazo: Duration) -> Result<Value, String>;
     /// E-Q3: el puente real solo acepta las lecturas de contexto tras verificar la extensión Integral.
     fn habilitar_lecturas(&self, _integral: bool) {}
+    /// La pestaña quedó fuera del reparto de bitácoras: la página de conexión lo avisa y suelta SITFA si vuelve.
+    fn avisar_pestana_liberada(&self) {}
     /// V-PAG-01: la extensión Integral >= 2.11.0 anuncia `search_and_download`.
     fn soporta_search_and_download(&self) -> bool {
         false
@@ -169,6 +171,10 @@ impl Conexion for Puente {
 
     fn habilitar_lecturas(&self, integral: bool) {
         Puente::habilitar_lecturas(self, integral)
+    }
+
+    fn avisar_pestana_liberada(&self) {
+        Puente::avisar_pestana_liberada(self)
     }
 
     fn soporta_search_and_download(&self) -> bool {

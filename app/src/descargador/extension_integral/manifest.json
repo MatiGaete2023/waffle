@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "SITFA · Descargador local integral",
-  "version": "2.13.1",
-  "version_name": "2.13.1 integral · keep-alive y recuperación",
+  "version": "2.13.2",
+  "version_name": "2.13.2 integral · recuperación de pestañas",
   "description": "Descarga Seguimiento, litigantes y calendarios desde tu Chrome, sin leer cookies ni contraseñas.",
   "permissions": [
     "activeTab",

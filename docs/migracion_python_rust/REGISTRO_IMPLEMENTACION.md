@@ -16,6 +16,15 @@ Una entrada por encargo, de diez líneas como máximo, la más reciente arriba:
 
 No se copian salidas completas ni listas de mutaciones: la prueba afirma sus conteos y la CI del commit es la evidencia.
 
+## 2026-12-04 (tarde) · Pestañas que parecen caídas, pesos de tramos y extensión 2.13.2
+
+- Corrida real (17 tribunales, Espera + Cumplimiento, 4 pestañas, rápido 100 ms/4): bitácoras en 1171 s (antes 1344 s), las 4 pestañas ocupadas 1118–1169 s. La pestaña 3 marcó `PESTANA_CAIDA` a los 0,0 s de la parte 18; la página de conexión seguía «Conectado» y SITFA mostraba «Descargando el lote…».
+- Causa: una historia de 75 s dejó a la extensión (tope 1) sin consultar `/next` más de 20 s (`VIGENCIA_CONEXION`) y vencido el `PLAZO`, así que `Puente::conectado()` dio falso y la primera orden de la parte siguiente falló al instante con `LOCAL_SIN_CONEXION`. La pestaña seguía viva; el hilo salía sin soltar SITFA ni avisar.
+- A · `flujo_paquete`: `codigo_caida` deja el código anónimo en `telemetria_reparto.json` (`codigo`); `segunda_oportunidad` sondea `capabilities` cada 3 s durante 30 s (una vez por pestaña) mientras otra pestaña viva retoma la parte; si vuelve, desenlace `PESTANA_RECUPERADA` y sigue tomando partes. Si no, `unlock` y `Conexion::avisar_pestana_liberada`: el puente entrega `notice: TAB_RELEASED` en la próxima respuesta `idle` de `/next` (una vez; `/connect` lo descarta) y la extensión 2.13.2 suelta SITFA y lo muestra. La 2.13.1 ignora el campo.
+- B · `planificar_unidades`: los tramos pesan 100 filas por página de SITFA (`FILAS_POR_PAGINA_SITFA`) y el resto en la última (133 filas: 100 + 33, antes 67 + 66); si el conteo no calza con 100, reparte por igual.
+- C · sin cambio de código: bitácoras e historia ya tienen cada una su `PausaAdaptativa` (`Sesion.control_pausa` y `LectorHistoria.control_pausa`). Lo que deja la historia en una lectura son sus umbrales de 4 s y 8 s frente a historias de 5–70 s; subirlos para historia queda a decisión del usuario.
+- Pruebas: `tramos_pesan_las_filas_reales_de_cada_pagina`, `pestana_que_vuelve_en_su_segunda_oportunidad_sigue_en_el_reparto`, `pestana_liberada_avisa_una_vez_en_la_consulta_inactiva` y asertos de código y aviso en `cola_lpt_completa_el_lote_aunque_caiga_una_pestana`; `probar_app.sh todo` 166 + 174 + 4.
+
 ## 2026-12-04 · Bitácoras solo de la consulta inicial, pesos CSMP y R9
 
 - Pedido del usuario tras una corrida CSMP de 2 pestañas: 966 bitácoras leídas y 280 conservadas; todas las partes pesaban 25.

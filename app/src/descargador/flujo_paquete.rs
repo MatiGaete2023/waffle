@@ -501,6 +501,9 @@ fn ingresos_consulta_inicial(consultas: &Path) -> Option<std::sync::Arc<std::col
 
 /// D-01: filas objetivo de cada tramo cuando una consulta grande se subdivide por páginas.
 const UMBRAL_SUBDIVISION: u64 = 25;
+/// Filas por página del listado de Seguimiento de SITFA: todas las páginas van llenas salvo la última. Si el conteo de
+/// una consulta no calza con este tamaño (otro paginado), el planificador reparte las filas por igual entre las páginas.
+const FILAS_POR_PAGINA_SITFA: u64 = 100;
 
 /// D-01 · C1: unidades de la Fase 2 a partir del `resumen.json` ya validado de la Fase 1. Una unidad por consulta con
 /// registros (tribunal × pestaña × modalidad); una consulta de más de `UMBRAL_SUBDIVISION` filas y varias páginas se
@@ -542,7 +545,8 @@ fn planificar_unidades(alcance: &LoteBitacoras, resumen: &Value) -> Vec<ParteBit
                 match conteos.get(&(t.clone(), tab.clone(), m.clone())) {
                     Some((estado, _, _)) if estado == "SIN_RESULTADOS" => {}
                     Some((estado, filas, paginas)) if estado == "VALIDADA" && *filas > UMBRAL_SUBDIVISION && *paginas > 1 => {
-                        let por_pagina = filas.div_ceil(*paginas);
+                        // Corrida del 04-dic: 133 filas en 2 páginas pesaban 67/66 y eran 100/33.
+                        let por_pagina = if filas.div_ceil(FILAS_POR_PAGINA_SITFA) == *paginas { FILAS_POR_PAGINA_SITFA } else { filas.div_ceil(*paginas) };
                         let por_tramo = (UMBRAL_SUBDIVISION / por_pagina).max(1);
                         let mut desde = 1;
                         while desde <= *paginas {
@@ -702,19 +706,44 @@ fn correr_parte(
 
 /// D-01 · C2: la parte terminó sin completarse porque su pestaña dejó de responder (cerrada, descartada por Chrome,
 /// sin conexión local o con fallas seguidas): otra pestaña sana puede retomarla con lo ya leído.
-fn pestana_caida(resultado: &Result<Value, String>) -> bool {
+/// Código anónimo de la caída de pestaña (para la telemetría del reparto), o `None` si la parte no cayó por su pestaña.
+fn codigo_caida(resultado: &Result<Value, String>) -> Option<&'static str> {
     let detalle = match resultado {
         Ok(v) if v["estado"] == "INCOMPLETA" => v["detalle"].as_str().unwrap_or_default(),
-        Ok(_) => return false,
+        Ok(_) => return None,
         Err(e) => e.as_str(),
     };
     const CODIGOS: [&str; 9] = ["TAB_MISSING", "TAB_DISCARDED", "TAB_NOT_SITFA", "SITE_ACCESS", "SITE_PERMISSION",
         "LOCAL_SIN_CONEXION", "LOCAL_CERRADA", "LOCAL_SIN_RESPUESTA", "LOCAL_TIMEOUT"];
     // Las fallas seguidas de bitácoras cuentan solo si su último error es de la pestaña (el detalle lo incluye): cinco
     // fallas de datos (p. ej. identidad) no son una pestaña caída y se repetirían en otra.
-    CODIGOS.iter().filter_map(|c| super::mensaje_codigo(c)).any(|m| detalle.contains(m))
-        || CODIGOS.iter().any(|c| detalle.contains(c))
-        || detalle.contains("La extensión no respondió a tiempo")
+    CODIGOS.iter().copied().find(|c| super::mensaje_codigo(c).is_some_and(|m| detalle.contains(m)) || detalle.contains(c))
+        .or_else(|| detalle.contains("La extensión no respondió a tiempo").then_some("EXTENSION_SIN_RESPUESTA"))
+}
+
+/// Plazo de la segunda oportunidad de una pestaña que pareció caída antes de dejarla fuera del reparto.
+#[cfg(not(test))]
+const SEGUNDA_OPORTUNIDAD: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const SEGUNDA_OPORTUNIDAD: Duration = Duration::from_millis(120);
+
+/// Corrida del 04-dic: una historia lenta (75 s) dejó a la extensión sin consultar al puente más de 20 s y la parte
+/// siguiente falló al instante como «sin conexión», aunque la pestaña seguía viva. Antes de abandonarla se la sondea
+/// con `capabilities` (lectura inocua) cada pocos segundos durante `SEGUNDA_OPORTUNIDAD`.
+fn segunda_oportunidad(con: &dyn Conexion, cancelar: &AtomicBool) -> bool {
+    let hasta = std::time::Instant::now() + SEGUNDA_OPORTUNIDAD;
+    let intervalo = SEGUNDA_OPORTUNIDAD / 10;
+    loop {
+        if !super::preferencias::esperar(intervalo, cancelar) {
+            return false;
+        }
+        if con.llamar("capabilities", json!({}), Duration::from_secs(15)).is_ok() {
+            return true;
+        }
+        if std::time::Instant::now() >= hasta {
+            return false;
+        }
+    }
 }
 
 /// Carpeta de destino del usuario (`destino/Paquete CSMP …/respaldo`), si se pidió reutilizar bitácoras.
@@ -833,15 +862,18 @@ fn bitacoras_repartidas(
     // Telemetría: qué pestaña leyó cada parte, cuándo y cómo terminó (sin datos de personas).
     let trabajo = std::sync::Mutex::new(Vec::<Value>::new());
     let ayuda = std::sync::Arc::new(super::historia::AyudaHistoria::default());
-    let anotar = |pestana: usize, parte: usize, inicio: chrono::DateTime<chrono::Local>, reloj: std::time::Instant,
-                  resultado: &Result<Value, String>, desenlace: &str| {
-        let fila = json!({
+    let anotar = |pestana: usize, parte: usize, inicio: chrono::DateTime<chrono::Local>, duracion: Duration,
+                  resultado: &Result<Value, String>, desenlace: &str, codigo: Option<&str>| {
+        let mut fila = json!({
             "pestana": pestana + 1, "parte": parte + 1,
-            "inicio": inicio.format("%H:%M:%S").to_string(), "duracion_s": (reloj.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+            "inicio": inicio.format("%H:%M:%S").to_string(), "duracion_s": (duracion.as_secs_f64() * 10.0).round() / 10.0,
             "desenlace": desenlace,
             "estado": resultado.as_ref().map_or("ERROR", |v| v["estado"].as_str().unwrap_or("")),
             "leidas": resultado.as_ref().ok().and_then(|v| v["leidas"].as_u64()).unwrap_or(0),
         });
+        if let Some(c) = codigo {
+            fila["codigo"] = json!(c);
+        }
         trabajo.lock().unwrap_or_else(|e| e.into_inner()).push(fila);
     };
     if canales.len() > 1 {
@@ -873,6 +905,8 @@ fn bitacoras_repartidas(
                     // indexa el listado de `search` y `history_open` se rechaza); `soltar` lo deshace antes de tomar una
                     // parte o al terminar.
                     let (mut ayudar, mut fallas, mut cargada, mut bloqueada) = (false, 0u8, None::<(usize, usize)>, false);
+                    // Una sola segunda oportunidad por pestaña: una caída repetida la deja fuera del reparto.
+                    let mut rescatada = false;
                     let mut pausa = super::preferencias::PausaAdaptativa::nueva(op.pausa, op.rapido.limitado());
                     let soltar = |bloqueada: &mut bool| {
                         if std::mem::take(bloqueada) {
@@ -943,30 +977,60 @@ fn bitacoras_repartidas(
                         let p = &item.parte;
                         let (inicio, reloj) = (chrono::Local::now(), std::time::Instant::now());
                         let resultado = correr_parte(con, cat, &p.alcance, p.tramo, p.carpeta.clone(), i, op, respaldo, cancelar, &avance, Some(ayuda));
-                        let caida = !cancelar.load(Ordering::SeqCst) && pestana_caida(&resultado);
-                        anotar(n, i, inicio, reloj, &resultado, if caida { "PESTANA_CAIDA" } else { "TERMINADA" });
-                        if caida {
-                            let quedan = vivas.fetch_sub(1, Ordering::SeqCst).saturating_sub(1);
-                            if item.traslados < 1 && quedan > 0 {
-                                // La carpeta parcial (con lo ya leído) viaja con la parte.
-                                let parcial = resultado.as_ref().ok().and_then(|v| v["folder"].as_str()).map(PathBuf::from);
-                                item.parte.carpeta = parcial.filter(|c| c.join(MANIFIESTO).is_file()).or(item.parte.carpeta);
-                                item.traslados += 1;
-                                let _ = tx.send(Parte::Avance(i, "warning".into(), json!(format!(
-                                    "Pestaña {} detenida; su parte {} pasa a otra pestaña con lo ya leído.", n + 1, i + 1
-                                ))));
-                                let mut pendientes = cola.lock().unwrap_or_else(|e| e.into_inner());
-                                pendientes.push_front(item);
-                                ocupadas.fetch_sub(1, Ordering::SeqCst);
-                            } else {
-                                let _ = tx.send(Parte::Fin(i, resultado));
-                                liberar();
-                            }
-                            return;
+                        let duracion = reloj.elapsed();
+                        let codigo = (!cancelar.load(Ordering::SeqCst)).then(|| codigo_caida(&resultado)).flatten();
+                        let Some(codigo) = codigo else {
+                            anotar(n, i, inicio, duracion, &resultado, "TERMINADA", None);
+                            ayudar = fallas < 2 && op.historia;
+                            let _ = tx.send(Parte::Fin(i, resultado));
+                            liberar();
+                            continue;
+                        };
+                        // La carpeta parcial (con lo ya leído) viaja con la parte.
+                        let parcial = resultado.as_ref().ok().and_then(|v| v["folder"].as_str()).map(PathBuf::from);
+                        item.parte.carpeta = parcial.filter(|c| c.join(MANIFIESTO).is_file()).or(item.parte.carpeta);
+                        let devolver = |item: EnCola| {
+                            let mut pendientes = cola.lock().unwrap_or_else(|e| e.into_inner());
+                            pendientes.push_front(item);
+                            ocupadas.fetch_sub(1, Ordering::SeqCst);
+                        };
+                        // Otra pestaña viva la retoma enseguida (a lo sumo un traslado) mientras esta espera su sondeo.
+                        let mut propia = Some(item);
+                        if propia.as_ref().is_some_and(|it| it.traslados < 1) && vivas.load(Ordering::SeqCst) > 1 {
+                            let mut it = propia.take().expect("parte propia");
+                            it.traslados += 1;
+                            let _ = tx.send(Parte::Avance(i, "warning".into(), json!(format!(
+                                "Pestaña {} detenida; su parte {} pasa a otra pestaña con lo ya leído.", n + 1, i + 1
+                            ))));
+                            devolver(it);
                         }
-                        ayudar = fallas < 2 && op.historia;
-                        let _ = tx.send(Parte::Fin(i, resultado));
-                        liberar();
+                        if !rescatada {
+                            rescatada = true;
+                            if segunda_oportunidad(con, cancelar) {
+                                anotar(n, i, inicio, duracion, &resultado, "PESTANA_RECUPERADA", Some(codigo));
+                                let _ = tx.send(Parte::Avance(i, "warning".into(), json!(format!(
+                                    "Pestaña {} volvió a responder tras la espera y sigue leyendo.", n + 1
+                                ))));
+                                if let Some(it) = propia {
+                                    devolver(it);
+                                }
+                                continue;
+                            }
+                        }
+                        anotar(n, i, inicio, duracion, &resultado, "PESTANA_CAIDA", Some(codigo));
+                        vivas.fetch_sub(1, Ordering::SeqCst);
+                        // Sin respuesta: se intenta soltar SITFA y se deja un aviso que la página de conexión recoge en su
+                        // próxima consulta (quita el «Descargando el lote…» si la pestaña vuelve).
+                        let _ = con.llamar("unlock", json!({}), Duration::from_secs(8));
+                        con.avisar_pestana_liberada();
+                        let _ = tx.send(Parte::Avance(i, "warning".into(), json!(format!(
+                            "Pestaña {} no volvió a responder ({codigo}); el lote sigue con las demás.", n + 1
+                        ))));
+                        if propia.is_some() {
+                            let _ = tx.send(Parte::Fin(i, resultado));
+                            liberar();
+                        }
+                        return;
                     }
                     soltar(&mut bloqueada);
                     vivas.fetch_sub(1, Ordering::SeqCst);
@@ -983,7 +1047,7 @@ fn bitacoras_repartidas(
             let avance = |nombre: &str, valor: Value| celda.borrow_mut().recibir(mensaje_avance(i, nombre, valor));
             let (inicio, reloj) = (chrono::Local::now(), std::time::Instant::now());
             let resultado = correr_parte(principal, catalogo, &p.alcance, p.tramo, p.carpeta, i, op, respaldo, cancelar, &avance, None);
-            anotar(0, i, inicio, reloj, &resultado, "TERMINADA");
+            anotar(0, i, inicio, reloj.elapsed(), &resultado, "TERMINADA", None);
             celda.borrow_mut().recibir(Parte::Fin(i, resultado));
         }
     }
@@ -3132,6 +3196,19 @@ pub(crate) mod pruebas {
         assert_eq!(resumen_unidades, [("47", 60, true), ("46", UMBRAL_SUBDIVISION, true)]);
     }
 
+    /// Con el paginado real de SITFA (100 filas por página) el último tramo pesa solo el resto: 133 filas son 100 + 33.
+    #[test]
+    fn tramos_pesan_las_filas_reales_de_cada_pagina() {
+        let alcance = LoteBitacoras {
+            tribunales: vec!["45".into(), "48".into()], modalidades: vec!["1".into()], pestanas: vec!["Cumplimiento".into()], fechas: None,
+        };
+        let resumen = resumen_sintetico(&[("45", "Cumplimiento", 133), ("48", "Cumplimiento", 255)], 100);
+        let mut tramos: Vec<_> = planificar_unidades(&alcance, &resumen).iter()
+            .map(|u| (u.alcance.tribunales[0].clone(), u.tramo.unwrap().desde, u.peso)).collect();
+        tramos.sort();
+        assert_eq!(tramos, [("45".into(), 1, 100), ("45".into(), 2, 33), ("48".into(), 1, 100), ("48".into(), 2, 100), ("48".into(), 3, 55)]);
+    }
+
     /// SITFA paginado de Seguimiento (Cumplimiento, Residencia) para el reparto de la Fase 2: `filas` por tribunal, diez
     /// por página, cada una con su bitácora. Con `caer_tras`, la pestaña deja de responder después de esas lecturas.
     struct Paginado {
@@ -3140,6 +3217,10 @@ pub(crate) mod pruebas {
         lecturas: std::sync::atomic::AtomicUsize,
         caer_tras: Option<usize>,
         caida: AtomicBool,
+        /// Con `revivir_tras`, la pestaña caída vuelve a responder tras esos sondeos de `capabilities` y ya no cae.
+        revivir_tras: Option<usize>,
+        sondeos: std::sync::atomic::AtomicUsize,
+        revivida: AtomicBool,
         /// Historias servidas por esta pestaña y su demora (la historia es la lectura lenta de SITFA).
         historias: std::sync::atomic::AtomicUsize,
         historia_ms: u64,
@@ -3159,6 +3240,7 @@ pub(crate) mod pruebas {
             Paginado {
                 filas: filas.iter().map(|(t, n)| (t.to_string(), *n)).collect(),
                 pares: Default::default(), lecturas: Default::default(), caer_tras, caida: AtomicBool::new(false),
+                revivir_tras: None, sondeos: Default::default(), revivida: AtomicBool::new(false),
                 historias: Default::default(), historia_ms: 0, historia_ajena_falla: false, historia_ajena_otro_rit: false,
                 bloqueada: AtomicBool::new(false), habilitada: AtomicBool::new(false),
             }
@@ -3228,6 +3310,11 @@ pub(crate) mod pruebas {
 
     impl Conexion for Paginado {
         fn llamar(&self, comando: &str, payload: Value, plazo: Duration) -> Result<Value, String> {
+            if self.caida.load(Ordering::SeqCst) && comando == "capabilities"
+                && self.revivir_tras.is_some_and(|n| self.sondeos.fetch_add(1, Ordering::SeqCst) + 1 >= n) {
+                self.revivida.store(true, Ordering::SeqCst);
+                self.caida.store(false, Ordering::SeqCst);
+            }
             if self.caida.load(Ordering::SeqCst) && comando != "unlock" {
                 return Err(super::super::mensaje_codigo("TAB_DISCARDED").unwrap().into());
             }
@@ -3264,7 +3351,7 @@ pub(crate) mod pruebas {
                     Ok(json!({"status": 200, "type": "text/html", "body": base64::engine::general_purpose::STANDARD.encode(&cuerpo)}))
                 }
                 "diary_open" => {
-                    if self.caer_tras.is_some_and(|n| self.lecturas.load(Ordering::SeqCst) >= n) {
+                    if !self.revivida.load(Ordering::SeqCst) && self.caer_tras.is_some_and(|n| self.lecturas.load(Ordering::SeqCst) >= n) {
                         self.caida.store(true, Ordering::SeqCst);
                         return Err(super::super::mensaje_codigo("TAB_DISCARDED").unwrap().into());
                     }
@@ -3283,6 +3370,51 @@ pub(crate) mod pruebas {
         fn habilitar_lecturas(&self, integral: bool) {
             self.habilitada.store(integral, Ordering::SeqCst);
         }
+    }
+
+    /// A (04-dic): una pestaña que deja de responder un momento (historia lenta) vuelve tras su segunda oportunidad y
+    /// sigue tomando partes; su parte la terminó otra con lo ya leído, sin repetir filas.
+    #[test]
+    fn pestana_que_vuelve_en_su_segunda_oportunidad_sigue_en_el_reparto() {
+        let filas = [("901", 140usize), ("902", 30), ("903", 12), ("904", 5), ("906", 3)];
+        let catalogo: Catalogo = serde_json::from_value(json!({
+            "pantalla": "seguimiento", "tribunales": filas.iter().map(|(t, _)| (t.to_string(), json!(format!("Tribunal ficticio {t}")))).collect::<serde_json::Map<_, _>>(),
+            "modalidades": {"1": "Residencia"}, "pestanas": ["Espera", "Cumplimiento", "Informes", "Egresados"],
+            "informes": {"1": "Por vencer (a 25 días)"}, "medidas": {"4": "Por vencer (a 45 días)"},
+        })).unwrap();
+        let alcance = LoteBitacoras {
+            tribunales: filas.iter().map(|(t, _)| t.to_string()).collect(), modalidades: vec!["1".into()],
+            pestanas: vec!["Cumplimiento".into()], fechas: None,
+        };
+        let consultas: Vec<(&str, &str, u64)> = filas.iter().map(|(t, n)| (*t, "Cumplimiento", *n as u64)).collect();
+        let partes = planificar_unidades(&alcance, &resumen_sintetico(&consultas, Paginado::POR_PAGINA as u64));
+        let pestanas: Vec<Paginado> = (0..4).map(|i| Paginado {
+            revivir_tras: (i == 1).then_some(3), ..Paginado::nuevo(&filas, (i == 1).then_some(15))
+        }).collect();
+        let canales: Vec<(&(dyn Conexion + Sync), Catalogo)> =
+            pestanas.iter().map(|p| (p as &(dyn Conexion + Sync), catalogo.clone())).collect();
+        let base = carpeta("cola-pestana-recuperada");
+        let respaldo = base.join("respaldo");
+        std::fs::create_dir_all(&respaldo).unwrap();
+        let op = Opciones { pausa: Duration::ZERO, calendarios: false, historia: false, historico: false, ..Default::default() };
+        let mut estado = json!({});
+        let mut avisos = Vec::new();
+        let (diarios, _) = bitacoras_repartidas(
+            &pestanas[0], &catalogo, partes, canales, &op, &respaldo, &base, &mut estado, &respaldo.join(PROCESO),
+            &AtomicBool::new(false), &mut |e| if let Evento::Avance(n, v) = e { if n == "warning" { avisos.push(v.to_string()) } },
+        ).unwrap();
+        assert!(pestanas[1].revivida.load(Ordering::SeqCst), "la pestaña 2 respondió al tercer sondeo");
+        assert!(avisos.iter().any(|a| a.contains("Pestaña 2 volvió a responder")), "{avisos:?}");
+        assert!(!avisos.iter().any(|a| a.contains("no volvió a responder")), "{avisos:?}");
+        assert_eq!(diarios["estado"], "COMPLETA", "{diarios}");
+        let lecturas: Vec<usize> = pestanas.iter().map(|p| p.lecturas.load(Ordering::SeqCst)).collect();
+        assert_eq!(lecturas.iter().sum::<usize>(), 190, "cada fila se pidió una sola vez: {lecturas:?}");
+        let reparto: Value = serde_json::from_slice(&std::fs::read(respaldo.join(super::super::telemetria::REPARTO)).unwrap()).unwrap();
+        let trabajo = reparto["trabajo"].as_array().unwrap();
+        let recuperada: Vec<_> = trabajo.iter().filter(|f| f["desenlace"] != "TERMINADA").collect();
+        assert_eq!(recuperada.len(), 1, "{recuperada:?}");
+        assert_eq!((&recuperada[0]["pestana"], &recuperada[0]["desenlace"], &recuperada[0]["codigo"]),
+            (&json!(2), &json!("PESTANA_RECUPERADA"), &json!("TAB_DISCARDED")));
     }
 
     /// C6 · D-01/C2: cuatro pestañas leen una carga asimétrica (un tribunal con 140 filas, otros con 0 a 30) por la cola
@@ -3319,6 +3451,13 @@ pub(crate) mod pruebas {
         ).unwrap();
         assert!(pestanas[1].caida.load(Ordering::SeqCst), "la pestaña 2 cayó");
         assert!(avisos.iter().any(|a| a.contains("Pestaña 2 detenida")), "{avisos:?}");
+        assert!(avisos.iter().any(|a| a.contains("Pestaña 2 no volvió a responder (TAB_DISCARDED)")), "{avisos:?}");
+        // La telemetría guarda el código anónimo de la caída; la pestaña no se recuperó en su segunda oportunidad.
+        let reparto: Value = serde_json::from_slice(&std::fs::read(respaldo.join(super::super::telemetria::REPARTO)).unwrap()).unwrap();
+        let caidas: Vec<_> = reparto["trabajo"].as_array().unwrap().iter().filter(|f| f["desenlace"] != "TERMINADA").collect();
+        assert_eq!(caidas.len(), 1, "{caidas:?}");
+        assert_eq!((&caidas[0]["pestana"], &caidas[0]["desenlace"], &caidas[0]["codigo"]), (&json!(2), &json!("PESTANA_CAIDA"), &json!("TAB_DISCARDED")));
+        assert!(pestanas[1].sondeos.load(Ordering::SeqCst) == 0 && !pestanas[1].revivida.load(Ordering::SeqCst));
         assert_eq!(diarios["estado"], "COMPLETA", "{diarios}");
         assert_eq!((diarios["leidas"].as_u64(), diarios["fallidas"].as_u64()), (Some(190), Some(0)));
         assert_eq!(carpetas.len(), 12);
@@ -3333,8 +3472,8 @@ pub(crate) mod pruebas {
         let guardadas = partes_guardadas(&base, &estado, None).unwrap().unwrap();
         assert_eq!(guardadas.iter().filter(|p| p.tramo.is_some()).count(), 9);
         assert_eq!(guardadas.iter().map(|p| p.peso).sum::<u64>(), 190);
-        assert!(!pestana_caida(&Ok(json!({"estado": "INCOMPLETA",
-            "detalle": "5 bitácoras seguidas fallaron (La identidad solicitada no coincide). Se detuvo el lote."}))),
+        assert!(codigo_caida(&Ok(json!({"estado": "INCOMPLETA",
+            "detalle": "5 bitácoras seguidas fallaron (La identidad solicitada no coincide). Se detuvo el lote."}))).is_none(),
             "fallas de datos seguidas no son una pestaña caída");
 
         // Fase 3: los 12 manifiestos (9 de tramos) forman un paquete con las 190 bitácoras, una por fila.

@@ -184,7 +184,7 @@ mod tests {
     fn integral_incluye_extension_propia_y_manifest_actualizado() {
         let a = archivos(Edicion::Integral);
         let m: serde_json::Value = serde_json::from_slice(a.iter().find(|(n, _)| *n == "manifest.json").unwrap().1).unwrap();
-        assert_eq!(m["version"], "2.13.1");
+        assert_eq!(m["version"], "2.13.2");
         // Chrome muestra `version_name`: debe empezar con la misma versión que `version`.
         for edicion in [Edicion::Integral, Edicion::Lite] {
             let m: serde_json::Value = serde_json::from_slice(archivos(edicion)[0].1).unwrap();
@@ -213,7 +213,7 @@ mod tests {
     fn instala_las_dos_ediciones_con_sus_versiones_y_es_idempotente() {
         let base = carpeta_temporal();
         assert!(matches!(version(Edicion::Lite).as_str(), "1.1.0" | "1.2.0"));
-        assert_eq!(version(Edicion::Integral), "2.13.1");
+        assert_eq!(version(Edicion::Integral), "2.13.2");
         let lite = instalar(Edicion::Lite, &base).unwrap();
         assert!(lite.ends_with("extension-lite"), "la carpeta es fija: no lleva la versión");
         assert!(lite.join("icons/icono128.png").is_file());
@@ -248,7 +248,7 @@ mod tests {
         std::fs::write(primera.carpeta.join("manifest.json"), manifest.to_string()).unwrap();
         let segunda = instalar_en_el_lugar(Edicion::Integral, &base).unwrap();
         assert_eq!(segunda.carpeta, primera.carpeta, "la carpeta no cambia");
-        assert_eq!(segunda.cambio, Cambio::Actualizada { de: "2.8.0".into(), a: "2.13.1".into() });
+        assert_eq!(segunda.cambio, Cambio::Actualizada { de: "2.8.0".into(), a: "2.13.2".into() });
         assert!(!segunda.carpeta.join("restos.js").exists());
         assert_eq!(instalar_en_el_lugar(Edicion::Integral, &base).unwrap().cambio, Cambio::SinCambios);
         let _ = std::fs::remove_dir_all(&base);

@@ -35,6 +35,7 @@ const messages={
   LOCAL_TIMEOUT:"El descargador local no respondió a tiempo. Comprueba que siga abierto y vuelve a conectar.",
   LOCAL_PROTOCOL:"El descargador y la extensión no completaron el enlace. Actualiza ambos y vuelve a conectar.",
   TAB_MISSING:"La pestaña SITFA de esta conexión se cerró o se reemplazó. Abre la conexión de nuevo con el icono de la extensión desde la pestaña SITFA que quieras usar.",
+  TAB_RELEASED:"Esta pestaña dejó de responder y el descargador siguió con las demás pestañas. Se soltó SITFA; puedes seguir usándola o desconectarla.",
   TAB_DISCARDED:"Chrome suspendió la pestaña SITFA para ahorrar memoria y no volvió a cargarla. Ábrela, espera a que cargue y reintenta.",
   TAB_NOT_SITFA:"La pestaña de esta conexión ya no muestra SITFA. Vuelve a Seguimiento en esa pestaña o conecta desde otra pestaña SITFA.",
   SITE_PERMISSION:"La extensión no tiene acceso a familia.pjud.cl. En chrome://extensions → Detalles → Acceso al sitio, elige «En todos los sitios» y pulsa Recargar.",
@@ -343,7 +344,11 @@ byId("connect").addEventListener("click",async()=>{
         const task=await nextTask();
         if(!running||fallo)break;
         tope=Number.isInteger(task.parallel)?Math.max(1,Math.min(4,task.parallel)):1;
-        if(task.idle)continue;
+        if(task.idle){
+          // El descargador dejó esta pestaña fuera del reparto: se suelta SITFA («Descargando el lote…») y se avisa.
+          if(task.notice==="TAB_RELEASED"){if(frameId!==null){try {await execute("unlock");} catch (_) {}}status(messages.TAB_RELEASED);}
+          continue;
+        }
         while(activos.size>=(degradado?1:tope))await Promise.race(activos);
         // El puente no entrega tareas de formulario con una lectura en vuelo. Defensa adicional local.
         if(!["diary_open","history_open","calendar_open","historico_open"].includes(task.command))await Promise.all(activos);
