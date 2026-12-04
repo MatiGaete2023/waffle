@@ -23,7 +23,7 @@ No se copian salidas completas ni listas de mutaciones: la prueba afirma sus con
 - `planificar_unidades`: con otro filtro de medidas suma registros y omite las partes sin resultados.
 - R9: `config::TEXTOS_CORREO` (claves `…_CORREO`, editables) solo para los `record_id` de consultas de Cumplimiento con reporte 4 o 5 (`PaqueteTrabajo::correo_medidas` → `Prepaso::correo_medidas`); el evento sigue siendo el de Python y `cronologia` no los reitera. La primera versión (global) se revirtió el mismo día.
 - Pruebas: `solo_se_leen_los_ingresos_de_la_consulta_inicial`, `r9_solo_las_filas_de_la_descarga_de_medidas_dicen_el_correo_al_tribunal`, `solo_las_consultas_de_medidas_4_y_5_marcan_el_correo`, pesos en `planificador_lpt_reparte_17_tribunales…`; corpus y oráculos de Python sin excepciones nuevas.
-- CI con `entrega=true` verde: [47354731300](https://github.com/MatiGaete2023/waffle/actions/runs/47354731300) (commit `10c5d0f`, `flow_rust.exe` SHA-256 `00a63cac5eb7810b51114502b74d20902be68696465042aeb85da39ba9784969`). Pendiente: nueva corrida real del usuario.
+- CI con `entrega=true` verde: [47371251010](https://github.com/MatiGaete2023/waffle/actions/runs/47371251010) (commit `39fa31f`, que además corrige la etiqueta de Chrome de la extensión a 2.13.1, `flow_rust.exe` SHA-256 `81e2399e30b563d2a43f78e801799b742a02fbd4e0c0ed5d3c21003b22f5c456`). Pendiente: nueva corrida real del usuario.
 
 ## 2026-12-03 · Historia compartida entre pestañas
 

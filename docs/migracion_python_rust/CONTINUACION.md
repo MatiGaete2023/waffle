@@ -11,7 +11,7 @@
 
 1. Corrida real CSMP con 2 pestañas, sin historia: COMPLETA en 4 min 38 s. Leyó 966 bitácoras y el paquete conservó 280: la Fase 2 lista todas las medidas y CSMP consulta las por vencer («4») y vencidas («5»). Todas las partes pesaron 25, así que una pestaña quedó 2 min ociosa. La protección se activó 90 veces (9 lecturas de 11–15 s).
 2. Implementado: la Fase 2 lee solo los ingresos verificados de la consulta inicial (arreglo 1); los pesos suman los registros de los filtros de medidas (arreglo 2); y la decisión **R9** del usuario: solo en las filas de la descarga de medidas por vencer (reporte 4) o vencidas (reporte 5), los textos de medida vencida y por vencer dicen el correo al Tribunal. No reemplaza la regla general.
-3. CI con `entrega=true` verde: [47354731300](https://github.com/MatiGaete2023/waffle/actions/runs/47354731300), commit `10c5d0f`, `flow_rust.exe` SHA-256 `00a63cac5eb7810b51114502b74d20902be68696465042aeb85da39ba9784969`. Pendiente: nueva corrida real con `telemetria_descarga.json` (mirar `filas_fuera_de_seleccion` y la duración de la fase de bitácoras). La protección adaptativa no se tocó: suavizarla es decisión del usuario.
+3. CI con `entrega=true` verde: [47371251010](https://github.com/MatiGaete2023/waffle/actions/runs/47371251010), commit `39fa31f`, que además corrige la etiqueta de Chrome de la extensión a 2.13.1, `flow_rust.exe` SHA-256 `81e2399e30b563d2a43f78e801799b742a02fbd4e0c0ed5d3c21003b22f5c456`. Pendiente: nueva corrida real con `telemetria_descarga.json` (mirar `filas_fuera_de_seleccion` y la duración de la fase de bitácoras). La protección adaptativa no se tocó: suavizarla es decisión del usuario.
 
 ### Sesión del 3 de diciembre
 
