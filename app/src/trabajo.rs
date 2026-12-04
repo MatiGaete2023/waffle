@@ -1414,6 +1414,13 @@ mod tests {
             }
             base = re_c10.replace(&base, "").to_string();
         }
+        // R9 (decisión del 4-dic): la medida vencida y la por vencer dicen el correo al Tribunal.
+        let previa = base.clone();
+        for (regla, registro) in crate::config::TEXTOS_REGISTRO {
+            let prefijo = |t: &'static str| t.split("{FECHA_EGRESO_PROYECTADO}").next().unwrap();
+            base = base.replace(prefijo(crate::config::texto_base(regla)), prefijo(registro));
+        }
+        let es_r9 = base != previa;
         let py = titulo_programa(programa);
         let rs = titulo_programa_registro(programa);
         let ajustada = if py.is_empty() || py == rs {
@@ -1427,6 +1434,8 @@ mod tests {
                 Some("R1")
             } else if es_r6 {
                 Some("R6")
+            } else if es_r9 {
+                Some("R9")
             } else {
                 None
             }
@@ -1435,14 +1444,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn el_paquete_c_admite_r9_y_nada_mas() {
+        let py = "Persona PRM: Medida próxima a vencer en RUS el 8 de noviembre de 2026. Consta «Prorroga».";
+        let rs = "Persona PRM: Se remite correo electrónico al Tribunal a fin de informar que la medida se encuentra próxima a vencer en RUS el 8 de noviembre de 2026. Consta «Prorroga».";
+        assert_eq!(clasificar_observacion(py, rs, "", false), Some("R9"));
+        assert_eq!(clasificar_observacion(py, &rs.replace("8 de", "9 de"), "", false), None);
+        let py = "Persona: Medida vencida en RUS desde el 1 de octubre de 2026.";
+        let rs = "Persona: Se remite correo electrónico al Tribunal informando que la medida se encuentra vencida en RUS desde el 1 de octubre de 2026.";
+        assert_eq!(clasificar_observacion(py, rs, "", false), Some("R9"));
+        assert_eq!(clasificar_observacion(py, py, "", false), Some("identica"));
+    }
+
     /// Compara fila a fila observación, reglas y marcas de Trabajo contra la salida de Python del paquete C.
-    /// `cuenta` = [idénticas, R1, R6]; toda otra diferencia va a `fallos`.
+    /// `cuenta` = [idénticas, R1, R6, R9]; toda otra diferencia va a `fallos`.
     fn comparar_paquete_c(
         trabajo: &Trabajo,
         esperadas: &[&serde_json::Value],
         etapa: &str,
         corte: NaiveDate,
-        cuenta: &mut [usize; 3],
+        cuenta: &mut [usize; 4],
         fallos: &mut Vec<String>,
     ) {
         for (indice, (registro, fila)) in trabajo.registros.iter().zip(esperadas).enumerate() {
@@ -1478,6 +1499,7 @@ mod tests {
                 Some("identica") => cuenta[0] += 1,
                 Some("R1") => cuenta[1] += 1,
                 Some("R6") => cuenta[2] += 1,
+                Some("R9") => cuenta[3] += 1,
                 _ => fallos.push(format!(
                     "{} {etapa} {corte} fila {indice}: observación distinta\n  esp: {esperada}\n  obt: {}",
                     fila["record_id"].as_str().unwrap_or(""),
@@ -1505,8 +1527,8 @@ mod tests {
         let corte_movido: NaiveDate = esperado["corte_movido"].as_str().unwrap().parse().unwrap();
         let cfg = Config::default();
         let mut etapas = 0usize;
-        let (mut filas_total, mut identicas, mut r1, mut r6) = (0usize, 0usize, 0usize, 0usize);
-        let (mut filas_corte, mut identicas_corte, mut constancias) = (0usize, 0usize, 0usize);
+        let (mut filas_total, mut identicas, mut r1, mut r6, mut r9) = (0usize, 0usize, 0usize, 0usize, 0usize);
+        let (mut filas_corte, mut identicas_corte, mut r9_corte, mut constancias) = (0usize, 0usize, 0usize, 0usize);
         let mut fallos = Vec::new();
 
         for etapa in ["ESPERA", "CUMPLIMIENTO", "INFORMES"] {
@@ -1547,11 +1569,12 @@ mod tests {
                 esperadas.len(),
                 "{etapa}: filas distintas a las de Python"
             );
-            let mut cuenta = [0usize; 3];
+            let mut cuenta = [0usize; 4];
             comparar_paquete_c(&trabajo, &esperadas, etapa, corte_fijo, &mut cuenta, &mut fallos);
             identicas += cuenta[0];
             r1 += cuenta[1];
             r6 += cuenta[2];
+            r9 += cuenta[3];
 
             let movidas: Vec<&serde_json::Value> = filas
                 .iter()
@@ -1573,9 +1596,11 @@ mod tests {
                 "{etapa}: filas distintas al corte movido"
             );
             filas_corte += movidas.len();
-            let mut cuenta = [0usize; 3];
+            let mut cuenta = [0usize; 4];
             comparar_paquete_c(&trabajo_corte, &movidas, etapa, corte_movido, &mut cuenta, &mut fallos);
+            // R9 es la única diferencia admitida al corte movido: la redacción de la medida, no su detección.
             identicas_corte += cuenta[0];
+            r9_corte += cuenta[3];
             constancias += trabajo_corte
                 .registros
                 .iter()
@@ -1594,17 +1619,17 @@ mod tests {
             println!("FALLA {fallo}");
         }
         println!(
-            "PAQUETE_C: etapas {etapas}, filas {filas_total}, identicas {identicas}, R1 {r1}, R6 {r6}, fallos {}",
+            "PAQUETE_C: etapas {etapas}, filas {filas_total}, identicas {identicas}, R1 {r1}, R6 {r6}, R9 {r9}, fallos {}",
             fallos.len()
         );
         println!(
-            "PAQUETE_C_CORTE: filas {filas_corte}, identicas {identicas_corte}, constancias_historia {constancias}, fallos {}",
+            "PAQUETE_C_CORTE: filas {filas_corte}, identicas {identicas_corte}, R9 {r9_corte}, constancias_historia {constancias}, fallos {}",
             fallos.len()
         );
         assert_eq!(etapas, 3, "el paquete C debe abrir Espera, Cumplimiento e Informes");
         assert_eq!(filas_total, 6, "el paquete C debe traer seis filas en el corte fijo");
         assert_eq!(constancias, 0, "el corte movido no debe tener constancias de historia");
-        assert_eq!(identicas_corte, filas_corte, "el corte movido debe coincidir con Python en todas las filas");
+        assert_eq!(identicas_corte + r9_corte, filas_corte, "el corte movido debe coincidir con Python en todas las filas (salvo R9)");
         assert!(fallos.is_empty(), "el paquete C tiene diferencias no admitidas");
     }
 
