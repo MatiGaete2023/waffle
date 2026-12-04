@@ -56,6 +56,12 @@ fn lectura_paralela(comando: &str) -> bool {
     LECTURAS_INTEGRAL.contains(&comando)
 }
 
+/// C (04-dic): una historia lenta o fallida no baja la concurrencia de la pestaña. La historia ya tiene su propia
+/// protección en Flow (`LectorHistoria.control_pausa`); contarla aquí dejaba también las bitácoras en una lectura.
+fn cuenta_para_degradar(comando: &str) -> bool {
+    comando != "history_open"
+}
+
 fn presupuesto(comando: &str) -> usize {
     if matches!(comando, "search" | "download" | "search_and_download" | "evidence_capture" | "evidence_open") || lectura_paralela(comando) {
         DATOS_MAXIMO
@@ -581,9 +587,10 @@ fn atender(estado: &Estado, peticion: &mut Peticion<'_>, mantener: bool) -> bool
         let (status, datos) = ErrorHttp::Grande.respuesta();
         return responder(peticion, status, datos, mantener);
     }
+    let cuenta = pendientes.get(id).is_some_and(|p| cuenta_para_degradar(&p.comando));
     let mut d = tomar(&estado.despacho);
     let activa = d.en_vuelo.remove(id).is_some();
-    if activa { d.resultado(sano); }
+    if activa && cuenta { d.resultado(sano); }
     drop(d);
     let canal = if activa { pendientes.remove(id) } else { None };
     drop(pendientes);
@@ -850,7 +857,7 @@ impl Puente {
         self.estado.hay_tarea.notify_all();
         let respuesta = recepcion.recv_timeout(plazo);
         tomar(&self.estado.pendientes).remove(&id);
-        if respuesta.is_err() {
+        if respuesta.is_err() && cuenta_para_degradar(comando) {
             // No liberar un fetch en vuelo hasta que Chrome lo confirme, para no exceder el tope real.
             tomar(&self.estado.despacho).resultado(false);
         }
@@ -1069,6 +1076,35 @@ mod tests {
         assert!(!p.conectado());
         p.cerrar();
         assert!(!p.conectado());
+    }
+
+    /// C (04-dic): tres historias fallidas no bajan la concurrencia de la pestaña; dos bitácoras fallidas sí.
+    #[test]
+    fn historia_fallida_no_degrada_la_pestana() {
+        let p = Puente::abrir().unwrap();
+        let origen = format!("chrome-extension://{}", "a".repeat(32));
+        let vacio = json!({});
+        assert_eq!(pedir(&p, "POST", "/connect", &origen, &vacio).0, 200);
+        p.habilitar_lecturas(true);
+        p.configurar_concurrencia(4);
+        let fallar = |comando: &'static str| {
+            std::thread::scope(|scope| {
+                let puente = &p;
+                let lectura = scope.spawn(move || puente.llamar(comando, json!({}), Duration::from_secs(10)));
+                let (_, t) = pedir(&p, "GET", "/next", &origen, &vacio);
+                assert_eq!(t["command"], comando);
+                assert_eq!(pedir(&p, "POST", "/complete", &origen, &json!({"id":t["id"],"ok":false,"error":"HISTORY_TIMEOUT"})).0, 200);
+                assert!(lectura.join().unwrap().is_err());
+            });
+        };
+        for _ in 0..3 {
+            fallar("history_open");
+        }
+        assert_eq!(tomar(&p.estado.despacho).limite(), 4, "las historias fallidas no degradan");
+        fallar("diary_open");
+        fallar("diary_open");
+        assert_eq!(tomar(&p.estado.despacho).limite(), 1, "dos bitácoras fallidas sí");
+        p.cerrar();
     }
 
     #[test]

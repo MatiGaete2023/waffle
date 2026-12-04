@@ -3475,6 +3475,9 @@ pub(crate) mod pruebas {
         assert!(codigo_caida(&Ok(json!({"estado": "INCOMPLETA",
             "detalle": "5 bitácoras seguidas fallaron (La identidad solicitada no coincide). Se detuvo el lote."}))).is_none(),
             "fallas de datos seguidas no son una pestaña caída");
+        // El caso real del 04-dic: el puente da por desconectada una pestaña que no consultó en 20 s.
+        assert_eq!(codigo_caida(&Err("Conecta la extensión desde la pestaña SITFA y mantén abierta su ventana de conexión.".into())),
+            Some("LOCAL_SIN_CONEXION"));
 
         // Fase 3: los 12 manifiestos (9 de tramos) forman un paquete con las 190 bitácoras, una por fila.
         let datos: Value = serde_json::from_str(include_str!("../../tests/datos/bitacoras.json")).unwrap();

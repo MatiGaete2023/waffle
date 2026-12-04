@@ -310,14 +310,14 @@ byId("connect").addEventListener("click",async()=>{
     const activos=new Set();let tope=1,fallas=0,sanas=0,degradado=false,fallo=null;
     const completar=async task=>{
       let result;
+      // Una historia lenta o fallida no baja el tope de la pestaña: la historia tiene su propia protección en Flow.
+      const cuenta=task.command!=="history_open";
       try {
         result={id:task.id,ok:true,result:await execute(task.command,task.payload)};
-        fallas=0;
-        if (++sanas>=10) {degradado=false;sanas=0;}
+        if(cuenta){fallas=0;if (++sanas>=10) {degradado=false;sanas=0;}}
       }
       catch (error) {
-        sanas=0;
-        if(++fallas>=2)degradado=true;
+        if(cuenta){sanas=0;if(++fallas>=2)degradado=true;}
         const code=safeCode(error,"SITFA_TASK");
         const motivo=evidenceReasons.includes(error?.motivo)?error.motivo:undefined;
         result={id:task.id,ok:false,error:code,...(motivo?{motivo}:{})};
