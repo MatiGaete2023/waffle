@@ -70,6 +70,9 @@ pub struct Opciones {
     /// «Reutilizar bitácoras ya leídas» de otros lotes del destino, hasta `reutilizar_horas` de antigüedad.
     pub reutilizar: bool,
     pub reutilizar_horas: u32,
+    /// Ingresos verificados de la consulta inicial (Fase 1): la Fase 2 solo lee sus filas. No se guarda en el control:
+    /// se recalcula de las consultas al leer bitácoras.
+    pub solo_ingresos: Option<std::sync::Arc<std::collections::BTreeSet<bitacoras::Ingreso>>>,
 }
 
 impl Default for Opciones {
@@ -89,6 +92,7 @@ impl Default for Opciones {
             bitacoras: true,
             reutilizar: false,
             reutilizar_horas: bitacoras::REUTILIZAR_HORAS,
+            solo_ingresos: None,
         }
     }
 }
@@ -137,6 +141,7 @@ impl Opciones {
                     .ok_or(OPCIONES_INVALIDAS)?,
                 None => bitacoras::REUTILIZAR_HORAS,
             },
+            solo_ingresos: None,
         })
     }
 
@@ -470,6 +475,30 @@ impl ParteBitacoras {
     }
 }
 
+/// Ingresos con vínculo verificado en las páginas de la consulta inicial (`vinculos_ingreso` de cada verificación).
+/// El paquete solo conserva bitácoras de esos ingresos (`importar_lotes` excluye las ajenas), así que la Fase 2 lee
+/// solo sus filas. Sin lote legible o sin vínculos devuelve `None` y se leen todas, como antes.
+fn ingresos_consulta_inicial(consultas: &Path) -> Option<std::sync::Arc<std::collections::BTreeSet<bitacoras::Ingreso>>> {
+    let lote = paquete::cargar_lote_con(consultas, false).ok()?;
+    let mut ingresos = std::collections::BTreeSet::new();
+    for (q, m) in &lote.consultas {
+        let seleccion = if q["seleccion"].is_object() { &q["seleccion"] } else { &m["seleccion"] };
+        if seleccion["screen"] != "seguimiento" {
+            continue;
+        }
+        for item in m["archivos"].as_array().into_iter().flatten().filter(|i| i["estado"] == "OK") {
+            for v in item["vinculos_ingreso"].as_array().into_iter().flatten() {
+                let campo = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+                let ingreso = (campo("tribunal_codigo"), campo("causa_id"), campo("ingreso_id"));
+                if !ingreso.0.is_empty() && !ingreso.1.is_empty() && !ingreso.2.is_empty() {
+                    ingresos.insert(ingreso);
+                }
+            }
+        }
+    }
+    (!ingresos.is_empty()).then(|| std::sync::Arc::new(ingresos))
+}
+
 /// D-01: filas objetivo de cada tramo cuando una consulta grande se subdivide por páginas.
 const UMBRAL_SUBDIVISION: u64 = 25;
 
@@ -478,21 +507,32 @@ const UMBRAL_SUBDIVISION: u64 = 25;
 /// divide en tramos de páginas de ~25 filas; las consultas `SIN_RESULTADOS` con el mismo filtro no se vuelven a
 /// consultar. Lo que el resumen no acredita entra completo, con peso desconocido: nunca se pierde alcance. Orden LPT
 /// (mayor peso primero, estable).
+///
+/// Con otro filtro de medidas (CSMP: por vencer «4» y vencidas «5»), el peso es la suma de sus registros, sin
+/// subdividir (el listado de bitácoras tiene otras páginas), y se omite la unidad cuyas consultas son todas
+/// `SIN_RESULTADOS`: el paquete solo conserva bitácoras de ingresos de la consulta inicial y esa unidad no tiene ninguno.
 fn planificar_unidades(alcance: &LoteBitacoras, resumen: &Value) -> Vec<ParteBitacoras> {
     let mut conteos: BTreeMap<(String, String, String), (String, u64, u64)> = BTreeMap::new();
+    // Otros filtros: (consultas validadas, sin resultados, en otro estado) y registros sumados.
+    let mut filtradas: BTreeMap<(String, String, String), ([u64; 3], u64)> = BTreeMap::new();
     for q in resumen["consultas"].as_array().into_iter().flatten() {
         let s = &q["seleccion"];
         // Mismo filtro que el listado de bitácoras: Informes «1» y las demás pestañas sin filtro de medidas.
         let tab = s["tab"].as_str().unwrap_or_default();
         let filtro = if tab == "Informes" { json!("1") } else { Value::Null };
-        if s["screen"] != "seguimiento" || s["report"] != filtro {
+        if s["screen"] != "seguimiento" {
             continue;
         }
         let texto = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);
-        conteos.insert(
-            (texto(&s["tribunal"]), tab.to_string(), texto(&s["modality"])),
-            (q["estado"].as_str().unwrap_or_default().to_string(), q["registros"].as_u64().unwrap_or(0), q["paginas"].as_u64().unwrap_or(0)),
-        );
+        let clave = (texto(&s["tribunal"]), tab.to_string(), texto(&s["modality"]));
+        let (estado, filas) = (q["estado"].as_str().unwrap_or_default(), q["registros"].as_u64().unwrap_or(0));
+        if s["report"] != filtro {
+            let (estados, suma) = filtradas.entry(clave).or_default();
+            estados[match estado { "VALIDADA" => 0, "SIN_RESULTADOS" => 1, _ => 2 }] += 1;
+            *suma += filas;
+            continue;
+        }
+        conteos.insert(clave, (estado.to_string(), filas, q["paginas"].as_u64().unwrap_or(0)));
     }
     let mut unidades = Vec::new();
     for t in &alcance.tribunales {
@@ -514,7 +554,12 @@ fn planificar_unidades(alcance: &LoteBitacoras, resumen: &Value) -> Vec<ParteBit
                         }
                     }
                     Some((estado, filas, _)) if estado == "VALIDADA" => unidades.push(ParteBitacoras::nueva(una, None, *filas)),
-                    _ => unidades.push(ParteBitacoras::nueva(una, None, UMBRAL_SUBDIVISION)),
+                    Some(_) => unidades.push(ParteBitacoras::nueva(una, None, UMBRAL_SUBDIVISION)),
+                    None => match filtradas.get(&(t.clone(), tab.clone(), m.clone())) {
+                        Some(([0, _, 0], _)) => {}
+                        Some(([_, _, 0], suma)) => unidades.push(ParteBitacoras::nueva(una, None, *suma)),
+                        _ => unidades.push(ParteBitacoras::nueva(una, None, UMBRAL_SUBDIVISION)),
+                    },
                 }
             }
         }
@@ -650,6 +695,7 @@ fn correr_parte(
         historia_anterior,
         ahora: None,
         ayuda_historia: ayuda.filter(|_| op.historia).map(|a| (a.clone(), indice)),
+        solo_ingresos: op.solo_ingresos.clone(),
     };
     bitacoras::ejecutar_tramo(conexion, catalogo, alcance, tramo, &destino, &opciones, cancelar, avance)
 }
@@ -1447,6 +1493,7 @@ fn correr_fases(
         fase(&mut estado, &control, "bitacoras", cancelar, emitir)?;
         estado["alcance_ingresos"]["bitacoras_aplicado"] = Value::Null;
         escribir_control(&control, &estado)?;
+        let op = Opciones { solo_ingresos: ingresos_consulta_inicial(&consultas), ..op.clone() };
         let previas = anterior.get("bitacoras").filter(|c| c.join(MANIFIESTO).is_file()).cloned();
         let guardadas = partes_guardadas(raiz, &estado, alcance.fechas)?;
         // Reparto entre pestañas: al retomar un reparto, o en un lote nuevo con varias pestañas que respondan.
@@ -1497,6 +1544,7 @@ fn correr_fases(
                 historia: op.historia.then_some(op.meses),
                 historia_anterior,
                 ahora: None,
+                solo_ingresos: op.solo_ingresos.clone(),
             };
             let carpeta_bitacoras = std::cell::RefCell::new(None::<PathBuf>);
             let diarios = {
@@ -3071,13 +3119,17 @@ pub(crate) mod pruebas {
         let estatico: Vec<u64> = dividir_alcance(&alcance, 4).iter().map(|b| b.tribunales.iter().map(|t| filas_de(t)).sum()).collect();
         assert_eq!(estatico.iter().max(), Some(&151));
 
-        // Lo que el resumen no acredita entra completo, y un filtro distinto no permite saltar ni subdividir.
-        let mut parcial = resumen_sintetico(&[("45", "Cumplimiento", 0)], 30);
-        parcial["consultas"][0]["seleccion"]["report"] = json!("4");
-        let una = LoteBitacoras { tribunales: vec!["45".into(), "46".into()], ..alcance.clone() };
+        // Lo que el resumen no acredita entra completo con peso desconocido (46). Con otro filtro de medidas (CSMP: «4» y
+        // «5») el peso suma sus registros sin subdividir (47: 53 + 7 en una página) y la unidad sin resultados en
+        // todos sus filtros se omite (45).
+        let mut parcial = resumen_sintetico(&[("45", "Cumplimiento", 0), ("45", "Cumplimiento", 0), ("47", "Cumplimiento", 53), ("47", "Cumplimiento", 7)], 60);
+        for (i, filtro) in ["4", "5", "4", "5"].iter().enumerate() {
+            parcial["consultas"][i]["seleccion"]["report"] = json!(filtro);
+        }
+        let una = LoteBitacoras { tribunales: vec!["45".into(), "46".into(), "47".into()], ..alcance.clone() };
         let unidades = planificar_unidades(&LoteBitacoras { pestanas: vec!["Cumplimiento".into()], ..una }, &parcial);
-        assert_eq!(unidades.len(), 2);
-        assert!(unidades.iter().all(|u| u.tramo.is_none() && u.peso == UMBRAL_SUBDIVISION));
+        let resumen_unidades: Vec<_> = unidades.iter().map(|u| (u.alcance.tribunales[0].as_str(), u.peso, u.tramo.is_none())).collect();
+        assert_eq!(resumen_unidades, [("47", 60, true), ("46", UMBRAL_SUBDIVISION, true)]);
     }
 
     /// SITFA paginado de Seguimiento (Cumplimiento, Residencia) para el reparto de la Fase 2: `filas` por tribunal, diez
@@ -3361,6 +3413,67 @@ pub(crate) mod pruebas {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// 4-dic · Arreglo 1: el listado de bitácoras (todas las medidas) trae más filas que la consulta inicial (CSMP:
+    /// por vencer y vencidas). Solo se abren la bitácora y la historia de los ingresos de esa consulta; las demás filas
+    /// quedan contadas como fuera de selección y la lectura sigue COMPLETA.
+    #[test]
+    fn solo_se_leen_los_ingresos_de_la_consulta_inicial() {
+        let filas = [("901", 30usize), ("902", 12)];
+        let catalogo: Catalogo = serde_json::from_value(json!({
+            "pantalla": "seguimiento", "tribunales": filas.iter().map(|(t, _)| (t.to_string(), json!(format!("Tribunal ficticio {t}")))).collect::<serde_json::Map<_, _>>(),
+            "modalidades": {"1": "Residencia"}, "pestanas": ["Espera", "Cumplimiento", "Informes", "Egresados"],
+            "informes": {"1": "Por vencer (a 25 días)"}, "medidas": {"4": "Por vencer (a 45 días)"},
+        })).unwrap();
+        let alcance = LoteBitacoras {
+            tribunales: filas.iter().map(|(t, _)| t.to_string()).collect(), modalidades: vec!["1".into()],
+            pestanas: vec!["Cumplimiento".into()], fechas: None,
+        };
+        // Ingresos de la consulta inicial: una de cada tres filas de 901 (10) y las 4 primeras de 902.
+        let ingreso = |t: &str, i: usize| {
+            let n = t.parse::<usize>().unwrap() * 1000 + i;
+            (t.to_string(), (100_000 + n).to_string(), (500_000 + n).to_string())
+        };
+        let solo: std::collections::BTreeSet<_> = (0..30).step_by(3).map(|i| ingreso("901", i)).chain((0..4).map(|i| ingreso("902", i))).collect();
+        assert_eq!(solo.len(), 14);
+        let consultas: Vec<(&str, &str, u64)> = filas.iter().map(|(t, n)| (*t, "Cumplimiento", *n as u64)).collect();
+        let partes = planificar_unidades(&alcance, &resumen_sintetico(&consultas, Paginado::POR_PAGINA as u64));
+        let pestanas: Vec<Paginado> = (0..2).map(|_| Paginado::nuevo(&filas, None)).collect();
+        let canales: Vec<(&(dyn Conexion + Sync), Catalogo)> =
+            pestanas.iter().map(|p| (p as &(dyn Conexion + Sync), catalogo.clone())).collect();
+        let base = carpeta("solo-ingresos-iniciales");
+        let respaldo = base.join("respaldo");
+        std::fs::create_dir_all(&respaldo).unwrap();
+        let op = Opciones {
+            pausa: Duration::ZERO, calendarios: false, historia: true, meses: 4, historico: false,
+            solo_ingresos: Some(std::sync::Arc::new(solo.clone())), ..Default::default()
+        };
+        let mut estado = json!({});
+        let (diarios, carpetas) = bitacoras_repartidas(
+            &pestanas[0], &catalogo, partes, canales, &op, &respaldo, &base, &mut estado, &respaldo.join(PROCESO),
+            &AtomicBool::new(false), &mut |_| {},
+        ).unwrap();
+        assert_eq!(diarios["estado"], "COMPLETA", "{diarios}");
+        assert_eq!((diarios["leidas"].as_u64(), diarios["fallidas"].as_u64()), (Some(14), Some(0)));
+        let abiertas: usize = pestanas.iter().map(|p| p.lecturas.load(Ordering::SeqCst)).sum();
+        assert_eq!(abiertas, 14, "solo se abren las bitácoras de los 14 ingresos de la consulta inicial");
+        let historias: usize = pestanas.iter().map(|p| p.historias.load(Ordering::SeqCst)).sum();
+        assert_eq!(historias, 14, "ni la historia de las causas ajenas");
+        let (mut leidos, mut fuera) = (std::collections::BTreeSet::new(), 0);
+        for c in &carpetas {
+            let m: Value = serde_json::from_slice(&std::fs::read(c.join(MANIFIESTO)).unwrap()).unwrap();
+            for r in m["registros"].as_array().unwrap() {
+                assert_eq!(r["estado"], "LEIDA", "{r}");
+                let campo = |k: &str| r[k].as_str().unwrap().to_string();
+                leidos.insert((campo("tribunal_codigo"), campo("causa_id"), campo("ingreso_id")));
+            }
+            let t: Value = serde_json::from_slice(&std::fs::read(c.join(bitacoras::TELEMETRIA_LECTURAS)).unwrap()).unwrap();
+            fuera += t["filas_fuera_de_seleccion"].as_u64().unwrap();
+        }
+        assert_eq!(leidos, solo);
+        assert_eq!(fuera, 42 - 14, "las filas ajenas quedan contadas, no leídas");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// Si la pestaña libre no logra abrir la historia tomada, la dueña la vuelve a pedir: nada queda sin leer, y la
     /// pestaña deja de ayudar tras dos fallas seguidas.
     #[test]
@@ -3491,6 +3604,11 @@ pub(crate) mod pruebas {
         assert!(partes.iter().all(|p| p["carpeta"].as_str().is_some_and(|c| raiz.join(relativa(c)).join(MANIFIESTO).is_file())));
         assert_eq!(partes[0]["alcance"]["tribunals"], json!(["901"]));
         assert_eq!(partes[1]["alcance"]["tribunals"], json!(["902"]));
+        // La Fase 2 lee solo los ingresos con vínculo verificado de la consulta inicial: los tres de 901.
+        let consultas = raiz.join(relativa(control["carpetas"]["consultas"].as_str().unwrap()));
+        let ingresos = ingresos_consulta_inicial(&consultas).expect("ingresos de la consulta inicial");
+        assert_eq!(ingresos.len(), 3);
+        assert!(ingresos.iter().all(|(t, c, i)| t == "901" && !c.is_empty() && !i.is_empty()), "{ingresos:?}");
         // Telemetría anónima junto al ZIP: dos partes, cada una con su pestaña y su sesión, y el paquete válido.
         let t = paquete::leer_json(&raiz.join(super::super::telemetria::ARCHIVO)).unwrap();
         assert_eq!(t["resultado"]["ok"], true);

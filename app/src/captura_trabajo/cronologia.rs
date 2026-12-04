@@ -95,6 +95,8 @@ impl Cronologia {
             propuesta == cuerpo("Medida revisada, sin observaciones.")
                 || (propuesta.starts_with("la derivacion ")
                     && propuesta.ends_with(" no se encuentra sujeta a seguimiento por este centro"))
+                // R9: la medida vencida o por vencer deja constancia de un correo nuevo al Tribunal; no se reitera.
+                || resultado.eventos.iter().any(|regla| crate::config::texto_registro(regla).is_some())
         } else {
             resultado
                 .eventos

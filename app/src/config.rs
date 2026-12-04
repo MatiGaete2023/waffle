@@ -95,6 +95,18 @@ pub fn texto_base(key: &str) -> &'static str {
     TEXTOS.iter().find(|(k, _)| *k == key).map(|(_, t)| *t).unwrap_or("")
 }
 
+/// Redacción del registro mensual, decisión R9 del 04-dic-2026: la medida vencida y la por vencer (45 días) dejan
+/// constancia del correo al Tribunal que prepara la acción «medidas». Sin la redacción del registro rigen los textos
+/// de Flow Python de `TEXTOS`.
+pub const TEXTOS_REGISTRO: [(&str, &str); 2] = [
+    ("CUMPLIMIENTO.C04_VENCIDA", "Se remite correo electrónico al Tribunal informando que la medida se encuentra vencida en RUS desde el {FECHA_EGRESO_PROYECTADO}."),
+    ("CUMPLIMIENTO.C05_POR_VENCER", "Se remite correo electrónico al Tribunal a fin de informar que la medida se encuentra próxima a vencer en RUS el {FECHA_EGRESO_PROYECTADO}."),
+];
+
+pub fn texto_registro(key: &str) -> Option<&'static str> {
+    TEXTOS_REGISTRO.iter().find(|(k, _)| *k == key).map(|(_, t)| *t)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PlantillaCorreo {
     pub nombre: String,
@@ -279,7 +291,12 @@ impl Config {
     }
 
     pub fn texto(&self, k: &str) -> String {
-        self.textos.get(k).cloned().unwrap_or_else(|| texto_base(k).to_string())
+        self.textos.get(k).cloned().unwrap_or_else(|| self.texto_vigente(k).to_string())
+    }
+
+    /// Texto sin edición del usuario: el del registro mensual (R9) si la redacción del registro está activa.
+    pub fn texto_vigente(&self, k: &str) -> &'static str {
+        self.redaccion_registro.then(|| texto_registro(k)).flatten().unwrap_or_else(|| texto_base(k))
     }
 
     /// Completa lo que una configuración anterior no tiene, sin cambiar lo existente.

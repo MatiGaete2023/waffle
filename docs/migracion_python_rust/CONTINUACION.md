@@ -1,13 +1,19 @@
 # Continuación · relevo del orquestador
 
-## Punto de retomada · 3 de diciembre de 2026, tarde
+## Punto de retomada · 4 de diciembre de 2026
 
 - Repositorio `MatiGaete2023/waffle`. En este equipo, el clon es `D:\cmgaete\Downloads\Morph\waffle`. Se trabaja en `estudio/integracion-residencia-resiliencia-20261203`. La promoción a `estudio/paridad-python-rust-20261119` **espera la orden del usuario** («No, todavía», 3-dic).
 - Orquestador: Claude Code. Commits con `Agente: Orquestador · Claude Code`.
 - Fuente vigente: [Estado](ESTADO.md), [plan](PLAN.md), [plan técnico de la tanda](informes/INFORME_AUDITORIA_Y_PLAN_MULTIAGENTE_20261203.md) y [registro](REGISTRO_IMPLEMENTACION.md). Informes de la tanda: [A](informes/AGENTE_A_20261203_correos_residencia_ui.md), [B](informes/AGENTE_B_20261203_residencia_duplicados.md) y [C seleccionado](informes/AGENTE_C_20261203_descargador_lotes.md).
 - Herramientas en este equipo: sin `gh`. El workflow se lanza a mano desde GitHub (Actions → «Flow Rust local · Windows» → «Run workflow», rama de integración, `entrega=true`), porque el disparador `push` solo cubre `estudio/paridad-python-rust-20261119` y `estudio/agente-**`. El estado de un run se lee sin sesión en `https://api.github.com/repos/MatiGaete2023/waffle/actions/runs/<id>`.
 
-### Última sesión
+### Sesión del 4 de diciembre
+
+1. Corrida real CSMP con 2 pestañas, sin historia: COMPLETA en 4 min 38 s. Leyó 966 bitácoras y el paquete conservó 280: la Fase 2 lista todas las medidas y CSMP consulta las por vencer («4») y vencidas («5»). Todas las partes pesaron 25, así que una pestaña quedó 2 min ociosa. La protección se activó 90 veces (9 lecturas de 11–15 s).
+2. Implementado: la Fase 2 lee solo los ingresos verificados de la consulta inicial (arreglo 1); los pesos suman los registros de los filtros de medidas (arreglo 2); y la decisión **R9** del usuario, con los textos de medida vencida y por vencer que dicen el correo al Tribunal.
+3. Pendiente: CI con `entrega=true`, y nueva corrida real con `telemetria_descarga.json` (mirar `filas_fuera_de_seleccion` y la duración de la fase de bitácoras). La protección adaptativa no se tocó: suavizarla es decisión del usuario.
+
+### Sesión del 3 de diciembre
 
 1. Rama publicada (`ec2f71a`) y [CI #29](https://github.com/MatiGaete2023/waffle/actions/runs/47173929134) con `entrega=true` en verde sobre `83ba8d6`. El usuario revisó y descargó las capturas.
 2. Primera corrida real multipestaña con historia: más de 30 minutos y paquete rechazado por el contrato (`calendarios, registro N: Cobertura de fila incompatible con su consulta`). Causa: las filas de un calendario con una fila apartada por 3.A declaraban `COMPLETA`. Corregido en `ad55c61`.

@@ -412,6 +412,8 @@ pub struct LectorHistoria {
     /// Varias pestañas: historias que otras pestañas pueden tomar de esta parte, y cuántas tomaron.
     ayuda: Option<(std::sync::Arc<AyudaHistoria>, usize)>,
     leidas_por_otra_pestana: u64,
+    /// Causas (tribunal, causa) de los ingresos de la consulta inicial del paquete; `None`: todas las del listado.
+    solo_causas: Option<BTreeSet<(String, String)>>,
 }
 
 impl LectorHistoria {
@@ -438,6 +440,7 @@ impl LectorHistoria {
             desfase,
             ayuda: None,
             leidas_por_otra_pestana: 0,
+            solo_causas: None,
         })
     }
 
@@ -558,6 +561,11 @@ impl LectorHistoria {
 
     /// `pagina`: los vínculos de historia de una página del listado y la lectura de cada causa nueva.
     #[allow(clippy::too_many_arguments)]
+    /// Lee solo la historia de las causas de estos ingresos (los de la consulta inicial del paquete).
+    pub(super) fn solo_causas(&mut self, ingresos: &BTreeSet<super::bitacoras::Ingreso>) {
+        self.solo_causas = Some(ingresos.iter().map(|(t, c, _)| (t.clone(), c.clone())).collect());
+    }
+
     pub fn pagina(
         &mut self,
         conexion: &dyn Conexion,
@@ -574,7 +582,11 @@ impl LectorHistoria {
         let resultado = (|| -> Result<(), String> {
             let filas = super::vinculos::extraer(listado, &seleccion)?;
             let mut pendientes = Vec::new();
-            for v in filas.iter().filter(|v| !v.rit_enlace.is_empty()) {
+            let propia = |v: &super::vinculos::Vinculo| {
+                v.causa.is_empty() || self.solo_causas.as_ref().is_none_or(|s| s.contains(&(tribunal.to_string(), v.causa.clone())))
+            };
+            let filas: Vec<_> = filas.iter().filter(|v| !v.rit_enlace.is_empty() && propia(v)).collect();
+            for v in filas {
                 let fila = v.historia_python();
                 let clave = format!("RUS|{tribunal}|{}", fila["causa_id"].as_str().unwrap_or(""));
                 let mut vinculo = fila.clone();

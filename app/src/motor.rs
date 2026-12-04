@@ -1010,12 +1010,56 @@ mod tests {
         let hoja2 = Some(hoy + chrono::Duration::days(10));
         let mut cfg = Config::default();
         let r = evaluar(&cfg, Mode::Cumplimiento, &f, hoy, &Prepaso::default(), 0, hoja2);
-        assert!(r.observacion.contains("Medida próxima a vencer"), "{}", r.observacion);
+        assert!(r.observacion.contains("la medida se encuentra próxima a vencer"), "{}", r.observacion);
         assert!(!r.observacion.contains("Próximo informe"), "{}", r.observacion);
         assert!(r.eventos.iter().any(|e| e == "CUMPLIMIENTO.C10_HOJA2"));
         cfg.redaccion_registro = false;
         let python = evaluar(&cfg, Mode::Cumplimiento, &f, hoy, &Prepaso::default(), 0, hoja2);
         assert!(python.observacion.contains("Próximo informe de avance de AFT el FARO LAJA"), "{}", python.observacion);
+    }
+
+    /// R9 (04-dic-2026): con la redacción del registro, la medida vencida y la por vencer (45 días) dicen el correo al
+    /// Tribunal con la fecha de egreso y preparan la acción «medidas»; sin ella rige el texto de Flow Python.
+    #[test]
+    fn r9_medida_vencida_y_por_vencer_dicen_el_correo_al_tribunal() {
+        let cols = fila_cols(&["rit", "tribunal", "nombre", "programa", "egreso_proy", "dias_egresar", "dias_cumpl"]);
+        let hoy = NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
+        let fila = |egreso: NaiveDate, dias: f64| vec![
+            Cell::Text("X-1-2099".into()),
+            Cell::Text("Juzgado de Letras de Laja".into()),
+            Cell::Text("Persona Ficticia".into()),
+            Cell::Text("AFT el Faro LAJA".into()),
+            Cell::Date(egreso),
+            Cell::Number(dias),
+            Cell::Number(200.0),
+        ];
+        let mut cfg = Config::default();
+        let casos = [
+            (hoy - chrono::Duration::days(3), -3.0, "CUMPLIMIENTO.C04_VENCIDA",
+                "Se remite correo electrónico al Tribunal informando que la medida se encuentra vencida en RUS desde el 1 de diciembre de 2026.",
+                "Medida vencida en RUS desde el 1 de diciembre de 2026."),
+            (hoy + chrono::Duration::days(45), 45.0, "CUMPLIMIENTO.C05_POR_VENCER",
+                "Se remite correo electrónico al Tribunal a fin de informar que la medida se encuentra próxima a vencer en RUS el 18 de enero de 2027.",
+                "Medida próxima a vencer en RUS el 18 de enero de 2027."),
+        ];
+        for (egreso, dias, regla, registro, python) in casos {
+            let vals = fila(egreso, dias);
+            let f = Fila { values: &vals, cols: &cols };
+            cfg.redaccion_registro = true;
+            let r = evaluar(&cfg, Mode::Cumplimiento, &f, hoy, &Prepaso::default(), 0, None);
+            assert!(r.observacion.contains(registro), "{}", r.observacion);
+            assert!(r.eventos.iter().any(|e| e == regla), "{:?}", r.eventos);
+            assert!(acciones(&r.eventos, None, hoy).contains(&"medidas"));
+            cfg.redaccion_registro = false;
+            let p = evaluar(&cfg, Mode::Cumplimiento, &f, hoy, &Prepaso::default(), 0, None);
+            assert!(p.observacion.contains(python) && !p.observacion.contains("correo"), "{}", p.observacion);
+        }
+        // Un texto editado por el usuario sigue mandando sobre el del registro.
+        cfg.redaccion_registro = true;
+        cfg.textos.insert("CUMPLIMIENTO.C04_VENCIDA".into(), "Vencida el {FECHA_EGRESO_PROYECTADO}.".into());
+        let vals = fila(hoy - chrono::Duration::days(3), -3.0);
+        let r = evaluar(&cfg, Mode::Cumplimiento, &Fila { values: &vals, cols: &cols }, hoy, &Prepaso::default(), 0, None);
+        assert!(r.observacion.contains("Vencida el 1 de diciembre de 2026."), "{}", r.observacion);
     }
 
     #[test]

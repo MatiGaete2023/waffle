@@ -197,6 +197,8 @@ pub fn construir(raiz: &Path, desenlace: &Result<(), String>, duracion: std::tim
         "fase_bitacoras": {
             "partes": partes.len(),
             "registros": suma(&|p| p["registros"].as_u64()),
+            // Filas del listado de bitácoras de ingresos ajenos a la consulta inicial: no se leyeron.
+            "filas_fuera_de_seleccion": suma(&|p| p["sesion"]["filas_fuera_de_seleccion"].as_u64()),
             "historias_html": suma(&|p| p["historias"]["html"].as_u64()),
             "lecturas_lentas_4s": suma(&|p| p["sesion"]["lecturas_bitacoras_calendario_historico"]["lentas_4s"].as_u64())
                 + suma(&|p| p["sesion"]["lecturas_historia"]["lentas_4s"].as_u64()),

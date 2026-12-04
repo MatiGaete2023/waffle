@@ -16,6 +16,15 @@ Una entrada por encargo, de diez líneas como máximo, la más reciente arriba:
 
 No se copian salidas completas ni listas de mutaciones: la prueba afirma sus conteos y la CI del commit es la evidencia.
 
+## 2026-12-04 · Bitácoras solo de la consulta inicial, pesos CSMP y R9
+
+- Pedido del usuario tras una corrida CSMP de 2 pestañas: 966 bitácoras leídas y 280 conservadas; todas las partes pesaban 25.
+- `flujo_paquete::ingresos_consulta_inicial` y `bitacoras::Opciones::solo_ingresos`: la Fase 2 solo lee filas de ingresos verificados de la Fase 1; `historia` filtra por causa. Telemetría `filas_fuera_de_seleccion`.
+- `planificar_unidades`: con otro filtro de medidas suma registros y omite las partes sin resultados.
+- R9: `config::TEXTOS_REGISTRO` (vencida y por vencer con correo al Tribunal) bajo la redacción del registro; `cronologia` no los reitera.
+- Pruebas: `solo_se_leen_los_ingresos_de_la_consulta_inicial`, `r9_medida_vencida_y_por_vencer_dicen_el_correo_al_tribunal`, pesos en `planificador_lpt_reparte_17_tribunales…`, corpus Paquete B con R9.
+- Pendiente: CI con `entrega=true` y nueva corrida real del usuario.
+
 ## 2026-12-03 · Historia compartida entre pestañas
 
 - Cambió: `historia.rs` (`AyudaHistoria`: oferta por página, la dueña toma del frente y las otras del final; recoge las ajenas y vuelve a pedir las fallidas), `bitacoras.rs` (opción `ayuda_historia` y pares de la página), `flujo_paquete.rs` (pestañas libres repiten la búsqueda y piden `history_open`; telemetría `historia_ayuda`) y `telemetria.rs`.

@@ -157,6 +157,7 @@ En este orden, salvo que el usuario indique otro:
   - **R5:** texto vigente en lugar de reiterar, solo para «Medida revisada, sin observaciones.» y para la derivación sin seguimiento.
   - **R6:** nombre del programa en tipo título.
   - R7 y R8: sin cambio.
+  - **R9 (4-dic):** medida vencida: «Se remite correo electrónico al Tribunal informando que la medida se encuentra vencida en RUS desde el {FECHA_EGRESO_PROYECTADO}.»; por vencer (45 días): «Se remite correo electrónico al Tribunal a fin de informar que la medida se encuentra próxima a vencer en RUS el {FECHA_EGRESO_PROYECTADO}.». Acompañan la acción «medidas» (correo y registro de medidas vencidas y por vencer) y no se reiteran. «Vence hoy» conserva su texto.
 - **D-1 (23-nov):** R6 conserva el guion del nombre de origen («Ciudad del Niño - Mulchén»).
 - **D-2 (23-nov):** `keep_filters` solo en Seguimiento y Litigantes, como Python.
 - **D-3 (23-nov):** se conserva el mensaje de Rust ante un XML 2003 con entidad externa.

@@ -4478,7 +4478,7 @@ impl App {
                     let k = self.texto_sel.clone();
                     let mut t = self.cfg.texto(&k);
                     if ui.add(egui::TextEdit::multiline(&mut t).desired_rows(5).desired_width(f32::INFINITY)).changed() {
-                        if t == config::texto_base(&k) {
+                        if t == self.cfg.texto_vigente(&k) {
                             self.cfg.textos.remove(&k);
                         } else {
                             self.cfg.textos.insert(k.clone(), t);

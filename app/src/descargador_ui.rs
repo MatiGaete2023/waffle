@@ -2026,6 +2026,7 @@ impl Descargador {
                                 reutilizar: self.ejecucion.contexto.reutilizar,
                                 reutilizar_horas: self.ejecucion.contexto.reutilizar_horas,
                                 rapido: self.ejecucion.contexto.rapido,
+                                solo_ingresos: None,
                             };
                             ui.add_enabled_ui(!self.piloto.activo() && self.conjunta.recepcion.is_none(), |ui| {
                                 self.ejecucion.mostrar(

@@ -51,7 +51,14 @@ pub struct Opciones {
     pub historia_anterior: Option<PathBuf>,
     /// Varias pestañas: historias de esta parte que pueden tomar las pestañas libres (y el número de la parte).
     pub ayuda_historia: Option<(std::sync::Arc<super::historia::AyudaHistoria>, usize)>,
+    /// Ingresos (tribunal, causa, ingreso) con vínculo verificado en la consulta inicial del paquete. Las filas del
+    /// listado ajenas a ellos no se leen (bitácora, calendario, histórico ni historia): el paquete las descartaría.
+    /// `None` lee todas las filas.
+    pub solo_ingresos: Option<std::sync::Arc<BTreeSet<Ingreso>>>,
 }
+
+/// Identidad remota de un ingreso: (tribunal, causa, ingreso).
+pub type Ingreso = (String, String, String);
 
 impl Default for Opciones {
     fn default() -> Self {
@@ -67,6 +74,7 @@ impl Default for Opciones {
             historia: None,
             historia_anterior: None,
             ayuda_historia: None,
+            solo_ingresos: None,
         }
     }
 }
@@ -249,6 +257,8 @@ struct Sesion<'a> {
     historico_tribunal: String,
     ahora: chrono::DateTime<chrono::FixedOffset>,
     historia: Option<super::historia::LectorHistoria>,
+    /// Ingresos de la consulta inicial que se leen (`Opciones::solo_ingresos`); `None`: todas las filas.
+    solo_ingresos: Option<std::sync::Arc<BTreeSet<Ingreso>>>,
     /// `emit` de `DiaryRunner`: `query`, `diary_progress` y `warning` para la interfaz (E-Q7).
     avance: Avance<'a>,
 }
@@ -484,8 +494,12 @@ pub fn ejecutar_tramo(
             )?),
             None => None,
         },
+        solo_ingresos: opciones.solo_ingresos.clone(),
         avance,
     };
+    if let (Some(h), Some(solo)) = (s.historia.as_mut(), opciones.solo_ingresos.as_deref()) {
+        h.solo_causas(solo);
+    }
     s.persistir(false)?;
     let mut bloqueado = false;
     let corrida = (|| -> Result<(), Detencion> {
@@ -728,13 +742,28 @@ fn enumerar(
             if control != pagina.registros {
                 return Err(Detencion::Consulta("El control de filas no coincide con el listado validado.".into()));
             }
+            // Filas de ingresos de la consulta inicial; las de otro ingreso verificado no se leen y quedan contadas en la
+            // consulta. Una fila sin vínculo verificado sigue su camino (SIN_VINCULO, sin lectura): su ingreso no se sabe.
+            let propias: Vec<bool> = filas.iter().map(|v| s.solo_ingresos.as_ref().is_none_or(|solo| {
+                !v.bitacora_verificada || v.causa.is_empty() || v.ingreso.is_empty()
+                    || solo.contains(&(perfil.tribunal.clone(), v.causa.clone(), v.ingreso.clone()))
+            })).collect();
+            let ajenas = propias.iter().filter(|p| !**p).count() as u64;
+            if ajenas > 0 {
+                let previas = s.estado["consultas"][q]["fuera_de_seleccion"].as_u64().unwrap_or(0);
+                s.estado["consultas"][q]["fuera_de_seleccion"] = json!(previas + ajenas);
+            }
             for (pos, v) in filas.iter().enumerate() {
+                if !propias[pos] {
+                    continue;
+                }
                 let mut siguientes = Vec::new();
                 if s.rapido {
                     let mut comprobadas = BTreeSet::new();
                     comprobadas.insert((perfil.tribunal.clone(), v.causa.clone(), v.ingreso.clone()));
                     // No cruzar páginas, vínculos dudosos ni duplicados; el contexto DOM sigue siendo el mismo.
-                    for proxima in filas[pos + 1..].iter().take(3) {
+                    let proximas = filas[pos + 1..].iter().zip(&propias[pos + 1..]).filter(|(_, p)| **p).map(|(f, _)| f);
+                    for proxima in proximas.take(3) {
                         if proxima.tribunal != perfil.tribunal || !proxima.bitacora_verificada || proxima.causa.is_empty() || proxima.ingreso.is_empty()
                             || vistos.contains(&(perfil.tribunal.clone(), proxima.causa.clone(), proxima.ingreso.clone()))
                             || !comprobadas.insert((perfil.tribunal.clone(), proxima.causa.clone(), proxima.ingreso.clone())) { break; }
@@ -956,6 +985,8 @@ fn escribir_telemetria(s: &Sesion<'_>, estado: &str, duracion: Duration, opcione
         "duracion_s": (duracion.as_secs_f64() * 10.0).round() / 10.0,
         "consultas": s.estado["consultas"].as_array().map_or(0, Vec::len),
         "registros": registros.len(),
+        "filas_fuera_de_seleccion": s.estado["consultas"].as_array().into_iter().flatten()
+            .filter_map(|c| c["fuera_de_seleccion"].as_u64()).sum::<u64>(),
         "registros_por_estado": contar(&|r| &r["estado"]),
         "calendarios_por_estado": contar(&|r| &r["calendario_lectura"]["estado"]),
         "historicos_por_estado": contar(&|r| &r["historico_lectura"]["estado"]),
@@ -1848,7 +1879,7 @@ mod tests {
                 aperturas: 0, fallas_seguidas: 0, cancelar: &cancelar, control_pausa: Cell::new(PausaAdaptativa::nueva(Duration::ZERO, Rapido::default())), rapido,
                 prefetched: VecDeque::new(), previos: Vec::new(), antiguos: BTreeMap::new(), ajenas: BTreeMap::new(), base_ajenas: PathBuf::new(), calendarios: false, historico: false,
                 historicos: None, historicos_fallidos: 0, historico_suspendido: false, historico_tribunal: String::new(), ahora: chrono::DateTime::parse_from_rfc3339(caso["ahora"].as_str().unwrap()).unwrap(), historia: None,
-                avance: &|_, _| {}, ultimo_guardado: std::time::Instant::now() };
+                solo_ingresos: None, avance: &|_, _| {}, ultimo_guardado: std::time::Instant::now() };
             assert!(abrir(&mut s, 0, &params[0], &params[1..]).is_ok());
             if rapido { assert_eq!(s.prefetched.len(), 1); assert_eq!(guion.pedidos.borrow().len(), 2); }
             assert!(abrir(&mut s, 1, &params[1], &[]).is_ok());
