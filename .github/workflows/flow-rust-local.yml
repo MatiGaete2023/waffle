@@ -2,9 +2,10 @@ name: Flow Rust local · Windows
 
 on:
   push:
-    # Las ramas de agentes en paralelo (`estudio/agente-*`) también validan; el coordinador las integra a la rama principal.
-    branches: [estudio/paridad-python-rust-20261119, 'estudio/agente-**']
-    paths: [app/**, rust/**, installer/**, tools/**, descargador/**, descargador_lite/**, src/**, tests/**, .github/workflows/flow-rust-local.yml]
+    # Las ramas de agentes en paralelo (`estudio/agente-*`) y las de integración (`estudio/integracion-*`) también validan;
+    # el coordinador las integra a la rama principal.
+    branches: [estudio/paridad-python-rust-20261119, 'estudio/agente-**', 'estudio/integracion-**']
+    paths: [app/**, rust/**, crates/**, residencia/**, contracts/**, installer/**, tools/**, descargador/**, descargador_lite/**, src/**, tests/**, .github/workflows/flow-rust-local.yml]
   workflow_dispatch:
     inputs:
       entrega:
@@ -32,6 +33,12 @@ jobs:
           workspaces: app
       - name: Probar la aplicación (oráculos con datos versionados incluidos)
         run: cargo test --manifest-path app/Cargo.toml --locked --all-targets
+      # El crate compartido tiene su propio Cargo.lock: `app/Cargo.toml` no ejecuta sus pruebas.
+      - name: Probar el crate compartido flow-csmp
+        run: cargo test --manifest-path crates/flow-csmp/Cargo.toml --locked
+      # Residencia consume `flow_csmp::revision`: un cambio en el crate se valida también aquí.
+      - name: Probar Residencia (consumidor de flow-csmp)
+        run: cargo test --manifest-path residencia/Cargo.toml --locked
       - name: Verificadores estáticos
         run: |
           python3 tools/check_real_ids.py app/src app/qa app/tests/datos installer tools
@@ -91,6 +98,8 @@ jobs:
             rust
       - name: Probar la aplicación desde app
         run: cargo test --manifest-path app/Cargo.toml --locked --all-targets
+      - name: Probar el crate compartido flow-csmp
+        run: cargo test --manifest-path crates/flow-csmp/Cargo.toml --locked
       - name: E-R0 · Meta 4 y Anonimizador reutilizados (sus pruebas con las características de app/)
         shell: pwsh
         run: |

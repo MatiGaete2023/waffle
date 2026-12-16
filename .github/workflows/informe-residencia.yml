@@ -2,8 +2,9 @@ name: Informe de Residencia · Windows
 
 on:
   push:
-    branches: [Residencia]
-    paths: [residencia/**, app/**, rust/**, contracts/**, .github/workflows/informe-residencia.yml]
+    branches: [Residencia, 'estudio/integracion-**', 'estudio/agente-**']
+    # `crates/**`: Residencia depende de flow-csmp por ruta; un cambio del crate debe probarla.
+    paths: [residencia/**, crates/**, app/**, rust/**, contracts/**, .github/workflows/informe-residencia.yml]
   workflow_dispatch:
 
 permissions:
