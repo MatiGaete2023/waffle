@@ -416,6 +416,8 @@ pub struct App {
     proyectos: Vec<Proyecto>,
     psel: Option<usize>,
     solo_sel_res: bool,
+    /// U02: fecha masiva de los proyectos que escribe la persona (dd/mm/aaaa).
+    fecha_res_txt: String,
     formato_word: FormatoWord,
     // resultados
     productos: Vec<Producto>,
@@ -527,6 +529,7 @@ impl App {
             proyectos: vec![],
             psel: None,
             solo_sel_res: false,
+            fecha_res_txt: String::new(),
             formato_word: FormatoWord::PorProyecto,
             productos: vec![],
             nuevo_prog: String::new(),
@@ -3643,6 +3646,33 @@ impl App {
                 ui.radio_value(&mut self.formato_word, FormatoWord::PorProyecto, "Un .docx por proyecto");
                 ui.radio_value(&mut self.formato_word, FormatoWord::PorTribunal, "Un .docx por tribunal");
             });
+            // U02: una fecha para todos los proyectos incluidos; la edición individual sigue disponible.
+            if self.fecha_res_txt.is_empty() {
+                if let Some(d) = self.work.as_ref().and_then(|w| w.preparados.fecha_resoluciones) {
+                    self.fecha_res_txt = d.format("%d/%m/%Y").to_string();
+                }
+            }
+            let mut aplicar_fecha = None;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Fecha de los proyectos:").color(p.muted));
+                ui.add(egui::TextEdit::singleline(&mut self.fecha_res_txt).desired_width(88.0).hint_text("dd/mm/aaaa"));
+                let fecha = parse_date_text(&self.fecha_res_txt);
+                let n = self.proyectos.iter().filter(|x| x.incluir).count();
+                if ui.add_enabled(fecha.is_some() && n > 0, egui::Button::new(format!("Aplicar a los proyectos incluidos ({n})"))).clicked() {
+                    aplicar_fecha = fecha;
+                }
+            });
+            if let Some(d) = aplicar_fecha {
+                if let Some(w) = self.work.as_mut() {
+                    w.preparados.fecha_resoluciones = Some(d);
+                }
+                let (n, laja) = productos::aplicar_fecha_masiva(&mut self.proyectos, d);
+                self.marcar_sucio();
+                self.aviso(format!("Fecha {} aplicada a {n} proyecto(s).", d.format("%d/%m/%Y")), false);
+                if laja > 0 {
+                    self.aviso(format!("{laja} proyecto(s) de Laja no usan {{{{FECHA}}}}: su fecha va en el pie de firma."), false);
+                }
+            }
             ui.label(
                 RichText::new("Plantillas propias: deja TRIBUNAL_TIPO.docx (por ejemplo TOME_PC_IE.docx) en la carpeta de plantillas (Ajustes), con {{RIT}}, {{NOMBRE}}, {{RUT}}, {{PROGRAMA}}, {{FECHA}}, {{FECHA_RESOLUCION}}, {{DURACION}} y {{NOMENCLATURA}}.")
                     .size(12.0)

@@ -30,6 +30,9 @@ pub struct Preparados {
     pub borradores: Vec<Borrador>,
     pub proyectos: Vec<Proyecto>,
     pub recibos: BTreeMap<String, Recibo>,
+    /// U02: fecha elegida para los proyectos de resolución ({{FECHA}}); `None` = hoy. Sobrevive a «Preparar» y a la sesión.
+    #[serde(default)]
+    pub fecha_resoluciones: Option<chrono::NaiveDate>,
 }
 
 fn sha(v: &serde_json::Value) -> String {

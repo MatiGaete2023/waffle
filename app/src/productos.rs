@@ -907,9 +907,12 @@ pub fn variables_proyecto(w: &Trabajo, ids: &[usize], tipo: &str, nomenclatura: 
         });
         lista_y(&p)
     });
-    vars.insert("FECHA".into(), fecha_en_palabras(crate::util::hoy()));
+    // U02: la fecha masiva elegida para las resoluciones, o hoy.
+    vars.insert("FECHA".into(), fecha_en_palabras(w.preparados.fecha_resoluciones.unwrap_or_else(crate::util::hoy)));
     let mut fechas: Vec<String> = Vec::new();
-    for f in regs.iter().filter_map(|r| w.date(r, "resolucion")).map(fecha_en_palabras) {
+    // U06 (decisión del propietario): la fecha de la resolución que se cita en el cuerpo va en números («22 de diciembre
+    // de 2026»); {{FECHA}} sigue en palabras. Diferencia declarada frente a Flow Python.
+    for f in regs.iter().filter_map(|r| w.date(r, "resolucion")).map(crate::util::fecha_es) {
         if !fechas.contains(&f) {
             fechas.push(f);
         }
@@ -943,6 +946,19 @@ pub fn variables_proyecto(w: &Trabajo, ids: &[usize], tipo: &str, nomenclatura: 
     vars.insert("_VARIOS_PROGRAMAS".into(), marca(programas.len() > 1));
     vars.insert("_VARIAS_FECHAS".into(), marca(fechas.len() > 1));
     vars
+}
+
+/// U02: escribe la fecha elegida en {{FECHA}} de los proyectos incluidos y conserva lo demás. Devuelve cuántos cambió y
+/// cuántos de ellos son de Laja (su matriz no usa {{FECHA}}: la fecha va en el pie de firma).
+pub fn aplicar_fecha_masiva(proyectos: &mut [Proyecto], fecha: NaiveDate) -> (usize, usize) {
+    let texto = fecha_en_palabras(fecha);
+    let (mut n, mut laja) = (0, 0);
+    for p in proyectos.iter_mut().filter(|p| p.incluir) {
+        p.vars.insert("FECHA".into(), texto.clone());
+        n += 1;
+        laja += usize::from(!plantilla_usa(&p.tribunal_clave, &p.tipo, "FECHA"));
+    }
+    (n, laja)
 }
 
 /// B3: al cambiar el tipo de un proyecto se recalculan sus variables; los valores que la persona editó se conservan
@@ -2470,6 +2486,31 @@ mod pruebas_word {
         assert!(crate::preparados::proyecto_obsoleto(&w, &Config::default(), &sellado));
     }
 
+    /// T10 (U02): la fecha masiva cambia {{FECHA}} solo en los incluidos, avisa los de Laja y sobrevive a «Preparar»
+    /// de nuevo y a la sesión.
+    #[test]
+    fn t10_fecha_masiva_de_los_proyectos() {
+        let (_candado, _perfil) = crate::prueba_entorno::perfil_aislado();
+        let d = NaiveDate::from_ymd_opt(2026, 12, 22).unwrap();
+        let mut ps = vec![proyecto("MULCHEN", "PC_IE", false), proyecto("LAJA", "PC_INFO", false), proyecto("TOME", "NOMENCL", false)];
+        ps[2].incluir = false;
+        let antes = ps[2].vars["FECHA"].clone();
+        assert_eq!(aplicar_fecha_masiva(&mut ps, d), (2, 1));
+        assert_eq!(ps[0].vars["FECHA"], "veintidós de diciembre de dos mil veintiséis");
+        assert_eq!(ps[2].vars["FECHA"], antes, "un proyecto no incluido no cambia");
+        assert_eq!(ps[0].vars["RIT"], "P-1-2099", "las demás variables se conservan");
+        // Persistida en Trabajo: «Preparar» de nuevo la usa, y vuelve con la sesión.
+        let mut w = caso_nomencl(vec![fila(2, "X-1-2099", vec!["PC_IE"], "")]);
+        w.preparados.fecha_resoluciones = Some(d);
+        let p = preparar_proyectos(&w, &Config::default(), false).remove(0);
+        assert_eq!(p.vars["FECHA"], "veintidós de diciembre de dos mil veintiséis");
+        let json = serde_json::to_string(&w.preparados).unwrap();
+        let vuelta: crate::preparados::Preparados = serde_json::from_str(&json).unwrap();
+        assert_eq!(vuelta.fecha_resoluciones, Some(d));
+        let antigua: crate::preparados::Preparados = serde_json::from_str(r#"{"borradores":[],"proyectos":[],"recibos":{}}"#).unwrap();
+        assert_eq!(antigua.fecha_resoluciones, None, "una sesión anterior sin la fecha carga y usa hoy");
+    }
+
     #[test]
     fn proyectos_mezclados_precedencia_por_fila_y_evidencia() {
         // Escenario de automatic_project_selections de Python: un caso con fechas resueltas por evidencia,
@@ -2795,7 +2836,16 @@ mod pruebas_word {
         }
     }
 
+    /// Diferencias declaradas frente a la referencia Python (tipo de proyecto, variable). Solo se ajusta ese valor en el
+    /// texto esperado; cualquier otra diferencia sigue fallando.
+    /// - U06 (decisión del propietario, 16-dic-2026): `FECHA_RESOLUCION` del cuerpo PC_IE (no Laja) en números.
+    const DIVERGENCIAS_WORD: &[(&str, &str)] = &[("PC_IE", "FECHA_RESOLUCION")];
+
     fn comparar_word_tribunal(datos: &serde_json::Value, caso: &serde_json::Value) -> Vec<String> {
+        comparar_word_tribunal_con(datos, caso, DIVERGENCIAS_WORD)
+    }
+
+    fn comparar_word_tribunal_con(datos: &serde_json::Value, caso: &serde_json::Value, divergencias: &[(&str, &str)]) -> Vec<String> {
         use crate::motor::Mode;
         let mut diffs = Vec::new();
         let cfg = Config::default();
@@ -2832,6 +2882,25 @@ mod pruebas_word {
             }
         }
         let ps = preparar_proyectos(&w, &cfg, false);
+        // Valor que Python escribe (en palabras) → valor de Rust, para cada divergencia declarada.
+        let mut reemplazos: Vec<(String, String)> = Vec::new();
+        for p in &ps {
+            for (tipo, var) in divergencias {
+                if p.tipo != *tipo || !plantilla_usa(&p.tribunal_clave, tipo, var) || *var != "FECHA_RESOLUCION" {
+                    continue;
+                }
+                let mut python: Vec<String> = Vec::new();
+                for f in p.registros.iter().filter_map(|&i| w.date(&w.registros[i], "resolucion")).map(fecha_en_palabras) {
+                    if !python.contains(&f) {
+                        python.push(f);
+                    }
+                }
+                let (antes, ahora) = (lista_y(&python), p.vars[*var].clone());
+                if !antes.is_empty() && antes != ahora {
+                    reemplazos.push((antes, ahora));
+                }
+            }
+        }
 
         let tmp = nueva_ruta_temporal("word_trib_oraculo");
         let dir_plantillas = tmp.join("plantillas");
@@ -2912,7 +2981,7 @@ mod pruebas_word {
                 .unwrap()
                 .iter()
                 .map(|v| ParrafoInspeccion {
-                    texto: v["texto"].as_str().unwrap().to_string(),
+                    texto: reemplazos.iter().fold(v["texto"].as_str().unwrap().to_string(), |t, (a, b)| t.replace(a, b)),
                     salto: v["salto"].as_bool().unwrap(),
                     num_id: v["num_id"].as_str().map(str::to_string),
                     ilvl: v["ilvl"].as_str().map(str::to_string),
@@ -2926,6 +2995,28 @@ mod pruebas_word {
         }
         let _ = std::fs::remove_dir_all(&tmp);
         diffs
+    }
+
+    /// T09 (U06): la divergencia declarada existe y es acotada. Sin la lista, el oráculo Python difiere justo en el
+    /// cuerpo de los casos PC_IE; con la lista coincide, y una alteración de otro párrafo se sigue detectando.
+    #[test]
+    fn divergencia_fecha_resolucion_explicita_y_acotada() {
+        let datos: serde_json::Value = serde_json::from_str(include_str!("../tests/datos/word_tribunal.json")).unwrap();
+        let hoy: NaiveDate = datos["hoy"].as_str().unwrap().parse().unwrap();
+        crate::util::HOY_FIJO.with(|c| c.set(Some(hoy)));
+        let casos = datos["casos"].as_array().unwrap();
+        let con_fecha: Vec<&serde_json::Value> = casos.iter().filter(|c| !comparar_word_tribunal_con(&datos, c, &[]).is_empty()).collect();
+        assert!(!con_fecha.is_empty(), "U06 debe cambiar al menos un caso PC_IE del oráculo");
+        for caso in &con_fecha {
+            let d = comparar_word_tribunal_con(&datos, caso, &[]);
+            assert!(d.iter().all(|x| x.contains("cuerpo distinto")), "{d:?}");
+            assert!(comparar_word_tribunal(&datos, caso).is_empty());
+        }
+        let mut alterado = (*con_fecha[0]).clone();
+        let trib = alterado["por_tribunal"].as_object().unwrap().keys().next().unwrap().clone();
+        alterado["por_tribunal"][&trib]["parrafos"][1]["texto"] = serde_json::json!("Párrafo alterado");
+        assert!(!comparar_word_tribunal(&datos, &alterado).is_empty(), "la lista de divergencias no oculta otras diferencias");
+        assert_eq!(crate::util::fecha_es(NaiveDate::from_ymd_opt(2026, 12, 22).unwrap()), "22 de diciembre de 2026");
     }
 
     #[test]
