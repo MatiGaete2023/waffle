@@ -31,6 +31,8 @@ pub enum Vista {
 pub(crate) const VISTAS: [(Vista, &str, &str); 10] = [
     (Vista::Descargador, "↓", "Descargador"),
     (Vista::Meta4, "📅", "Meta 4"),
+    // U11: Residencia junto a Meta 4 (ambas parten de paquetes del Descargador).
+    (Vista::Residencia, "⌂", "Residencia"),
     (Vista::Trabajo, "📋", "Trabajo"),
     (Vista::Correos, "✉", "Correos"),
     (Vista::Resoluciones, "⚖", "Resoluciones"),
@@ -38,7 +40,6 @@ pub(crate) const VISTAS: [(Vista, &str, &str); 10] = [
     (Vista::Contactos, "👥", "Contactos"),
     (Vista::Anonimizador, "🛡", "Anonimizador"),
     (Vista::Ajustes, "⚙", "Ajustes"),
-    (Vista::Residencia, "⌂", "Residencia"),
 ];
 
 pub struct Producto {
@@ -5471,6 +5472,15 @@ mod pruebas_interfaz {
             assert_eq!(umbrales_visibles(&harness), 16, "vaciar el buscador tras «{texto}» devuelve 16");
         }
         println!("D2_AJUSTES: umbrales 16, filtros {}, vacio 16", filtrados.join(" "));
+    }
+
+    #[test]
+    fn t17_residencia_va_junto_a_meta4() {
+        let orden: Vec<Vista> = VISTAS.iter().map(|v| v.0).collect();
+        let meta4 = orden.iter().position(|v| *v == Vista::Meta4).unwrap();
+        assert_eq!(orden[meta4 + 1], Vista::Residencia);
+        assert_eq!(orden.iter().filter(|v| **v == Vista::Residencia).count(), 1);
+        assert_eq!(orden.len(), 10, "todas las vistas siguen en la barra");
     }
 
     #[test]
