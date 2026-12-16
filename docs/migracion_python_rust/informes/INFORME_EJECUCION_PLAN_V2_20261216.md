@@ -26,7 +26,10 @@
   - `8868d60` informe final, ESTADO y registro · Coordinador
   - `a071278` E3 y contraste Python registrados; CI Linux sin Residencia · Coordinador
   - `9489d70` B11, la ruta escrita a mano debe existir · C
-  - el commit que agrega esta lista · Coordinador
+  - `09617c0` firma con todos los commits · Coordinador
+  - `2246957` B9 · B
+  - `466a05c` B9, `.gitattributes` binarios · B
+  - el commit que actualiza este informe por B9 · Coordinador
 
 ## Línea base y reglas
 
@@ -55,7 +58,7 @@
 | B7a paquete | U01 | Validado localmente | T13 (función y paquete del oráculo) |
 | B7b Trabajo/Excel | U01 | Validado localmente | T13: Trabajo, XLSX y plan iguales; `meses < 4`; paquete antiguo |
 | B8 actualizador | U13 | Validado localmente | T14; 10 pruebas del actualizador; instalador |
-| B9 íconos | U09 | **BLOQUEADO** | DP2: falta el diseño del ícono. No se inventó uno |
+| B9 íconos | U09 | Validado localmente; diseño provisional (DP2) | T18; el exe lleva el recurso de ícono enlazado (comprobado en el binario). Diseño según la recomendación de DP2 («motivo común, color por edición»), reemplazable con `tools/generar_iconos.py`. El instalador con `SetupIconFile` se compila en la CI de entrega (no hay Inno Setup local) |
 | B10 seis pestañas | U10 | Validado localmente | T15 con 1, 4 y 6 pestañas, caída de la 5 y de la 6, y límite global con puentes reales. Piloto SITFA: BLOQUEADO (DP5) |
 | B11 carpetas | U12 | Validado localmente | T16; inventario de escrituras en verde |
 | B12 navegación | U11 | Validado localmente | T17 y paleta |
@@ -155,7 +158,7 @@ La parte de T00 que dice «la CI se dispara en la rama» queda PENDIENTE.
    «Aplicar» mientras tanto. No se hizo desde esta sesión.
 2. **CA5 y publicación.** Elegir la rama y autorizar el push de `estudio/integracion-auditoria-v2-20261216`. Después,
    confirmar la CI: Linux, Windows, crate, Residencia y contraste Python.
-3. **DP2** (diseño del ícono), para desbloquear B9. **DP5** (piloto SITFA con 6 pestañas).
+3. **DP2**: aprobar o reemplazar el ícono provisional de B9 (Flow azul, Integral verde, «F» con onda). **DP5**: piloto SITFA con 6 pestañas.
 4. **Protocolo de aceptación §VII.8**, con respaldo previo. Avisar en las notas de la entrega (R10): los proyectos
    preparados antes de actualizar aparecen una vez «desactualizados», así que conviene generar antes los Word
    pendientes.

@@ -597,7 +597,7 @@ E-R3 · Meta 4: contraste ampliado (`92ab9c1`, CI Windows verde, run 45656558813
 - Pruebas locales: `probar_app.sh todo` 151 + 166 + 4; `flow-meta4` y `flow-anonimo` en verde; verificadores aplicables en verde.
 - Pendiente: confirmar la CI; A7.3 `BLOQUEADO` hasta probar la captura en Chrome; `quick-xml` 0.42 fuera; SITFA real. Informe: `informes/CIERRE_DESCARGADOR_20261201.md`.
 
-## 2026-12-16 · Auditoría consolidada v2: B0–B12 (B9 bloqueado)
+## 2026-12-16 · Auditoría consolidada v2: B0–B12
 
 - Rama `estudio/integracion-auditoria-v2-20261216` desde `3478f30`; sin publicar (CA5), CI PENDIENTE.
 - B1 continuidad Excel sin sesión; B2 RES única; B3 nomenclatura por fila y CA1; B4 fechas; B5 saludo.
@@ -605,4 +605,5 @@ E-R3 · Meta 4: contraste ampliado (`92ab9c1`, CI Windows verde, run 45656558813
 - B10 seis pestañas con límite global; B11 carpetas; B12 Residencia junto a Meta 4; B0 CI.
 - Pruebas: T00–T20; `probar_app.sh todo` 171 + 190 + 4; crate 10; Residencia 84; verificadores en verde.
 - D08 reabierta (gana la edición humana); diferencias declaradas en el informe.
-- Pendiente: DP2 (B9), DP5, publicación y CI, mitigación U13 y acta del usuario.
+- B9 íconos con diseño provisional (DP2 por confirmar); Integral 2.13.3.
+- Pendiente: DP2, DP5, publicación y CI, mitigación U13 y acta del usuario.
