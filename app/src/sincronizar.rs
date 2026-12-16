@@ -1238,7 +1238,7 @@ mod pruebas {
         let casos: Vec<(Vec<Vec<Cell>>, &str, &str)> = vec![
             ({ let mut f = filas.clone(); f[1][c_id] = Cell::Text("ajeno".into()); f }, "identidades ajenas", "NURUS_ID_REGISTRO"),
             ({ let mut f = filas.clone(); f[2][c_id] = f[0][c_id].clone(); f }, "identidades duplicadas", "NURUS_ID_REGISTRO"),
-            ({ let mut f = filas.clone(); f[1][c_rit] = Cell::Text("X-99-2026".into()); f }, "Cambió la identidad", "rit"),
+            ({ let mut f = filas.clone(); f[1][c_rit] = Cell::Text("X-99-2099".into()); f }, "Cambió la identidad", "rit"),
             ({ let mut f = filas.clone(); f.truncate(2); f }, "Faltan registros", ""),
         ];
         for (copia, texto, campo) in casos {
