@@ -36,9 +36,6 @@ jobs:
       # El crate compartido tiene su propio Cargo.lock: `app/Cargo.toml` no ejecuta sus pruebas.
       - name: Probar el crate compartido flow-csmp
         run: cargo test --manifest-path crates/flow-csmp/Cargo.toml --locked
-      # Residencia consume `flow_csmp::revision`: un cambio en el crate se valida también aquí.
-      - name: Probar Residencia (consumidor de flow-csmp)
-        run: cargo test --manifest-path residencia/Cargo.toml --locked
       - name: Verificadores estáticos
         run: |
           python3 tools/check_real_ids.py app/src app/qa app/tests/datos installer tools

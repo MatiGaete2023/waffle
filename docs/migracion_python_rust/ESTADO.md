@@ -24,6 +24,12 @@ bloques están validados en local, no `HECHO`. Detalle, pruebas y diferencias de
 - **Entrega (U11, U13).**
   - Residencia va junto a Meta 4.
   - El actualizador solo anuncia entregas Release posteriores.
+- **Cambios que verá el usuario.**
+  - Al abrir un archivo sin sesión del corte de hoy, Trabajo retoma la sesión guardada con su corte y lo avisa
+    («Se recuperó tu trabajo del corte …»). Para usar otro corte, hay que cambiarlo y volver a abrir.
+  - Con varias sesiones de otros cortes, Trabajo pide elegir cuál retomar.
+  - Las filas automáticas muestran su tipo en RES del Excel.
+  - Trabajo se abre con Ctrl+4.
 - `BLOQUEADO`: íconos (DP2); piloto SITFA con 6 pestañas (DP5).
 - **Pendiente del usuario:**
   - Mover el exe viejo de `actualizaciones` a `aplicadas`.
@@ -60,7 +66,7 @@ Actualizado: 4 de diciembre de 2026. Este archivo es la única fuente del estado
 
 ## Descargador · varias pestañas
 
-En «1. Conexión y Alcance» → «Descarga con varias pestañas» se conectan hasta **cuatro** pestañas (principal + tres), cada una con su código. Usa la extensión Integral **2.13.1**.
+En «1. Conexión y Alcance» → «Descarga con varias pestañas» se conectan hasta **seis** pestañas (principal + cinco), cada una con su código; en bitácoras, el límite global es de 16 lecturas simultáneas (auditoría v2). Usa la extensión Integral **2.13.1**.
 
 - **Fase 1 · listados.** Seguimiento, Litigantes, Calendario de informes, Calendario de medidas y Carga se reparten por consultas completas; solo el tramo búsqueda → Excel se turna entre pestañas y un Excel ajeno se repite una vez. Una pestaña adicional que no responde al iniciar se espera 15 s y se excluye con aviso. Los listados con PDF o filtros adicionales van en la principal.
 - **Fase 2 · bitácoras, calendarios, historia e histórico.** «Consultar y crear paquete» arma una cola por peso (páginas de 100 filas) y cada pestaña toma la parte siguiente al quedar libre; si una pestaña cae, su tramo vuelve a la cola. Sin partes por tomar, una pestaña lee historias enteras de otra parte (historia compartida). Cada parte es un lote propio (`respaldo/bitacoras-parte-N`) y el paquete los une. «Retomar paquete…» retoma cada parte con lo ya leído.

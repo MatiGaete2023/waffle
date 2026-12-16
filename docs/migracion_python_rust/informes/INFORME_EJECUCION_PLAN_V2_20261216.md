@@ -65,8 +65,17 @@
   `ok=true`.
 - Verificadores en verde: `check_real_ids`, `check_contactos`, `verificar_textos_umbrales`, `inventario_escrituras`,
   `verificar_solo_lectura` (con autoprueba) y `verificar_referencia_python`.
-- **No ejecutados en local:** el contraste Python de bitácoras de la CI Windows y la regeneración de oráculos (los dos
-  necesitan la referencia Python instalada). Ver «Diferencias declaradas».
+- **Con la referencia Python** (venv en el scratchpad con `requirements/windows-py312.lock`; la referencia es el árbol
+  del repo, que `verificar_referencia_python` iguala a `be9d9aee`):
+  - `app/qa/generar_contexto_e3.py` y `esperado_contexto_e3.py` corrieron.
+  - `todo` con `FLOW_E3_PAQUETE`, `FLOW_E3_HISTORIA` y `FLOW_E3_ESPERADO` pasó: 171 + 198 + 4. Incluye
+    `a2_consignacion_p1_y_sesion`, `ui_trabajo_consigna_otro_programa_y_conserva`, los `contexto_e3_*` y el paquete C.
+    Solo quedan fuera `velocidad_20000` y `exporta_mismo_lote_de_python`, que la CI también omite.
+  - `app/qa/contrastar_bitacoras.py` pasó: 5 casos P2, 10 de V1 y legado, productos Excel y JSON iguales, e identidad
+    discrepante.
+- **No ejecutado en local:** la regeneración de oráculos de la CI. No se tocó `app/qa` ni `app/tests/datos`.
+- **Pruebas E3 (lectura estática).** Todas abren con el corte 19/10/2026, el mismo de la sesión que guarda la prueba de
+  UI. La recuperación por prefijo (D04, otro corte) no se activa entre ellas.
 
 ## T00 · conteo de los filtros (`-- <filtro> --list --include-ignored`, antes de B4)
 
@@ -95,6 +104,10 @@ La parte de T00 que dice «la CI se dispara en la rama» queda PENDIENTE.
   - Una sesión antigua con identificadores y sin base sigue a Python (conflicto en `NURUS_DECISIONES`). D03 rige sin
     sesión o al abrir el XLSX de Flow.
   - FECHA_OBS, TT y CC parten de una base vacía, porque Flow solo los escribe desde una edición humana.
+- **B2/U04 · diferencia frente a Python.**
+  - En filas automáticas, el XLSX nuevo y la copia preservada escriben en RES el primer tipo efectivo del motor.
+  - `NURUS_DECISIONES` lleva `resolution="auto"` con la misma `resolution_cell`.
+  - Python deja RES vacía. Una copia de Flow abierta en Python verá RES con un tipo.
 - **B2.** En un `auto` estructurado, `resolution_cell` es la sugerencia. `equivalente` la normaliza a vacío, así que
   una copia de Python (celda vacía) y una de Flow (con la sugerencia) son la misma decisión.
 - **B3/CA1.** El bloqueo de proyectos con `{{…}}` o sin NOMENCLATURA está en `generar_word_formato`, la ruta del
@@ -119,6 +132,15 @@ La parte de T00 que dice «la CI se dispara en la rama» queda PENDIENTE.
     «Aplicar de todos modos…».
   - Existe una opción explícita de desarrollo.
   - El ejecutable anterior (`da7bc6b`) sigue anunciando cualquier huella distinta hasta que se instale el nuevo.
+  - **Consecuencias operativas (R6), para las notas de la entrega:**
+    - `canal` es el nombre de la rama. Cuando CA5 fije otra rama, la primera entrega de esa rama no se anunciará y
+      habrá que aplicarla desde Ajustes > Actualizaciones («Aplicar de todos modos…»).
+    - Las compilaciones Debug de la CI (sin `entrega=true`) nunca se anuncian, salvo con la opción de desarrollo.
+    - Una compilación local (secuencia 0) no ordena entregas.
+- **B0.** El job Linux prueba `flow-csmp`. Residencia corre en `informe-residencia.yml`, que ahora se dispara en ramas
+  de integración y de agente y con cambios en `crates/**`. Su paso Linux se retiró: nunca se ejecutó en Linux.
+- **D04, visible para el usuario.** Al abrir un archivo sin sesión del corte de hoy, Trabajo retoma la sesión guardada
+  con su corte y lo avisa. Con varias sesiones, pide elegir. Queda anotado en ESTADO.
 - **B10.** Límite global 16 = 4 × 4. Con 6 pestañas son 2 lecturas por pestaña (12 en total). El respaldo sin
   `resumen.json` subdivide 3×2 en 6 partes.
 - **B12.** Los atajos Ctrl+número siguen el orden visual. Trabajo pasa de Ctrl+3 a Ctrl+4.
