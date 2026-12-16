@@ -23,7 +23,10 @@
   - `5a9afcc` B10 · C
   - `ef9e543` B5 · A
   - `64c069c` T04, RIT ficticio · A
-  - el commit que agrega este informe final, ESTADO y registro · Coordinador
+  - `8868d60` informe final, ESTADO y registro · Coordinador
+  - `a071278` E3 y contraste Python registrados; CI Linux sin Residencia · Coordinador
+  - `9489d70` B11, la ruta escrita a mano debe existir · C
+  - el commit que agrega esta lista · Coordinador
 
 ## Línea base y reglas
 
