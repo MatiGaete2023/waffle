@@ -599,11 +599,11 @@ E-R3 · Meta 4: contraste ampliado (`92ab9c1`, CI Windows verde, run 45656558813
 
 ## 2026-12-16 · Auditoría consolidada v2: B0–B12
 
-- Rama `estudio/integracion-auditoria-v2-20261216` desde `3478f30`; sin publicar (CA5), CI PENDIENTE.
+- Rama `estudio/integracion-auditoria-v2-20261216` desde `3478f30`, publicada; CI 49932642817 y Residencia 49932642986 en verde (`f7b5306`).
 - B1 continuidad Excel sin sesión; B2 RES única; B3 nomenclatura por fila y CA1; B4 fechas; B5 saludo.
 - B6 evidencia Centro (crate y Residencia); B7 última observación del Centro; B8 entregas ordenables.
 - B10 seis pestañas con límite global; B11 carpetas; B12 Residencia junto a Meta 4; B0 CI.
 - Pruebas: T00–T20; `probar_app.sh todo` 171 + 190 + 4; crate 10; Residencia 84; verificadores en verde.
 - D08 reabierta (gana la edición humana); diferencias declaradas en el informe.
 - B9 íconos con diseño provisional (DP2 por confirmar); Integral 2.13.3.
-- Pendiente: DP2, DP5, publicación y CI, mitigación U13 y acta del usuario.
+- Pendiente: DP2, DP5, entrega `entrega=true`, mitigación U13 y acta del usuario.

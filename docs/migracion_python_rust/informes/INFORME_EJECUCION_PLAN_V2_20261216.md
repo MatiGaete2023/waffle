@@ -6,7 +6,7 @@
 - Herramienta y modelo: Claude Code · Claude Opus 5.5.
 - Identidad git: `Claude Code <noreply@anthropic.com>`, configurada solo en este clon.
 - Clon: `Repo\waffle-impl` (desde `MatiGaete2023/waffle`).
-- Rama: `estudio/integracion-auditoria-v2-20261216`, creada desde `3478f30`. **No publicada** (ver CA5).
+- Rama: `estudio/integracion-auditoria-v2-20261216`, creada desde `3478f30`. Publicada con autorización del propietario (CA5: rama nueva desde la de integración). CI [49932642817](https://github.com/MatiGaete2023/waffle/actions/runs/49932642817) (Linux y Windows) y Residencia [49932642986](https://github.com/MatiGaete2023/waffle/actions/runs/49932642986) en verde sobre `f7b5306`.
 - Commits de esta sesión:
   - `a5042c8` B0 · Coordinador
   - `a46264a` B1 · A
@@ -29,7 +29,9 @@
   - `09617c0` firma con todos los commits · Coordinador
   - `2246957` B9 · B
   - `466a05c` B9, `.gitattributes` binarios · B
-  - el commit que actualiza este informe por B9 · Coordinador
+  - `d52bc3d` informe por B9 · Coordinador
+  - `f7b5306` CI: Residencia con `standalone`; T02 omitida en el runner sin Excel · Coordinador
+  - el commit que registra la CI en verde · Coordinador
 
 ## Línea base y reglas
 
@@ -44,24 +46,24 @@
 
 ## Estado por bloque
 
-«Validado localmente» significa que pasaron V1 y V2. HECHO exige además CI en verde: queda **PENDIENTE** hasta publicar.
+`HECHO` = commit con CI en verde (CI [49932642817](https://github.com/MatiGaete2023/waffle/actions/runs/49932642817) (Linux y Windows) y Residencia [49932642986](https://github.com/MatiGaete2023/waffle/actions/runs/49932642986) en verde sobre `f7b5306`). La aceptación (§VII.8) es del propietario.
 
 | Bloque | U | Estado | Evidencia |
 |---|---|---|---|
-| B0 CI | — | Implementado; CI PENDIENTE | Workflows con `estudio/integracion-**`, `crates/**` y `residencia/**`; pasos del crate y de Residencia; T00 abajo |
-| B1 Excel↔Trabajo | U03, U14 | Validado localmente | T01 falló antes del cambio. Pasan T02 (Excel COM real sobre un consolidado sintético), T03, T04, T05, T06 y T20. Paridad sync 38/38 |
-| B2 RES única | U04 | Validado localmente | T07; paridad sync 38/38 |
-| B3 nomenclatura | U05 (CA1) | Validado localmente | T08; pruebas de nomenclatura existentes en verde |
-| B4 fechas | U02, U06 | Validado localmente | T09 (lista explícita de divergencias más mutación), T10 |
-| B5 saludo | U07 | Validado localmente | T11; verificador de textos en verde |
-| B6 evidencia Centro | U08 | Validado localmente | T12 en el crate, V1 y V2 (la mutación falla). Residencia 84/84 |
-| B7a paquete | U01 | Validado localmente | T13 (función y paquete del oráculo) |
-| B7b Trabajo/Excel | U01 | Validado localmente | T13: Trabajo, XLSX y plan iguales; `meses < 4`; paquete antiguo |
-| B8 actualizador | U13 | Validado localmente | T14; 10 pruebas del actualizador; instalador |
-| B9 íconos | U09 | Validado localmente; diseño provisional (DP2) | T18; el exe lleva el recurso de ícono enlazado (comprobado en el binario). Diseño según la recomendación de DP2 («motivo común, color por edición»), reemplazable con `tools/generar_iconos.py`. El instalador con `SetupIconFile` se compila en la CI de entrega (no hay Inno Setup local) |
-| B10 seis pestañas | U10 | Validado localmente | T15 con 1, 4 y 6 pestañas, caída de la 5 y de la 6, y límite global con puentes reales. Piloto SITFA: BLOQUEADO (DP5) |
-| B11 carpetas | U12 | Validado localmente | T16; inventario de escrituras en verde |
-| B12 navegación | U11 | Validado localmente | T17 y paleta |
+| B0 CI | — | `HECHO` | Workflows con `estudio/integracion-**`, `crates/**` y `residencia/**`; pasos del crate y de Residencia; T00 abajo |
+| B1 Excel↔Trabajo | U03, U14 | `HECHO` | T01 falló antes del cambio. Pasan T02 (Excel COM real sobre un consolidado sintético), T03, T04, T05, T06 y T20. Paridad sync 38/38 |
+| B2 RES única | U04 | `HECHO` | T07; paridad sync 38/38 |
+| B3 nomenclatura | U05 (CA1) | `HECHO` | T08; pruebas de nomenclatura existentes en verde |
+| B4 fechas | U02, U06 | `HECHO` | T09 (lista explícita de divergencias más mutación), T10 |
+| B5 saludo | U07 | `HECHO` | T11; verificador de textos en verde |
+| B6 evidencia Centro | U08 | `HECHO` | T12 en el crate, V1 y V2 (la mutación falla). Residencia 84/84 |
+| B7a paquete | U01 | `HECHO` | T13 (función y paquete del oráculo) |
+| B7b Trabajo/Excel | U01 | `HECHO` | T13: Trabajo, XLSX y plan iguales; `meses < 4`; paquete antiguo |
+| B8 actualizador | U13 | `HECHO` | T14; 10 pruebas del actualizador; instalador |
+| B9 íconos | U09 | `HECHO`; diseño provisional (DP2) | T18; el exe lleva el recurso de ícono enlazado (comprobado en el binario). Diseño según la recomendación de DP2 («motivo común, color por edición»), reemplazable con `tools/generar_iconos.py`. El instalador con `SetupIconFile` se compila en la CI de entrega (no hay Inno Setup local) |
+| B10 seis pestañas | U10 | `HECHO` | T15 con 1, 4 y 6 pestañas, caída de la 5 y de la 6, y límite global con puentes reales. Piloto SITFA: BLOQUEADO (DP5) |
+| B11 carpetas | U12 | `HECHO` | T16; inventario de escrituras en verde |
+| B12 navegación | U11 | `HECHO` | T17 y paleta |
 
 **T19 (regresión general, local).**
 - `tools/probar_app.sh todo` final: 171 (lib) + 190 (bin, incluidas las ignoradas y T02 con COM) + 4 (instalador).
@@ -95,7 +97,7 @@
 | crate `flow-csmp` / `residencia` | — | 10 / 94 (84 activas) |
 
 `producto_excel` selecciona 0 pruebas, así que no se usó como evidencia: T03, T07 y T20 lo cubren desde `sincronizar`.
-La parte de T00 que dice «la CI se dispara en la rama» queda PENDIENTE.
+La CI se disparó en la rama con los pasos del crate y de Residencia (T00 completa).
 
 ## Decisiones reabiertas y diferencias declaradas
 
@@ -156,7 +158,7 @@ La parte de T00 que dice «la CI se dispara en la rama» queda PENDIENTE.
 1. **Mitigación inmediata de U13 (B0).** Mover `flow_rust.exe` y `SHA256.txt` de
    `%LOCALAPPDATA%\FlowRust\actualizaciones` a su subcarpeta `aplicadas`, y revisar la «carpeta adicional». No pulsar
    «Aplicar» mientras tanto. No se hizo desde esta sesión.
-2. **CA5 y publicación.** Elegir la rama y autorizar el push de `estudio/integracion-auditoria-v2-20261216`. Después,
+2. ~~CA5 y publicación~~ (hecho: push autorizado; CI en verde). Queda: lanzar la entrega con `entrega=true` (workflow_dispatch) para el exe Release, el instalador con ícono y el `SHA256.txt` con secuencia. Elegir la rama y autorizar el push de `estudio/integracion-auditoria-v2-20261216`. Después,
    confirmar la CI: Linux, Windows, crate, Residencia y contraste Python.
 3. **DP2**: aprobar o reemplazar el ícono provisional de B9 (Flow azul, Integral verde, «F» con onda). **DP5**: piloto SITFA con 6 pestañas.
 4. **Protocolo de aceptación §VII.8**, con respaldo previo. Avisar en las notas de la entrega (R10): los proyectos

@@ -2,8 +2,7 @@
 
 ## Auditoría consolidada v2 · 16 de diciembre de 2026
 
-Rama `estudio/integracion-auditoria-v2-20261216` (desde `3478f30`). **Sin publicar**; la CI está PENDIENTE (CA5). Los
-bloques están validados en local, no `HECHO`. Detalle, pruebas y diferencias declaradas en el
+Rama `estudio/integracion-auditoria-v2-20261216` (desde `3478f30`), publicada. **`HECHO`**: CI [49932642817](https://github.com/MatiGaete2023/waffle/actions/runs/49932642817) (Linux y Windows) y Residencia [49932642986](https://github.com/MatiGaete2023/waffle/actions/runs/49932642986) en verde sobre `f7b5306`. Detalle, pruebas y diferencias declaradas en el
 [informe](informes/INFORME_EJECUCION_PLAN_V2_20261216.md).
 
 - **Excel↔Trabajo (U03, U14).** La copia guardada vuelve a cargarse otro día sin sesión. La identidad y la línea base
