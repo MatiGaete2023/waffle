@@ -688,7 +688,9 @@ fn fecha_evento(f: Fila<'_>) -> Option<NaiveDate> {
 fn es_gestion_centro(f: Fila<'_>) -> bool {
     f.get("identity_status") == "VERIFICADA"
         && matches!(f.get("scope"), "" | "INGRESO")
-        && (["text", "event_type", "author"].iter().any(|k| !f.get(k).trim().is_empty())
+        // B6: el autor cuenta solo si tiene contenido (no «---»); los demás criterios no cambian.
+        && (["text", "event_type"].iter().any(|k| !f.get(k).trim().is_empty())
+            || flow_rust::captura::revision::autor_centro_valido(f.get("author"))
             || (f.get("origin") == "CENTRO" && fecha_evento(f).is_some())
             || serde_json::from_str::<Value>(f.get("raw_json")).is_ok_and(|raw| {
                 ["Tipo Observación", "Etapa", "Fecha Centro", "Usuario Centro", "Observación Centro"]

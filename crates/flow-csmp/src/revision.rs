@@ -35,6 +35,49 @@ pub const MOTIVO_SIN_BITACORA: &str = "Sin bitácora asociada a una identidad ve
 pub const MOTIVO_ADVERTENCIAS: &str = "La lectura tiene advertencias o carece de evidencia válida de cobertura.";
 pub const MOTIVO_BITACORAS_OMITIDAS: &str = "Sin dato de bitácora: el paquete se descargó sin bitácoras.";
 
+/// Texto de la advertencia de lectura que solo afecta la respuesta del tribunal (`lecturas.rs`).
+pub const ADVERTENCIA_RESPUESTA: &str = "respuesta y fecha del tribunal no concuerdan";
+/// Código estable equivalente para paquetes nuevos.
+pub const CODIGO_TRIBUNAL_RESPUESTA: &str = "TRIBUNAL_RESPUESTA";
+
+/// B6 (D10): una advertencia es material salvo que solo diga que la respuesta y la fecha del tribunal no concuerdan.
+/// Las no materiales no anulan la existencia de observaciones del Centro; la ausencia sigue exigiendo cero
+/// advertencias. Se clasifica por el texto, así que los paquetes ya descargados se corrigen sin volver a descargar.
+pub fn advertencia_material(mensaje: &str) -> bool {
+    !(mensaje.contains(ADVERTENCIA_RESPUESTA) || mensaje.contains(CODIGO_TRIBUNAL_RESPUESTA))
+}
+
+/// B6 (D10): autor del Centro con contenido: no vacío y distinto de marcadores sin contenido («-», «---», «—»).
+pub fn autor_centro_valido(autor: &str) -> bool {
+    let t = autor.trim();
+    !t.is_empty() && !t.chars().all(|c| matches!(c, '-' | '—' | '–' | '_' | '.'))
+}
+
+/// Advertencias de bitácora de una consulta: cuántas hay y si alguna es material.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Advertencias {
+    pub total: usize,
+    pub material: bool,
+}
+
+impl Advertencias {
+    /// Hay advertencias y todas son de la respuesta del tribunal.
+    pub fn solo_respuesta(self) -> bool {
+        self.total > 0 && !self.material
+    }
+}
+
+/// Advertencias `BITACORA_ADVERTENCIA` por `query_id`, clasificadas por su mensaje.
+pub fn advertencias_por_consulta(captura: &Captura) -> HashMap<String, Advertencias> {
+    let mut m: HashMap<String, Advertencias> = HashMap::new();
+    for i in captura.filas("incidencias").filter(|i| i.get("code") == "BITACORA_ADVERTENCIA") {
+        let a = m.entry(i.get("query_id").to_owned()).or_default();
+        a.total += 1;
+        a.material |= advertencia_material(i.get("message"));
+    }
+    m
+}
+
 #[derive(Debug, Serialize)]
 pub struct Resultado {
     pub clase: Clase,
@@ -96,11 +139,7 @@ impl Revision {
         let mut consultas = HashMap::new();
         let mut nativas = HashMap::new();
         let mut entradas_sin_consulta = HashSet::new();
-        let advertidas: HashSet<_> = captura
-            .filas("incidencias")
-            .filter(|i| i.get("code") == "BITACORA_ADVERTENCIA")
-            .map(|i| i.get("query_id"))
-            .collect();
+        let advertidas = advertencias_por_consulta(captura);
         for q in captura
             .filas("consultas")
             .filter(|q| q.get("screen") == "bitacoras" && disponible(*q))
@@ -128,23 +167,25 @@ impl Revision {
                     q.get("query_id"),
                     (
                         id,
-                        v1::Lectura::nueva(q, alcance, advertidas.contains(q.get("query_id"))),
+                        v1::Lectura::nueva(q, alcance, advertidas.get(q.get("query_id")).copied().unwrap_or_default()),
                     ),
                 );
                 continue;
             }
-            let advertencia = advertidas.contains(q.get("query_id"))
-                || alcance
-                    .get("warnings")
-                    .is_some_and(|v| v.as_u64() != Some(0));
+            let avisos = advertidas.get(q.get("query_id")).copied().unwrap_or_default();
+            let declaradas = alcance.get("warnings").map_or(0, |v| v.as_u64().unwrap_or(u64::MAX));
+            let advertencia = avisos.total > 0 || declaradas != 0;
+            // Solo advertencias de la respuesta del tribunal: cada advertencia declarada tiene su incidencia no material.
+            let solo_respuesta = avisos.solo_respuesta() && declaradas <= avisos.total as u64;
             let lectura = q.get("coverage");
             let leida = matches!(lectura, "COMPLETA" | "PARCIAL" | "VACIA_COMPROBADA");
             let cobertura = texto(alcance, "coverage");
             let alcance_declarado = matches!(cobertura, "COMPLETA" | "VACIA_COMPROBADA");
             let rango = intervalo_v2(alcance, q, advertencia);
+            let base_fiable = version == Some(2) && leida;
             consultas.insert(
                 q.get("query_id"),
-                (id.clone(), version == Some(2) && leida && !advertencia),
+                (id.clone(), base_fiable && !advertencia, base_fiable && (!advertencia || solo_respuesta)),
             );
             por_ingreso
                 .entry(id)
@@ -173,13 +214,17 @@ impl Revision {
             let Some(dia) = dia(evento.get("event_at")) else {
                 continue;
             };
-            if evento.get("text").trim().is_empty() {
+            // D10: una entrada del Centro con autor válido acredita existencia aunque no tenga texto (no su contenido).
+            let con_autor = evento.get("origin") == "CENTRO" && autor_centro_valido(evento.get("author"));
+            if evento.get("text").trim().is_empty() && !con_autor {
                 continue;
             }
             let id = identidad(evento);
             let verificada = consultas
                 .get(evento.get("query_id"))
-                .is_some_and(|(consultada, fiable)| consultada == &id && *fiable);
+                .is_some_and(|(consultada, fiable, fiable_centro)| {
+                    consultada == &id && (*fiable || (con_autor && *fiable_centro))
+                });
             let Some(e) = por_ingreso.get_mut(&id) else {
                 entradas_sin_consulta.insert(id);
                 continue;
@@ -317,4 +362,158 @@ fn intervalo_v2(v: &Value, q: Fila<'_>, advertencia: bool) -> Option<(NaiveDate,
         && dia(texto(v, "captured_at")) == Some(hasta)
         && dia(q.get("captured_at")) == Some(hasta))
     .then_some((desde, hasta))
+}
+
+#[cfg(test)]
+mod pruebas {
+    //! T12 (U08, D10): matriz de evidencia del Centro con advertencias de lectura, en V2 y V1.
+    use super::*;
+    use crate::tablas::Tabla;
+    use serde_json::json;
+
+    const CONSULTAS: &[&str] = &[
+        "query_id", "source_system", "screen", "tab", "court_code", "court_name", "modality_code", "coverage", "captured_at",
+        "filters_json", "expected_pages", "saved_pages", "period_from", "period_to", "time_zone", "history_complete",
+        "institutional_verified", "error",
+    ];
+    const REGISTROS: &[&str] = &[
+        "capture_id", "query_id", "source_system", "court_code", "court_name", "rit_original", "cause_id", "ingreso_id",
+        "person_id", "program_id", "modality_raw", "modality_code", "tab", "captured_at", "original_file", "original_sheet",
+        "original_row", "source_sha256", "coverage", "record_id", "record_type", "identity_status", "raw_json",
+        "normalized_json",
+    ];
+    const BITACORAS: &[&str] = &[
+        "capture_id", "query_id", "source_system", "court_code", "court_name", "rit_original", "cause_id", "ingreso_id",
+        "person_id", "program_id", "modality_raw", "modality_code", "tab", "captured_at", "original_file", "original_sheet",
+        "original_row", "source_sha256", "coverage", "event_id", "event_at", "time_precision", "time_zone", "origin",
+        "origin_verified", "author", "event_type", "text", "response", "response_at", "identity_status",
+    ];
+    const INCIDENCIAS: &[&str] =
+        &["capture_id", "query_id", "record_id", "incident_id", "phase", "code", "severity", "message", "recoverable"];
+    const ID: [(&str, &str); 4] =
+        [("source_system", "RUS"), ("court_code", "901"), ("cause_id", "C1"), ("ingreso_id", "I1")];
+    const RESPUESTA: &str = "Entrada 7: respuesta y fecha del tribunal no concuerdan.";
+
+    fn tabla(nombre: &str, columnas: &[&str], filas: &[Vec<(&str, String)>]) -> Tabla {
+        let mut w = csv::Writer::from_writer(Vec::new());
+        w.write_record(columnas).unwrap();
+        for f in filas {
+            let m: HashMap<&str, &String> = f.iter().map(|(k, v)| (*k, v)).collect();
+            w.write_record(columnas.iter().map(|c| m.get(c).map_or("", |v| v.as_str()))).unwrap();
+        }
+        Tabla::leer(nombre, &w.into_inner().unwrap(), filas.len()).unwrap()
+    }
+
+    fn fila(extra: &[(&'static str, &str)]) -> Vec<(&'static str, String)> {
+        ID.iter().chain(extra).map(|(k, v)| (*k, v.to_string())).collect()
+    }
+
+    /// Una consulta de bitácora con su alcance, eventos `(autor, texto, origen)` y advertencias (mensajes).
+    fn captura(alcance: Value, eventos: &[(&str, &str, &str)], avisos: &[&str]) -> Captura {
+        let filtros = json!({"remote_identity": {"source_system": "RUS", "court_code": "901", "cause_id": "C1", "ingreso_id": "I1"},
+            "revision_bitacoras": alcance});
+        let v1 = alcance["version"] == 1;
+        let consulta = vec![
+            ("query_id", "q1".to_string()), ("screen", "bitacoras".into()), ("coverage", "COMPLETA".into()),
+            ("captured_at", "2026-10-31T10:00:00-03:00".into()), ("filters_json", filtros.to_string()),
+        ];
+        let registro = fila(&[("query_id", "r"), ("record_id", "R1"), ("identity_status", "VERIFICADA")]);
+        let bitacoras: Vec<_> = eventos
+            .iter()
+            .enumerate()
+            .map(|(i, (autor, texto, origen))| {
+                let id = if v1 { format!("q1-{}", i + 1) } else { format!("q1-e{i}") };
+                fila(&[
+                    ("query_id", "q1"), ("event_id", &id), ("event_at", "2026-10-05"), ("time_precision", "DIA"),
+                    ("origin", origen), ("origin_verified", "true"), ("author", autor), ("text", texto),
+                    ("identity_status", "VERIFICADA"), ("captured_at", "2026-10-31T10:00:00-03:00"),
+                ])
+            })
+            .collect();
+        let incidencias: Vec<_> = avisos
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                let n = i.to_string();
+                vec![("query_id", "q1".to_string()), ("incident_id", n), ("code", "BITACORA_ADVERTENCIA".into()), ("message", m.to_string())]
+            })
+            .collect();
+        let manifiesto = serde_json::from_value(json!({"schema_id": "CSMP_CAPTURE", "schema_version": "1.0.0",
+            "capture_id": "c", "originals_authorized": false, "files": []}))
+        .unwrap();
+        let tablas = HashMap::from([
+            ("consultas".to_string(), tabla("consultas", CONSULTAS, &[consulta])),
+            ("registros".to_string(), tabla("registros", REGISTROS, &[registro])),
+            ("bitacoras".to_string(), tabla("bitacoras", BITACORAS, &bitacoras)),
+            ("incidencias".to_string(), tabla("incidencias", INCIDENCIAS, &incidencias)),
+        ]);
+        Captura { manifiesto, tablas }
+    }
+
+    fn v2(avisos: usize) -> Value {
+        json!({"version": 2, "desde": "2026-09-01", "hasta": "2026-10-31", "metodo": METODO, "coverage": "COMPLETA",
+            "completa": avisos == 0, "captured_at": "2026-10-31T10:00:00-03:00", "warnings": avisos})
+    }
+
+    fn clase(c: &Captura) -> Clase {
+        let d = |m, d| NaiveDate::from_ymd_opt(2026, m, d).unwrap();
+        let registro = c.filas("registros").next().unwrap();
+        Revision::al_corte(c, d(10, 31)).clasificar(registro, d(10, 1), d(10, 31)).unwrap().clase
+    }
+
+    #[test]
+    fn predicados_de_autor_y_advertencia() {
+        for valido in ["Usuario Centro", " Ana ", "x"] {
+            assert!(autor_centro_valido(valido), "{valido}");
+        }
+        for marcador in ["", "  ", "-", "--", "---", "—", " - "] {
+            assert!(!autor_centro_valido(marcador), "{marcador:?}");
+        }
+        assert!(!advertencia_material(RESPUESTA));
+        assert!(!advertencia_material("Entrada 9: TRIBUNAL_RESPUESTA"));
+        assert!(advertencia_material("Nombre visible distinto al listado."));
+    }
+
+    #[test]
+    fn t12_matriz_v2_centro_con_advertencias() {
+        let centro = |autor, texto| (autor, texto, "CENTRO");
+        // Sin advertencias: autor y texto ⇒ con observación; sin entradas y cobertura completa ⇒ sin observación.
+        assert_eq!(clase(&captura(v2(0), &[centro("Usuario Centro", "Gestión")], &[])), Clase::ConObservacion);
+        assert_eq!(clase(&captura(v2(0), &[], &[])), Clase::SinObservacion);
+        // Advertencia solo de la respuesta del tribunal: un positivo con autor válido ya no sale «No verificable».
+        assert_eq!(clase(&captura(v2(1), &[centro("Usuario Centro", "Gestión")], &[RESPUESTA])), Clase::ConObservacion);
+        assert_eq!(clase(&captura(v2(1), &[centro("Usuario Centro", "")], &[RESPUESTA])), Clase::ConObservacion, "autor sin texto");
+        // Autor marcador o vacío, o texto sin autor, con advertencia: no acredita.
+        assert_eq!(clase(&captura(v2(1), &[centro("---", "")], &[RESPUESTA])), Clase::NoVerificable);
+        assert_eq!(clase(&captura(v2(1), &[centro("", "")], &[RESPUESTA])), Clase::NoVerificable);
+        assert_eq!(clase(&captura(v2(1), &[centro("", "Gestión")], &[RESPUESTA])), Clase::NoVerificable);
+        // La ausencia nunca se concluye con advertencias.
+        assert_eq!(clase(&captura(v2(1), &[], &[RESPUESTA])), Clase::NoVerificable);
+        // Una advertencia material sigue anulando la acreditación.
+        assert_eq!(clase(&captura(v2(1), &[centro("Usuario Centro", "Gestión")], &["Nombre visible distinto."])), Clase::NoVerificable);
+        assert_eq!(
+            clase(&captura(v2(2), &[centro("Usuario Centro", "Gestión")], &[RESPUESTA, "Otra advertencia."])),
+            Clase::NoVerificable
+        );
+        // Más advertencias declaradas que incidencias clasificables: se trata como material.
+        assert_eq!(clase(&captura(v2(2), &[centro("Usuario Centro", "Gestión")], &[RESPUESTA])), Clase::NoVerificable);
+        // Sin autor ni texto, una entrada del tribunal no acredita al Centro.
+        assert_eq!(clase(&captura(v2(1), &[("Usuario Centro", "Gestión", "TRIBUNAL")], &[RESPUESTA])), Clase::NoVerificable);
+    }
+
+    #[test]
+    fn t12_matriz_v1_centro_con_advertencias() {
+        let v1 = |autor: &str, avisos: &[&str]| {
+            json!({"version": 1, "desde": "2026-09-01", "hasta": "2026-10-31", "coverage": "COMPLETA", "completa": true,
+                "captured_at": "2026-10-31T10:00:00-03:00", "warnings": avisos,
+                "entries": [{"entry_id": "1", "fecha": "2026-10-05", "texto": "Gestión", "origen": "centro", "autor": autor}]})
+        };
+        let c = |autor, avisos: &[&str], incidencias: &[&str]| clase(&captura(v1(autor, avisos), &[(autor, "Gestión", "CENTRO")], incidencias));
+        assert_eq!(c("Usuario Centro", &[], &[]), Clase::ConObservacion);
+        assert_eq!(c("Usuario Centro", &[RESPUESTA], &[]), Clase::ConObservacion, "advertencia propia de respuesta");
+        assert_eq!(c("Usuario Centro", &[], &[RESPUESTA]), Clase::ConObservacion, "incidencia de respuesta");
+        assert_eq!(c("---", &[RESPUESTA], &[]), Clase::NoVerificable, "autor marcador");
+        assert_eq!(c("Usuario Centro", &["Nombre visible distinto."], &[]), Clase::NoVerificable);
+        assert_eq!(c("Usuario Centro", &[], &["Nombre visible distinto."]), Clase::NoVerificable);
+    }
 }

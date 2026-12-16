@@ -1,6 +1,6 @@
 //! Cotejo de la evidencia nativa V1 con la tabla normalizada del mismo ingreso.
 
-use super::{texto, Evidencia, Fila, METODO};
+use super::{advertencia_material, autor_centro_valido, texto, Advertencias, Evidencia, Fila, METODO};
 use chrono::{DateTime, NaiveDate, NaiveDateTime};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -39,6 +39,8 @@ struct Entrada {
     momento: Momento,
     texto: String,
     origen: String,
+    /// Autor de la entrada (`autor`); un autor válido acredita la existencia aunque haya advertencias de respuesta.
+    autor: String,
 }
 
 pub(super) struct Lectura<'a> {
@@ -47,17 +49,23 @@ pub(super) struct Lectura<'a> {
     firma: String,
     esperadas: HashMap<String, Entrada>,
     confirmadas: HashMap<String, Fila<'a>>,
+    /// Alguna advertencia (cobertura para «Sin observación»).
     advertida: bool,
+    /// Alguna advertencia material (no solo de la respuesta del tribunal).
+    advertida_material: bool,
     resultado: Evidencia,
     prefijo: String,
 }
 
 impl<'a> Lectura<'a> {
-    pub(super) fn nueva(q: Fila<'a>, v: &Value, advertencia: bool) -> Self {
+    pub(super) fn nueva(q: Fila<'a>, v: &Value, advertencias: Advertencias) -> Self {
         let estado = q.get("coverage");
         let cobertura = texto(v, "coverage");
         let leida = matches!(estado, "COMPLETA" | "PARCIAL" | "VACIA_COMPROBADA");
-        let advertida = advertencia || !v["warnings"].as_array().is_some_and(Vec::is_empty);
+        let propias = v["warnings"].as_array();
+        let advertida = advertencias.total > 0 || !propias.is_some_and(Vec::is_empty);
+        let advertida_material = advertencias.material
+            || propias.is_none_or(|w| w.iter().any(|x| x.as_str().is_none_or(advertencia_material)));
         let rango = texto(v, "desde")
             .parse::<NaiveDate>()
             .ok()
@@ -94,6 +102,7 @@ impl<'a> Lectura<'a> {
             esperadas: HashMap::new(),
             confirmadas: HashMap::new(),
             advertida,
+            advertida_material,
             resultado: Evidencia {
                 leida,
                 recortada: cobertura == "PARCIAL",
@@ -156,6 +165,7 @@ impl<'a> Lectura<'a> {
             momento,
             texto: texto_entrada.into(),
             origen: texto(e, "origen").into(),
+            autor: texto(e, "autor").into(),
         };
         if let Some(precedente) = self.esperadas.get(id) {
             if precedente != &entrada {
@@ -224,8 +234,10 @@ impl<'a> Lectura<'a> {
         }
         let mut centros = Vec::new();
         for (id, e) in self.esperadas {
+            // D10: con advertencias solo de la respuesta del tribunal, una entrada del Centro con autor válido cuenta.
+            let centro_acreditado = !self.advertida || (!self.advertida_material && autor_centro_valido(&e.autor));
             match e.origen.as_str() {
-                "centro" if !self.advertida => {
+                "centro" if centro_acreditado => {
                     self.resultado.centro.insert(e.dia);
                     if let Some(fila) = self.confirmadas.get(&id) {
                         centros.push(fila.get("event_id").to_owned());
