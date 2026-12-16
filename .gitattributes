@@ -8,3 +8,8 @@ docs/evidencia_p0/flow-revision-02-*.txt -whitespace
 docs/evidencia_p0/flow-revision-02-*.xml -whitespace
 docs/evidencia_desarrollo_20261008/flow-*.txt -whitespace
 docs/evidencia_desarrollo_20261008/flow-*.xml -whitespace
+
+# U09: recursos binarios de íconos (nunca convertir finales de línea)
+*.ico binary
+*.res binary
+*.rgba binary
