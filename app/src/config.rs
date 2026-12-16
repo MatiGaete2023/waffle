@@ -243,6 +243,8 @@ pub struct Config {
     pub carpeta_productos: String,
     /// Carpeta adicional de actualizaciones (por ejemplo, en OneDrive institucional); vacía: solo la fija.
     pub carpeta_actualizaciones_adicional: String,
+    /// U13: ofrecer también entregas de desarrollo (Debug, sin secuencia o de otro canal). Por defecto, no.
+    pub actualizaciones_desarrollo: bool,
     pub tema_oscuro: bool,
     pub periodo: String,
     /// true: guardar en Borradores de Outlook; false: archivos .eml.
@@ -277,6 +279,7 @@ impl Default for Config {
             plantillas_anteriores: BTreeMap::new(),
             carpeta_productos: String::new(),
             carpeta_actualizaciones_adicional: String::new(),
+            actualizaciones_desarrollo: false,
             tema_oscuro: false,
             periodo: "el período revisado".into(),
             destino_outlook: false,

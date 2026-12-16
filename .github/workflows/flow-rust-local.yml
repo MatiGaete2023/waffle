@@ -57,6 +57,12 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      # U13/D12: la fecha del commit queda en la identidad de compilación (`FLOW_BUILD_FECHA`); GITHUB_RUN_NUMBER,
+      # GITHUB_REF_NAME, GITHUB_REPOSITORY y GITHUB_SHA ya están en el entorno de cada paso.
+      - name: Fecha del commit para la identidad de compilación
+        shell: pwsh
+        run: |
+          "FLOW_BUILD_FECHA=$(git log -1 --format=%cI)" | Add-Content -Encoding utf8 $env:GITHUB_ENV
       - name: Detectar cambios de oráculos o de la referencia
         id: cambios
         shell: pwsh
@@ -132,7 +138,8 @@ jobs:
           $salida = New-Item -ItemType Directory -Force -Path app/target/entrega
           Copy-Item app/target/release/flow_rust.exe $salida
           $huella = (Get-FileHash -LiteralPath (Join-Path $salida 'flow_rust.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$huella  flow_rust.exe`ncommit $env:GITHUB_SHA" | Set-Content -Encoding utf8 (Join-Path $salida 'SHA256.txt')
+          # D12: identidad ordenable; Flow solo anuncia una entrega Release del mismo repositorio y canal con secuencia mayor.
+          "$huella  flow_rust.exe`ncommit $env:GITHUB_SHA`nrepo=$env:GITHUB_REPOSITORY`ncanal=$env:GITHUB_REF_NAME`nsecuencia=$env:GITHUB_RUN_NUMBER`nmodalidad=release`nfecha=$env:FLOW_BUILD_FECHA" | Set-Content -Encoding utf8 (Join-Path $salida 'SHA256.txt')
           Get-Content (Join-Path $salida 'SHA256.txt')
           $p = Start-Process (Join-Path $salida 'flow_rust.exe') -ArgumentList '--self-test', (Join-Path $salida 'autodiagnostico.json') -Wait -PassThru
           Get-Content (Join-Path $salida 'autodiagnostico.json')
@@ -144,7 +151,8 @@ jobs:
           $salida = New-Item -ItemType Directory -Force -Path app/target/entrega
           Copy-Item app/target/debug/flow_rust.exe $salida
           $huella = (Get-FileHash -LiteralPath (Join-Path $salida 'flow_rust.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$huella  flow_rust.exe (debug)`ncommit $env:GITHUB_SHA" | Set-Content -Encoding utf8 (Join-Path $salida 'SHA256.txt')
+          # H30: la entrega Debug se declara como tal y Flow no la anuncia salvo la opción de desarrollo.
+          "$huella  flow_rust.exe (debug)`ncommit $env:GITHUB_SHA`nrepo=$env:GITHUB_REPOSITORY`ncanal=$env:GITHUB_REF_NAME`nsecuencia=$env:GITHUB_RUN_NUMBER`nmodalidad=debug`nfecha=$env:FLOW_BUILD_FECHA" | Set-Content -Encoding utf8 (Join-Path $salida 'SHA256.txt')
       - name: Preparar instalador por usuario (E-I1)
         shell: pwsh
         run: |

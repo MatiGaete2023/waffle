@@ -616,10 +616,11 @@ impl App {
         }
         let adicional = (!self.cfg.carpeta_actualizaciones_adicional.trim().is_empty())
             .then(|| PathBuf::from(self.cfg.carpeta_actualizaciones_adicional.trim()));
+        let desarrollo = self.cfg.actualizaciones_desarrollo;
         ctx.request_repaint();
         self.actualizacion_rx = Some(BackgroundJob::iniciar(ctx, "Buscando actualizaciones…", move |_| {
             let actual = std::env::current_exe().map_err(|e| e.to_string())?;
-            crate::actualizacion::buscar_con_adicional(&dir, adicional.as_deref(), &actual)
+            crate::actualizacion::buscar_con_adicional(&dir, adicional.as_deref(), &actual, desarrollo)
         }));
     }
 
@@ -1456,7 +1457,8 @@ impl App {
 
     /// «Hay una versión nueva»: se aplica solo con el botón, y la persona puede dejarlo para después.
     fn aviso_actualizacion(&mut self, ctx: &egui::Context, p: &Pal) {
-        let Some(nueva) = self.actualizacion.clone().filter(|_| !self.actualizacion_oculta) else { return };
+        // D12: una entrega ignorada (anterior, Debug, sin secuencia…) no se anuncia; se ve en Ajustes > Actualizaciones.
+        let Some(nueva) = self.actualizacion.clone().filter(|n| !self.actualizacion_oculta && n.ignorada.is_none()) else { return };
         let (mut aplicar, mut despues) = (false, false);
         egui::TopBottomPanel::top("actualizacion")
             .frame(egui::Frame::new().fill(p.panel).inner_margin(egui::Margin::symmetric(18, 8)).stroke(egui::Stroke::new(1.0_f32, p.border)))
@@ -1464,6 +1466,9 @@ impl App {
                 ui.horizontal_wrapped(|ui| {
                     let commit = if nueva.commit.is_empty() { String::new() } else { format!(" (commit {})", &nueva.commit[..nueva.commit.len().min(7)]) };
                     ui.label(RichText::new(format!("Hay una versión nueva de Flow{commit}.")).strong());
+                    if nueva.firma_sin_verificar {
+                        ui.label(RichText::new("Firma SHA256.txt.sig presente, sin verificación criptográfica; la integridad se comprueba con SHA-256.").color(p.muted));
+                    }
                     ui.label(RichText::new("Se guarda la sesión y Flow se reinicia; la extensión de Chrome y tus datos no cambian.").color(p.muted));
                     if theme::primary(ui, p, "Actualizar ahora").clicked() {
                         aplicar = true;
@@ -4712,6 +4717,35 @@ impl App {
                     }
                     if let Some(huella) = &self.huella_programa {
                         ui.label(RichText::new(format!("Programa en uso: huella {}", &huella[..huella.len().min(16)])).color(p.muted).size(12.5));
+                    }
+                    // D12: identidad ordenable del programa en uso y entregas que no se anuncian.
+                    let propia = crate::actualizacion::identidad_propia();
+                    ui.label(RichText::new(if propia.secuencia > 0 {
+                        format!("Compilación {} · canal {} · commit {}{}", propia.secuencia, propia.canal, &propia.commit[..propia.commit.len().min(7)], if propia.release { "" } else { " · Debug" })
+                    } else {
+                        "Compilación local (sin secuencia): no ordena entregas.".to_string()
+                    }).color(p.muted).size(12.5));
+                    let mut aplicar_ignorada = false;
+                    if let Some(ign) = self.actualizacion.as_ref().and_then(|n| n.ignorada.clone().map(|m| (m, n.commit.clone(), n.firma_sin_verificar))) {
+                        ui.label(RichText::new(format!(
+                            "En la carpeta hay una entrega que no se ofrece: {}{}{}",
+                            ign.0,
+                            if ign.1.is_empty() { String::new() } else { format!(" Commit {}.", &ign.1[..ign.1.len().min(7)]) },
+                            if ign.2 { " Firma presente, sin verificación criptográfica." } else { "" }
+                        )).color(p.amber).size(12.5));
+                        aplicar_ignorada = ui.button("Aplicar esta entrega de todos modos…").on_hover_text("Reemplaza el programa por esa entrega (se conserva el anterior para volver atrás).").clicked();
+                    }
+                    let mut desarrollo = self.cfg.actualizaciones_desarrollo;
+                    if ui.checkbox(&mut desarrollo, "Ofrecer también entregas de desarrollo (Debug, sin secuencia o de otro canal)").changed() {
+                        self.cfg.actualizaciones_desarrollo = desarrollo;
+                        self.guardar_cfg();
+                        self.revisar_actualizacion(ui.ctx());
+                    }
+                    if aplicar_ignorada {
+                        if let Some(n) = self.actualizacion.as_mut() {
+                            n.ignorada = None;
+                        }
+                        self.actualizacion_oculta = false;
                     }
                     ui.label(RichText::new(format!(
                         "Extensiones incluidas: integral {} · lite {}.",
