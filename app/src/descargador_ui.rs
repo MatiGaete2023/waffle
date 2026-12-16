@@ -1324,8 +1324,13 @@ impl Ejecucion {
                 ui.label("Carpeta de destino");
                 let escrito = ui.add(egui::TextEdit::singleline(&mut self.destino).desired_width(320.0));
                 if escrito.lost_focus() {
+                    // Escrita a mano debe existir: una ruta a medio escribir no crea carpetas.
                     let d = self.destino.clone();
-                    self.fijar_destino(d);
+                    if std::path::Path::new(d.trim()).is_dir() {
+                        self.fijar_destino(d);
+                    } else if !d.trim().is_empty() {
+                        self.error = Some("La carpeta escrita no existe; créala o usa «Elegir…». No se guardó.".into());
+                    }
                 }
                 if ui.button("Elegir…").clicked() {
                     if let Some(carpeta) = rfd::FileDialog::new()
