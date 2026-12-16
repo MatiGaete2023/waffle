@@ -201,17 +201,19 @@ pub(crate) fn recordar_copia_guardada(w: &mut Trabajo, hoja: &str, ruta: &Path) 
         if bases.insert(id, base).is_some() { return Err("Identificadores duplicados en la copia".into()); }
     }
     if bases.len() != ids.len() { return Err("Faltan identificadores de trabajo en la copia".into()); }
-    for (r, id) in w.registros.iter_mut().zip(ids) {
+    let sugeridas = crate::productos::res_sugeridas(w);
+    for ((r, id), sugerida) in w.registros.iter_mut().zip(ids).zip(sugeridas) {
         let base = bases.remove(&id).expect("identificador previamente validado");
+        let res = crate::productos::celda_res(r, sugerida).to_string();
         let local = crate::sincronizar::CAMPOS.iter().map(|&campo| {
-            let v = match campo { "OBSERVACION" => r.editada.clone(), "RES" => Some(r.res.clone()), _ => r.campos.get(campo).cloned() };
+            let v = match campo { "OBSERVACION" => r.editada.clone(), "RES" => Some(res.clone()), _ => r.campos.get(campo).cloned() };
             (campo.to_string(), v.unwrap_or_else(|| base.get(campo).cloned().unwrap_or_default()))
         }).collect();
         r.sync_local = Some(local);
         r.sync_base = Some(base);
         r.sync_correo = Some(serde_json::to_string(&r.gestiones_correo).unwrap_or_default());
         r.sync_anulaciones = Some(serde_json::to_string(&r.anulaciones).unwrap_or_default());
-        r.sync_decisiones = Some(decisiones(r));
+        r.sync_decisiones = Some(crate::sincronizar::codificar_decisiones_con(r, &res));
         r.id_excel = id;
     }
     Ok(())
@@ -251,9 +253,10 @@ pub(crate) fn identificadores(w: &Trabajo, hoja: &str) -> Vec<String> {
         .collect()
 }
 
-/// `record_edits.encode` (versión 1): decisiones legibles por Flow Python al reimportar la copia.
-pub(crate) fn decisiones(r: &Registro) -> String {
-    crate::sincronizar::codificar_decisiones(r)
+/// `record_edits.encode` (versión 1): decisiones legibles por Flow Python al reimportar la copia, con la celda RES que
+/// se exporta (D07: la sugerencia en modo automático).
+pub(crate) fn decisiones(r: &Registro, celda_res: &str) -> String {
+    crate::sincronizar::codificar_decisiones_con(r, celda_res)
 }
 
 /// `_safe_cell`: un texto que Excel leería como fórmula se escribe literal.
@@ -297,8 +300,11 @@ fn plan_excel(
         json!([]),
         json!(["HOJA", "FILA", "ESTADO", "MOTIVO", "OBSERVACION", "REGLAS", "HASH_ORIGEN"]),
     ];
-    for ((r, fila), id) in w.registros.iter().zip(&base.filas).zip(&ids) {
+    let sugeridas = crate::productos::res_sugeridas(w);
+    for (((r, fila), id), sugerida) in w.registros.iter().zip(&base.filas).zip(&ids).zip(sugeridas) {
         let aprobada = revisada(r) && !r.excluido;
+        // D07: en modo automático la celda RES lleva el primer tipo efectivo; `NURUS_DECISIONES` lo marca como sugerencia.
+        let res = crate::productos::celda_res(r, sugerida).to_string();
         let estado = if r.excluido {
             "EXCLUIDO"
         } else if !etapa_revisada && !r.avisos.is_empty() {
@@ -317,19 +323,19 @@ fn plan_excel(
         };
         poner("NURUS_ID_REGISTRO", id.clone());
         poner("NURUS_REGLAS", reglas.clone());
-        poner("NURUS_DECISIONES", decisiones(r));
+        poner("NURUS_DECISIONES", decisiones(r, &res));
         poner("NURUS_PROPUESTA", literal(&r.propuesta));
         poner("NURUS_ESTADO_REVISION", estado.into());
         if !etapa_revisada {
             poner("OBSERVACION", literal(&obs));
         } else if aprobada {
             poner("OBSERVACION", literal(&obs));
-            if !r.res.is_empty() {
-                poner("RES", literal(&r.res));
+            if !res.is_empty() {
+                poner("RES", literal(&res));
             }
         }
-        if !r.res.is_empty() && !(etapa_revisada && aprobada) && TIPOS_RES.contains(&r.res.as_str()) {
-            res_sugerida.push(json!({"f": fila, "v": r.res}));
+        if !res.is_empty() && !(etapa_revisada && aprobada) && TIPOS_RES.contains(&res.as_str()) {
+            res_sugerida.push(json!({"f": fila, "v": res}));
         }
         for campo in ["FECHA_OBS", "TT", "CC"] {
             if let Some(v) = r.campos.get(campo) { poner(campo, literal(v)); }

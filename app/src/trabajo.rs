@@ -555,7 +555,7 @@ impl Trabajo {
             let r = &self.registros[i];
             let cambia = match accion {
                 AccionMasiva::Revisada(v) => !r.excluido && r.revisada != *v,
-                AccionMasiva::Res(res) => r.res != *res,
+                AccionMasiva::Res(res) => r.res != *res || r.resolucion != if res.is_empty() { "auto" } else { res.as_str() },
             };
             if cambia && !previas.iter().any(|p: &InstantaneaFila| p.fila == i) {
                 previas.push(InstantaneaFila { fila: i, anterior: r.clone() });
@@ -565,8 +565,10 @@ impl Trabajo {
             let r = &mut self.registros[p.fila];
             match accion {
                 AccionMasiva::Revisada(v) => r.revisada = *v,
+                // D07: la decisión estructurada y la celda quedan coherentes; vacío vuelve a «Automático».
                 AccionMasiva::Res(res) => {
                     r.res = res.clone();
+                    r.resolucion = if res.is_empty() { "auto".into() } else { res.clone() };
                     r.res_sis_automatica = false;
                 }
             }

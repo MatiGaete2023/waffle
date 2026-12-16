@@ -111,11 +111,12 @@ fn base_desde_copia(headers: &[String], fila: &[Cell], excel: &BTreeMap<String, 
     Some(base)
 }
 
-/// Revisión local de una fila con el mismo vocabulario que Excel. `None` en un campo: no hay edición local.
-fn revision_local(r: &Registro) -> BTreeMap<&'static str, Option<String>> {
+/// Revisión local de una fila con el mismo vocabulario que Excel. `None` en un campo: no hay edición local. En RES
+/// una fila automática vale su sugerencia exportada (D07), así una RES igual a la sugerencia no es un cambio.
+fn revision_local(r: &Registro, sugerida: Option<&'static str>) -> BTreeMap<&'static str, Option<String>> {
     let mut m = BTreeMap::new();
     m.insert("OBSERVACION", r.editada.clone());
-    m.insert("RES", Some(r.res.clone()));
+    m.insert("RES", Some(crate::productos::celda_res(r, sugerida).to_string()));
     for c in ["FECHA_OBS", "TT", "CC"] {
         m.insert(c, r.campos.get(c).cloned());
     }
@@ -124,6 +125,12 @@ fn revision_local(r: &Registro) -> BTreeMap<&'static str, Option<String>> {
 
 /// Codifica el estado completo del registro en la celda técnica `NURUS_DECISIONES` (`record_edits.encode` de Python).
 pub fn codificar_decisiones(r: &Registro) -> String {
+    codificar_decisiones_con(r, &r.res)
+}
+
+/// `codificar_decisiones` con la celda RES exportada. D07: en modo automático, `resolution="auto"` y
+/// `resolution_cell` igual a la sugerencia escrita en RES; `modo_resolucion` lo interpreta como sugerencia.
+pub fn codificar_decisiones_con(r: &Registro, celda_res: &str) -> String {
     let mut decisions = serde_json::Map::new();
     decisions.insert("structured".into(), serde_json::Value::Bool(true));
     let mail_val: serde_json::Value = serde_json::to_value(&r.gestiones_correo).unwrap_or_else(|_| serde_json::json!({}));
@@ -137,7 +144,7 @@ pub fn codificar_decisiones(r: &Registro) -> String {
     let overrides_val: serde_json::Value = serde_json::to_value(&r.anulaciones).unwrap_or_else(|_| serde_json::json!({}));
     obj.insert("overrides".into(), overrides_val);
     obj.insert("proposal".into(), serde_json::Value::String(r.propuesta.clone()));
-    obj.insert("resolution_cell".into(), serde_json::Value::String(r.res.clone()));
+    obj.insert("resolution_cell".into(), serde_json::Value::String(celda_res.to_string()));
     obj.insert("version".into(), serde_json::Value::Number(1.into()));
     obj.insert("encoder".into(), serde_json::json!("flow-rust-v1"));
     obj.insert("word_overrides".into(), serde_json::json!({}));
@@ -201,9 +208,14 @@ fn equivalente(a: &Option<serde_json::Value>, b: &Option<serde_json::Value>) -> 
             modo
         }
         .to_string();
+        // D07: en un `auto` estructurado la celda RES es solo la sugerencia del motor, no una decisión.
+        let sugerencia = !heredado && modo == "auto";
         d.insert("resolution".into(), serde_json::json!(modo));
         let mail = d.entry("mail").or_insert_with(|| serde_json::json!({}));
         if let Some(m) = mail.as_object_mut() { m.retain(|_, v| v.as_str() != Some("auto")); }
+        if sugerencia {
+            v["resolution_cell"] = serde_json::json!("");
+        }
         v
     }
     let es_canonico = |v: &Option<serde_json::Value>| v.as_ref().is_some_and(|d| d["encoder"] == "flow-rust-v1");
@@ -263,7 +275,11 @@ pub fn restaurar_decisiones(r: &mut Registro, data: &serde_json::Value) {
         r.propuesta = prop.to_string();
     }
     let res_cell = data.get("resolution_cell").and_then(serde_json::Value::as_str).unwrap_or("");
-    if r.res.trim() != res_cell.trim() {
+    // D07: un `auto` con la sugerencia del motor en la celda sigue siendo automático.
+    let sugerencia = r.resolucion == "auto"
+        && r.res.trim().is_empty()
+        && crate::productos::res_tipo(res_cell).is_some_and(|t| r.acciones.contains(&t));
+    if r.res.trim() != res_cell.trim() && !sugerencia {
         r.resolucion = "review".to_string();
     }
 }
@@ -313,13 +329,14 @@ pub fn recordar_exportacion(w: &mut Trabajo, hoja: &str) {
         .and_then(|b| revision_preservada(w, &b))
         .unwrap_or_else(|| producto_excel::filas(w).iter().map(|f| revision_excel(&cols, f)).collect());
     let ids = identificadores(w, hoja);
-    for ((r, base), id) in w.registros.iter_mut().zip(bases).zip(ids) {
-        let local = revision_local(r).into_iter().map(|(k, v)| (k.to_string(), v.unwrap_or_else(|| base.get(k).cloned().unwrap_or_default()))).collect();
+    let sugeridas = crate::productos::res_sugeridas(w);
+    for (((r, base), id), sugerida) in w.registros.iter_mut().zip(bases).zip(ids).zip(sugeridas) {
+        let local = revision_local(r, sugerida).into_iter().map(|(k, v)| (k.to_string(), v.unwrap_or_else(|| base.get(k).cloned().unwrap_or_default()))).collect();
         r.sync_local = Some(local);
         r.sync_base = Some(base);
         r.sync_correo = Some(serde_json::to_string(&r.gestiones_correo).unwrap_or_default());
         r.sync_anulaciones = Some(serde_json::to_string(&r.anulaciones).unwrap_or_default());
-        r.sync_decisiones = Some(codificar_decisiones(r));
+        r.sync_decisiones = Some(codificar_decisiones_con(r, crate::productos::celda_res(r, sugerida)));
         r.id_excel = id;
     }
 }
@@ -478,6 +495,7 @@ fn actualizar_con(
 ) -> Result<Resumen, Error> {
     let recalculados = identificadores_sin_sesion(w, headers, filas);
     let asociadas = asociar(w, headers, filas, numeros, recalculados.as_ref())?;
+    let sugeridas = crate::productos::res_sugeridas(w);
     let cols = columnas(headers);
     let col_decisiones = pos(headers, "NURUS_DECISIONES");
     let mapa = lectura::map_columns(headers, w.mode());
@@ -491,7 +509,7 @@ fn actualizar_con(
             return Err(rechazo("Fila de origen inexistente."));
         }
         let excel = revision_excel(&cols, fila);
-        let local = revision_local(r);
+        let local = revision_local(r, sugeridas[i]);
         // D03: sin línea base de sesión, la base sale de la propia copia; solo cuenta como edición lo que difiere de ella.
         let base_copia = if r.sync_base.is_none() && base_de_la_copia { base_desde_copia(headers, fila, &excel) } else { None };
         let base_fila = r.sync_base.as_ref().or(base_copia.as_ref());
@@ -502,7 +520,8 @@ fn actualizar_con(
             let base = base_fila.and_then(|b| b.get(campo));
             let sync_local = r.sync_local.as_ref().and_then(|b| b.get(campo));
             let propio = local.get(campo).cloned().flatten();
-            // RES siempre tiene un valor local (la sugerencia del motor); lo demás solo si la persona lo editó.
+            // RES siempre tiene un valor local: la decisión o, en modo automático, la sugerencia exportada (D07); lo
+            // demás solo si la persona lo editó.
             match combinar(campo, &propio, base, sync_local, remoto, base_fila.is_some()) {
                 Ok(Some(v)) => {
                     fusion.insert(campo, v);
@@ -534,7 +553,7 @@ fn actualizar_con(
             validar_anulaciones(w, &technical_data)?;
             entrante_data = technical_data.clone();
             if technical_data.is_some() && !equivalente(&technical_data, &baseline_data) {
-                let local_raw = codificar_decisiones(r);
+                let local_raw = codificar_decisiones_con(r, crate::productos::celda_res(r, sugeridas[i]));
                 let local_data = decodificar_decisiones(&local_raw)?;
                 let conflict = !equivalente(&local_data, &baseline_data) && !equivalente(&local_data, &technical_data);
                 let mut data_to_restore = technical_data;
@@ -630,7 +649,7 @@ fn actualizar_con(
         ) {
             resumen.filas_cambiadas += 1;
         }
-        let local = revision_local(r)
+        let local = revision_local(r, sugeridas[i])
             .into_iter()
             .map(|(k, v)| (k.to_string(), v.unwrap_or_else(|| c.excel.get(k).cloned().unwrap_or_default())))
             .collect();
@@ -1240,6 +1259,53 @@ mod pruebas {
         for r in &mut w.registros { r.id_excel = id0.clone(); }
         let Err(Error::Rechazo(m)) = actualizar_numerada(&mut w, &Config::default(), &h, &filas, Some(&numeros), &Resoluciones::new()) else { panic!() };
         assert!(m.contains("duplicados en Trabajo"), "{m}");
+    }
+
+    /// T07 (U04, D07): la fila automática exporta su tipo en RES como sugerencia y vuelve sin cambios; la elección
+    /// manual es estructurada y prevalece; «Automático» la deshace; con dos tipos RES lleva el primero y se generan ambos.
+    #[test]
+    fn t07_res_automatica_ida_y_vuelta() {
+        use crate::productos::{modo_resolucion, preparar_proyectos, res_efectiva, res_sugerida};
+        use crate::trabajo::AccionMasiva;
+        let (_candado, perfil) = crate::prueba_entorno::perfil_aislado();
+        let datos: Value = serde_json::from_str(include_str!("../tests/datos/sync.json")).unwrap();
+        let mut w = trabajo(&datos);
+        assert_eq!(res_sugerida(&w, &w.registros[0]), Some("PC_IE"));
+        assert!(w.registros[0].res.is_empty(), "la sugerencia no se escribe en memoria");
+        // XLSX nuevo: RES = PC_IE y NURUS_DECISIONES con resolution «auto» y la celda emparejada.
+        let h = producto_excel::encabezados(&w);
+        let filas = producto_excel::filas(&w);
+        assert_eq!(filas[0][pos(&h, "RES").unwrap()].display(), "PC_IE");
+        let d = decodificar_decisiones(&filas[0][pos(&h, "NURUS_DECISIONES").unwrap()].display()).unwrap().unwrap();
+        assert_eq!((d["decisions"]["resolution"].as_str(), d["resolution_cell"].as_str()), (Some("auto"), Some("PC_IE")));
+        // Copia preservada: la sugerencia va por el canal `res_sugerida`.
+        let base = crate::copia_excel::base(&w).unwrap();
+        let plan = crate::copia_excel::instrucciones(&w, &base, std::path::Path::new("o"), std::path::Path::new("d"));
+        assert!(plan["res_sugerida"].as_array().unwrap().iter().any(|c| c["f"] == base.filas[0] && c["v"] == "PC_IE"), "{}", plan["res_sugerida"]);
+        // Reimportar sin cambios (con sesión y sin ella): nada cambia y la fila sigue automática y sin revisar.
+        let ruta = producto_excel::exportar(&w, &perfil.join("t07"), None).unwrap();
+        let (hc, fc, nc) = leer_copia_numerada(&w, &std::fs::read(&ruta).unwrap()).unwrap();
+        let mut sin_sesion = trabajo(&datos);
+        assert_eq!(actualizar_numerada(&mut sin_sesion, &Config::default(), &hc, &fc, Some(&nc), &Resoluciones::new()).unwrap().filas_cambiadas, 0);
+        recordar_exportacion(&mut w, "ESPERA");
+        let r = actualizar_numerada(&mut w, &Config::default(), &hc, &fc, Some(&nc), &Resoluciones::new()).unwrap();
+        assert_eq!(r.filas_cambiadas, 0, "{r:?}");
+        for x in [&w.registros[0], &sin_sesion.registros[0]] {
+            assert_eq!((modo_resolucion(x), x.res.as_str(), x.revisada), ("auto", "", false));
+        }
+        // Elección manual: estructurada, prevalece y se exporta; «Automático» vuelve al modo auto.
+        w.aplicar_masivo(&[0], &AccionMasiva::Res("NOMENCL".into())).unwrap();
+        assert_eq!((w.registros[0].resolucion.as_str(), modo_resolucion(&w.registros[0])), ("NOMENCL", "NOMENCL"));
+        assert_eq!(res_efectiva(&w, &w.registros[0]).1, ["NOMENCL"]);
+        assert_eq!(producto_excel::filas(&w)[0][pos(&h, "RES").unwrap()].display(), "NOMENCL");
+        w.aplicar_masivo(&[0], &AccionMasiva::Res(String::new())).unwrap();
+        assert_eq!((w.registros[0].resolucion.as_str(), w.registros[0].res.as_str(), modo_resolucion(&w.registros[0])), ("auto", "", "auto"));
+        // Dos tipos: RES muestra el primero; los proyectos se generan para ambos.
+        w.registros[0].acciones = vec!["PC_IE", "NOMENCL"];
+        assert_eq!(producto_excel::filas(&w)[0][pos(&h, "RES").unwrap()].display(), "PC_IE");
+        let rit = w.value(&w.registros[0], "rit");
+        let tipos: Vec<String> = preparar_proyectos(&w, &Config::default(), false).into_iter().filter(|p| p.rit == rit).map(|p| p.tipo).collect();
+        assert!(tipos.contains(&"PC_IE".to_string()) && tipos.contains(&"NOMENCL".to_string()), "{tipos:?}");
     }
 
     #[test]

@@ -2624,6 +2624,11 @@ impl App {
             let rut = w.value(&w.registros[i], "rut");
             let headers = w.headers.clone();
             let consignados = w.consignados(&w.registros[i]);
+            // D07: en modo automático se muestran los tipos que genera la fila («Auto · PC_IE + NOMENCL»).
+            let rotulo_auto = {
+                let (modo, tipos) = crate::productos::res_efectiva(w, &w.registros[i]);
+                if modo == "auto" && !tipos.is_empty() { format!("Auto · {}", tipos.join(" + ")) } else { "Automático".to_string() }
+            };
             if tab == 0 { theme::card(p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
@@ -2677,16 +2682,19 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("RES").color(p.muted).size(12.5));
                     egui::ComboBox::from_id_salt("res")
-                        .selected_text(if r.res.is_empty() { "Automático".to_string() } else { r.res.clone() })
+                        .selected_text(if r.res.is_empty() { rotulo_auto.clone() } else { r.res.clone() })
                         .show_ui(ui, |ui| {
-                            if ui.selectable_label(r.res.is_empty(), "Automático").clicked() {
+                            // D07: la elección escribe la decisión estructurada y la celda juntas.
+                            if ui.selectable_label(r.res.is_empty(), rotulo_auto.as_str()).clicked() {
                                 r.res.clear();
+                                r.resolucion = "auto".into();
                                 r.res_sis_automatica = false;
                                 cambio = true;
                             }
                             for (k, l) in TIPOS {
                                 if ui.selectable_label(r.res == k, l).clicked() {
                                     r.res = k.into();
+                                    r.resolucion = k.into();
                                     r.res_sis_automatica = false;
                                     cambio = true;
                                 }

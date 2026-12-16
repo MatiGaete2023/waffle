@@ -714,23 +714,63 @@ fn tipos_efectivos(r: &Registro) -> Vec<&'static str> {
     }
 }
 
+/// La fuente trae su propia columna RES (Excel de RUS o paquete con RES por fila).
+fn tiene_res_origen(w: &Trabajo) -> bool {
+    match &w.paquete {
+        Some(p) => p.columnas_por_fila.get(w.sheet).is_some_and(|fs| fs.iter().any(|c| c.contains_key("res"))),
+        None => w.cols.contains_key("res"),
+    }
+}
+
+/// H07: con RES de origen y sin decisión estructurada rige la regla heredada de Python.
+fn heredada(r: &Registro, origen: bool) -> bool {
+    origen && !tiene_decision_estructurada(r)
+}
+
+fn efectivos_con(w: &Trabajo, r: &Registro, origen: bool) -> Vec<&'static str> {
+    if !heredada(r, origen) { return tipos_efectivos(r); }
+    let marcada = res_marcada(&r.res) || w.cols.get("res").and_then(|&c| r.values.get(c)).is_some_and(|c| matches!(c, Cell::Number(n) if *n != 0.0));
+    if !marcada { return Vec::new(); }
+    if let Some(t) = res_tipo(&r.res).or_else(|| tipo_observado(r)) { return vec![t]; }
+    let tipos: Vec<_> = r.acciones.iter().copied().filter(|a| TIPOS_PROYECTO.contains(a)).collect();
+    if tipos.is_empty() { vec!["PC_IE"] } else { tipos }
+}
+
+/// D07 · resolver único de RES: modo de la fila y tipos de proyecto que genera, en el orden de `r.acciones`. Lo usan
+/// la tabla de Trabajo, ambos exportadores, `preparar_proyectos` y la sincronización.
+pub fn res_efectiva<'a>(w: &Trabajo, r: &'a Registro) -> (&'a str, Vec<&'static str>) {
+    (modo_resolucion(r), efectivos_con(w, r, tiene_res_origen(w)))
+}
+
+fn sugerida_con(w: &Trabajo, r: &Registro, origen: bool) -> Option<&'static str> {
+    (r.res.trim().is_empty() && modo_resolucion(r) == "auto").then(|| efectivos_con(w, r, origen).first().copied()).flatten()
+}
+
+/// D07: tipo que se escribe en RES para una fila en modo automático (el primero de los efectivos), o `None` si la fila
+/// tiene una decisión o no genera proyectos. Una sugerencia nunca es aprobación: no cambia `r.res` ni `revisada`.
+#[cfg(test)]
+pub fn res_sugerida(w: &Trabajo, r: &Registro) -> Option<&'static str> {
+    sugerida_con(w, r, tiene_res_origen(w))
+}
+
+/// `res_sugerida` de todas las filas, en orden.
+pub fn res_sugeridas(w: &Trabajo) -> Vec<Option<&'static str>> {
+    let origen = tiene_res_origen(w);
+    w.registros.iter().map(|r| sugerida_con(w, r, origen)).collect()
+}
+
+/// Valor de la celda RES de la fila: la decisión, o la sugerencia automática.
+pub fn celda_res<'a>(r: &'a Registro, sugerida: Option<&'static str>) -> &'a str {
+    if r.res.trim().is_empty() { sugerida.unwrap_or("") } else { &r.res }
+}
+
 /// Un proyecto por tribunal, RIT y tipo. La decisión expresa de una fila no elimina proyectos de otras.
 pub fn preparar_proyectos(w: &Trabajo, cfg: &Config, solo_seleccionadas: bool) -> Vec<Proyecto> {
     let caso = |r: &Registro| (w.tribunal_clave(r), clave(&w.value(r, "rit")));
     let elegible = |r: &Registro| !r.excluido && (!solo_seleccionadas || r.seleccionada);
-    let tiene_res_origen = match &w.paquete {
-        Some(p) => p.columnas_por_fila.get(w.sheet).is_some_and(|fs| fs.iter().any(|c| c.contains_key("res"))),
-        None => w.cols.contains_key("res"),
-    };
-    let heredada = |r: &Registro| tiene_res_origen && !tiene_decision_estructurada(r);
-    let efectivos = |r: &Registro| -> Vec<&'static str> {
-        if !heredada(r) { return tipos_efectivos(r); }
-        let marcada = res_marcada(&r.res) || w.cols.get("res").and_then(|&c| r.values.get(c)).is_some_and(|c| matches!(c, Cell::Number(n) if *n != 0.0));
-        if !marcada { return Vec::new(); }
-        if let Some(t) = res_tipo(&r.res).or_else(|| tipo_observado(r)) { return vec![t]; }
-        let tipos: Vec<_> = r.acciones.iter().copied().filter(|a| TIPOS_PROYECTO.contains(a)).collect();
-        if tipos.is_empty() { vec!["PC_IE"] } else { tipos }
-    };
+    let tiene_res_origen = tiene_res_origen(w);
+    let heredada = |r: &Registro| heredada(r, tiene_res_origen);
+    let efectivos = |r: &Registro| efectivos_con(w, r, tiene_res_origen);
     let evidencia: BTreeSet<_> = w.registros.iter().filter(|r| r.eventos.iter().any(|e| RESUELTAS_POR_EVIDENCIA.contains(&e.as_str()))).map(caso).collect();
     let mut grupos: BTreeMap<(String, String, &'static str), Vec<usize>> = BTreeMap::new();
     for r in w.registros.iter().filter(|r| elegible(r)) {

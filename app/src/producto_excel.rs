@@ -252,10 +252,14 @@ pub fn filas(w: &Trabajo) -> Vec<Vec<Cell>> {
     let etapa_revisada = w.registros.iter().any(revisada);
     let hoja = w.mode().label().to_uppercase();
     let ids = identificadores(w, &hoja);
+    let sugeridas = crate::productos::res_sugeridas(w);
     w.registros
         .iter()
         .zip(&ids)
-        .map(|(r, id)| {
+        .zip(sugeridas)
+        .map(|((r, id), sugerida)| {
+            // D07: en modo automático, RES lleva el primer tipo efectivo y `NURUS_DECISIONES` lo marca como sugerencia.
+            let res = crate::productos::celda_res(r, sugerida).to_string();
             let mut fila: Vec<Cell> = vec![Cell::Empty; h.len()];
             for (pos_dest, v) in origen_pos.iter().zip(&r.values) {
                 if let Some(i) = *pos_dest {
@@ -272,12 +276,12 @@ pub fn filas(w: &Trabajo) -> Vec<Vec<Cell>> {
             poner("NURUS_REGLAS", serde_json::to_string(&r.eventos).unwrap_or_else(|_| "[]".into()));
             poner("NURUS_PROPUESTA", literal(&r.propuesta));
             poner("NURUS_ESTADO_REVISION", estado(r, etapa_revisada).into());
-            poner("NURUS_DECISIONES", decisiones(r));
+            poner("NURUS_DECISIONES", decisiones(r, &res));
             if !etapa_revisada || aprobada {
                 poner("OBSERVACION", literal(r.observacion()));
             }
-            if !r.res.is_empty() {
-                poner("RES", r.res.clone());
+            if !res.is_empty() {
+                poner("RES", res);
             }
             if let Some(k) = clave_ingreso(&w.headers, &r.values) {
                 poner(CLAVE_INGRESO, k);
