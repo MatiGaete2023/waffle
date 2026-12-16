@@ -605,5 +605,5 @@ E-R3 · Meta 4: contraste ampliado (`92ab9c1`, CI Windows verde, run 45656558813
 - B10 seis pestañas con límite global; B11 carpetas; B12 Residencia junto a Meta 4; B0 CI.
 - Pruebas: T00–T20; `probar_app.sh todo` 171 + 190 + 4; crate 10; Residencia 84; verificadores en verde.
 - D08 reabierta (gana la edición humana); diferencias declaradas en el informe.
-- B9 íconos con diseño provisional (DP2 por confirmar); Integral 2.13.3.
-- Pendiente: DP2, DP5, entrega `entrega=true`, mitigación U13 y acta del usuario.
+- B9 íconos (DP2 aprobado); Integral 2.13.3. DP5: piloto acotado autorizado (lo ejecuta el usuario).
+- Pendiente: entrega `entrega=true`, piloto DP5 y acta del usuario (U13 ya mitigado).

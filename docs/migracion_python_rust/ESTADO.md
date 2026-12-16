@@ -29,8 +29,8 @@ Rama `estudio/integracion-auditoria-v2-20261216` (desde `3478f30`), publicada. *
   - Con varias sesiones de otros cortes, Trabajo pide elegir cuál retomar.
   - Las filas automáticas muestran su tipo en RES del Excel.
   - Trabajo se abre con Ctrl+4.
-- **Íconos (U09).** El programa, la ventana, el instalador y la extensión Integral (2.13.3) tienen ícono. El diseño es provisional y lo decide el usuario (DP2). Tras actualizar, «Recargar» la Integral en `chrome://extensions`.
-- `BLOQUEADO`: piloto SITFA con 6 pestañas (DP5).
+- **Íconos (U09).** El programa, la ventana, el instalador y la extensión Integral (2.13.3) tienen ícono. Diseño aprobado por el usuario (DP2). Tras actualizar, «Recargar» la Integral en `chrome://extensions`.
+- Piloto SITFA con 4 y 6 pestañas autorizado (DP5); lo ejecuta el usuario. El límite global sigue en 16.
 - **Pendiente del usuario:**
   - Mover el exe viejo de `actualizaciones` a `aplicadas`.
   - Autorizar la publicación.

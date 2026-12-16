@@ -153,6 +153,17 @@ La CI se disparó en la rama con los pasos del crate y de Residencia (T00 comple
   `resumen.json` subdivide 3×2 en 6 partes.
 - **B12.** Los atajos Ctrl+número siguen el orden visual. Trabajo pasa de Ctrl+3 a Ctrl+4.
 
+## Decisiones del propietario (16-dic-2026)
+
+- **Mitigación U13.** Verificada: el exe viejo (`10c5d0f`) y su `SHA256.txt` ya estaban en
+  `actualizaciones\aplicadas`. En `actualizaciones` y en la carpeta adicional de OneDrive no queda ningún candidato.
+  No hubo que mover nada.
+- **DP2.** Aprobado el ícono provisional de B9 (Flow azul, Integral verde, «F» con onda). Queda como definitivo.
+- **DP5.** Autorizado un piloto acotado con 4 y 6 pestañas. Lo ejecuta el propietario en SITFA, en horario
+  autorizado, comparando las métricas de §VII.6 (Flow no navega SITFA por su cuenta). El límite global sigue en 16
+  hasta ver el resultado.
+- **Entrega.** El propietario dará acceso con `gh` para lanzar `entrega=true` desde esta sesión.
+
 ## Pendiente del propietario
 
 1. **Mitigación inmediata de U13 (B0).** Mover `flow_rust.exe` y `SHA256.txt` de
