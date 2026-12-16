@@ -45,6 +45,7 @@ jobs:
           python3 tools/verificar_solo_lectura.py --autoprueba
           python3 tools/verificar_solo_lectura.py
           python3 tools/verificar_referencia_python.py
+          python3 tools/generar_iconos.py --comprobar
 
   validar:
     runs-on: windows-latest

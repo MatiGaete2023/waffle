@@ -31,13 +31,18 @@ macro_rules! integral {
     ($ruta:literal) => { ($ruta, include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/descargador/extension_integral/", $ruta)).as_slice()) };
 }
 
-const INTEGRAL: [(&str, &[u8]); 6] = [
+const INTEGRAL: [(&str, &[u8]); 10] = [
     integral!("manifest.json"),
     integral!("background.js"),
     integral!("conexion.css"),
     integral!("conexion.html"),
     integral!("conexion.js"),
     integral!("pagina.js"),
+    // U09 (D15): íconos propios de la Integral (tools/generar_iconos.py).
+    integral!("icons/icono16.png"),
+    integral!("icons/icono32.png"),
+    integral!("icons/icono48.png"),
+    integral!("icons/icono128.png"),
 ];
 
 pub fn archivos(edicion: Edicion) -> &'static [(&'static str, &'static [u8])] {
@@ -180,11 +185,35 @@ pub fn abrir_extensiones_chrome() -> bool {
 mod tests {
     use super::*;
 
+    /// T18 (U09, D15): la Integral declara sus íconos (manifiesto y botón) y todos van incluidos en el ejecutable, como
+    /// PNG del tamaño declarado; el ícono del programa y su recurso existen.
+    #[test]
+    fn t18_la_integral_y_el_programa_llevan_sus_iconos() {
+        let m: serde_json::Value = serde_json::from_slice(archivos(Edicion::Integral)[0].1).unwrap();
+        for seccion in [&m["icons"], &m["action"]["default_icon"]] {
+            let iconos = seccion.as_object().expect("íconos declarados");
+            assert_eq!(iconos.len(), 4);
+            for (lado, ruta) in iconos {
+                let ruta = ruta.as_str().unwrap();
+                let (_, datos) = archivos(Edicion::Integral).iter().find(|(r, _)| *r == ruta).unwrap_or_else(|| panic!("falta {ruta}"));
+                assert!(datos.starts_with(b"\x89PNG\r\n\x1a\n"), "{ruta}");
+                let ancho = u32::from_be_bytes(datos[16..20].try_into().unwrap());
+                assert_eq!(ancho.to_string(), *lado, "{ruta}");
+            }
+        }
+        let raiz = Path::new(env!("CARGO_MANIFEST_DIR")).join("recursos").join("iconos");
+        let ico = std::fs::read(raiz.join("flow_rust.ico")).unwrap();
+        assert_eq!(&ico[..4], &[0, 0, 1, 0], "cabecera ICO");
+        assert_eq!(u16::from_le_bytes([ico[4], ico[5]]), 4, "16, 32, 48 y 256");
+        assert!(std::fs::metadata(raiz.join("flow_rust.res")).unwrap().len() > ico.len() as u64 / 2);
+        assert_eq!(std::fs::metadata(raiz.join("ventana_64.rgba")).unwrap().len(), 64 * 64 * 4);
+    }
+
     #[test]
     fn integral_incluye_extension_propia_y_manifest_actualizado() {
         let a = archivos(Edicion::Integral);
         let m: serde_json::Value = serde_json::from_slice(a.iter().find(|(n, _)| *n == "manifest.json").unwrap().1).unwrap();
-        assert_eq!(m["version"], "2.13.2");
+        assert_eq!(m["version"], "2.13.3");
         // Chrome muestra `version_name`: debe empezar con la misma versión que `version`.
         for edicion in [Edicion::Integral, Edicion::Lite] {
             let m: serde_json::Value = serde_json::from_slice(archivos(edicion)[0].1).unwrap();
@@ -213,7 +242,7 @@ mod tests {
     fn instala_las_dos_ediciones_con_sus_versiones_y_es_idempotente() {
         let base = carpeta_temporal();
         assert!(matches!(version(Edicion::Lite).as_str(), "1.1.0" | "1.2.0"));
-        assert_eq!(version(Edicion::Integral), "2.13.2");
+        assert_eq!(version(Edicion::Integral), "2.13.3");
         let lite = instalar(Edicion::Lite, &base).unwrap();
         assert!(lite.ends_with("extension-lite"), "la carpeta es fija: no lleva la versión");
         assert!(lite.join("icons/icono128.png").is_file());
@@ -248,7 +277,7 @@ mod tests {
         std::fs::write(primera.carpeta.join("manifest.json"), manifest.to_string()).unwrap();
         let segunda = instalar_en_el_lugar(Edicion::Integral, &base).unwrap();
         assert_eq!(segunda.carpeta, primera.carpeta, "la carpeta no cambia");
-        assert_eq!(segunda.cambio, Cambio::Actualizada { de: "2.8.0".into(), a: "2.13.2".into() });
+        assert_eq!(segunda.cambio, Cambio::Actualizada { de: "2.8.0".into(), a: "2.13.3".into() });
         assert!(!segunda.carpeta.join("restos.js").exists());
         assert_eq!(instalar_en_el_lugar(Edicion::Integral, &base).unwrap().cambio, Cambio::SinCambios);
         let _ = std::fs::remove_dir_all(&base);
