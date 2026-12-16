@@ -626,45 +626,86 @@ pub fn res_tipo(txt: &str) -> Option<&'static str> {
     }
 }
 
-fn nomenclatura(regs: &[&Registro]) -> String {
-    const INFORME: &str = "Ingreso Informe de Cumplimiento X";
-    const EGRESO: &str = "Egreso de servicio protección especializada y otras redes";
+const NOMENCLATURA_INFORME: &str = "Ingreso Informe de Cumplimiento X";
+const NOMENCLATURA_EGRESO: &str = "Egreso de servicio protección especializada y otras redes";
+
+/// Texto entre comillas tras «nomenclatura» («», “”, "", ‘’ o '').
+fn nomenclatura_entre_comillas(texto: &str) -> Option<String> {
     static ENTRE_COMILLAS: OnceLock<Regex> = OnceLock::new();
-    let entre_comillas = ENTRE_COMILLAS.get_or_init(|| {
-        Regex::new(r#"(?i)nomenclatura\s*[«"“]\s*([^»"”\n]+?)\s*[»"”]"#).unwrap()
-    });
-    let mut ordenadas = regs.to_vec();
-    ordenadas.sort_by_key(|r| {
-        if res_tipo(&r.res) == Some("NOMENCL") {
-            0
-        } else if r.acciones.contains(&"NOMENCL") {
-            1
-        } else {
-            2
-        }
-    });
-    for r in ordenadas {
-        if let Some(texto) = entre_comillas.captures(r.observacion()) {
-            return texto[1].split_whitespace().collect::<Vec<_>>().join(" ");
-        }
-        if r.eventos.iter().any(|e| e == crate::motor::ESPERA_INGRESO_EFECTIVO_SIS) {
-            return "Ingreso Efectivo".into();
-        }
-        let texto = normalizar(r.observacion());
-        let egreso = texto.contains("egreso");
-        let informe = ["ingreso informe", "informe de cumplimiento", "informe de avance"]
-            .iter().any(|patron| texto.contains(patron));
-        match (egreso, informe) {
-            (true, true) => continue,
-            (true, false) => return EGRESO.into(),
-            (false, true) => return INFORME.into(),
-            (false, false) if r.eventos.iter().any(|e| e == "HISTORIA.C10_ESCRITO") => {
-                return INFORME.into();
-            }
-            _ => {}
+    let re = ENTRE_COMILLAS.get_or_init(|| Regex::new(r#"(?i)nomenclatura\s*[«"“‘']\s*([^»"”’'\n]+?)\s*[»"”’']"#).unwrap());
+    re.captures(texto).map(|c| c[1].split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty())
+}
+
+/// Heurística de Python sobre el texto de la propia fila.
+fn nomenclatura_heuristica(texto: &str) -> Option<String> {
+    let texto = normalizar(texto);
+    let egreso = texto.contains("egreso");
+    let informe = ["ingreso informe", "informe de cumplimiento", "informe de avance"].iter().any(|p| texto.contains(p));
+    match (egreso, informe) {
+        (true, false) => Some(NOMENCLATURA_EGRESO.into()),
+        (false, true) => Some(NOMENCLATURA_INFORME.into()),
+        _ => None,
+    }
+}
+
+/// D08 · nomenclatura de una fila, solo con datos de esa fila (H09: nunca del texto de otra persona del mismo RIT).
+/// Precedencia: la nomenclatura entrecomillada en la observación editada por la persona (decisión humana); el evento
+/// del motor (ingreso efectivo SIS, causa finalizada, informe C10); la entrecomillada en la propuesta o en el texto
+/// original del aviso CT-07; la heurística sobre el texto de la fila.
+pub fn nomenclatura_de(r: &Registro) -> Option<String> {
+    if let Some(t) = r.editada.as_deref().and_then(nomenclatura_entre_comillas) {
+        return Some(t);
+    }
+    let evento = |e: &str| r.eventos.iter().any(|x| x == e);
+    if evento(crate::motor::ESPERA_INGRESO_EFECTIVO_SIS) {
+        return Some("Ingreso Efectivo".into());
+    }
+    if evento("HISTORIA.P_FINALIZADA") {
+        return Some(NOMENCLATURA_EGRESO.into());
+    }
+    if evento("HISTORIA.C10_ESCRITO") {
+        return Some(NOMENCLATURA_INFORME.into());
+    }
+    let original_ct07 = r.avisos.iter().find_map(|a| a.split_once("Texto propuesto originalmente: ").map(|(_, t)| t));
+    [Some(r.propuesta.as_str()), original_ct07].into_iter().flatten().find_map(nomenclatura_entre_comillas)
+        .or_else(|| nomenclatura_heuristica(r.observacion()))
+}
+
+/// Variables que la plantilla de un tribunal y tipo usa (las demás no se muestran ni se exigen).
+pub fn plantilla_usa(trib: &str, tipo: &str, var: &str) -> bool {
+    match var {
+        "NOMENCLATURA" => tipo == "NOMENCL",
+        "DURACION" | "FECHA_RESOLUCION" => tipo == "PC_IE" && trib != "LAJA",
+        "FECHA" => trib != "LAJA",
+        "NOMBRE" | "RUT" | "PROGRAMA" => tipo != "NOMENCL",
+        _ => true,
+    }
+}
+
+/// Claves que `variables_proyecto` siempre llena.
+pub const CLAVES_PROYECTO: [&str; 10] =
+    ["RIT", "NOMBRE", "RUT", "PROGRAMA", "FECHA", "FECHA_RESOLUCION", "DURACION", "NOMENCLATURA", "PERSONAS", "DETALLE_PERSONAS"];
+
+/// CA1: un proyecto restaurado de una sesión antigua tiene todas las claves que su plantilla usa (vacías si faltan),
+/// así ninguna marca `{{CLAVE}}` queda sin sustituir.
+pub fn completar_claves(p: &mut Proyecto) {
+    for k in CLAVES_PROYECTO {
+        if plantilla_usa(&p.tribunal_clave, &p.tipo, k) {
+            p.vars.entry(k.to_string()).or_default();
         }
     }
-    String::new()
+}
+
+/// CA1/D09: motivo por el que un proyecto no se genera: texto con una marca `{{…}}` sin sustituir o sin nomenclatura.
+pub fn proyecto_bloqueado(p: &Proyecto) -> Option<String> {
+    let texto = texto_proyecto(p).join("\n");
+    if texto.contains("{{") {
+        return Some(format!("{} · {}: el texto conserva una marca {{{{…}}}} sin completar.", p.tipo, p.rit));
+    }
+    if texto.contains("[COMPLETAR NOMENCLATURA]") {
+        return Some(format!("{} · {}: falta la NOMENCLATURA.", p.tipo, p.rit));
+    }
+    None
 }
 
 const TIPOS_PROYECTO: [&str; 3] = ["PC_IE", "PC_INFO", "NOMENCL"];
@@ -785,76 +826,137 @@ pub fn preparar_proyectos(w: &Trabajo, cfg: &Config, solo_seleccionadas: bool) -
             if let Some(ids) = grupos.get_mut(&(trib.clone(), rit.clone(), t)) { ids.push(i); }
         }
     }
-    grupos
-        .into_iter()
-        .map(|((trib, _, tipo), ids)| {
-            let regs: Vec<&Registro> = ids.iter().map(|i| &w.registros[*i]).collect();
-            let junta = |k: &str| {
-                let mut v: Vec<String> = Vec::new();
-                for r in &regs {
-                    let x = if k == "nombre" { limpiar_nombre(&w.value(r, k)) } else { w.value(r, k) };
-                    if !x.is_empty() && !v.contains(&x) {
-                        v.push(x);
-                    }
+    let mut proyectos = Vec::new();
+    for ((trib, _, tipo), ids) in grupos {
+        // D09: un proyecto NOMENCL por nomenclatura distinta de sus filas NOMENCL; las demás filas del caso (hermanas o
+        // sin nomenclatura determinable) acompañan a cada parte, como hoy.
+        let mut partes: Vec<(Option<String>, Vec<usize>)> = vec![(None, ids.clone())];
+        if tipo == "NOMENCL" {
+            let nombres: Vec<(usize, Option<String>)> = ids
+                .iter()
+                .map(|&i| (i, efectivos(&w.registros[i]).contains(&"NOMENCL").then(|| nomenclatura_de(&w.registros[i])).flatten()))
+                .collect();
+            let mut distintos: Vec<String> = Vec::new();
+            for n in nombres.iter().filter_map(|(_, n)| n.clone()) {
+                if !distintos.contains(&n) {
+                    distintos.push(n);
                 }
-                lista_y(&v)
+            }
+            partes = match distintos.len() {
+                0 => vec![(Some(String::new()), ids.clone())],
+                1 => vec![(distintos.pop(), ids.clone())],
+                _ => distintos
+                    .into_iter()
+                    .map(|nombre| {
+                        let filas = nombres.iter().filter(|(_, n)| n.is_none() || n.as_ref() == Some(&nombre)).map(|(i, _)| *i).collect();
+                        (Some(nombre), filas)
+                    })
+                    .collect(),
             };
-            let mut vars = BTreeMap::new();
-            vars.insert("RIT".into(), w.value(regs[0], "rit"));
-            vars.insert("NOMBRE".into(), junta("nombre"));
-            vars.insert("RUT".into(), junta("rut"));
-            vars.insert("PROGRAMA".into(), {
-                let p: Vec<String> = regs.iter().map(|r| titulo_programa(&w.value(r, "programa"))).fold(vec![], |mut a, x| {
-                    if !a.contains(&x) {
-                        a.push(x)
-                    }
-                    a
-                });
-                lista_y(&p)
-            });
-            vars.insert("FECHA".into(), fecha_en_palabras(crate::util::hoy()));
-            let mut fechas: Vec<String> = Vec::new();
-            for f in regs.iter().filter_map(|r| w.date(r, "resolucion")).map(fecha_en_palabras) {
-                if !fechas.contains(&f) {
-                    fechas.push(f);
-                }
-            }
-            vars.insert("FECHA_RESOLUCION".into(), lista_y(&fechas));
-            vars.insert("DURACION".into(), junta("duracion"));
-            let nombre_nomenclatura = if tipo == "NOMENCL" { nomenclatura(&regs) } else { String::new() };
-            vars.insert("NOMENCLATURA".into(), nombre_nomenclatura);
-            // `grouped_values`: personas distintas por nombre y RUT, con sus programas.
-            let mut personas: Vec<(String, String, Vec<String>)> = Vec::new();
-            for r in &regs {
-                let (nombre, rut, programa) = (limpiar_nombre(&w.value(r, "nombre")), w.value(r, "rut"), w.value(r, "programa"));
-                match personas.iter_mut().find(|(n, u, _)| clave(n) == clave(&nombre) && clave(u) == clave(&rut)) {
-                    Some(p) => p.2.push(programa),
-                    None => personas.push((nombre, rut, vec![programa])),
-                }
-            }
-            let cedula = |n: &str, u: &str| format!("{n}, cédula de identidad N° {}", if u.is_empty() { "[COMPLETAR RUT]" } else { u });
-            vars.insert("PERSONAS".into(), lista_y(&personas.iter().map(|(n, u, _)| cedula(n, u)).collect::<Vec<_>>()));
-            vars.insert(
-                "DETALLE_PERSONAS".into(),
-                personas.iter().map(|(n, u, p)| format!("{}, programa {}", cedula(n, u), lista_y(p))).collect::<Vec<_>>().join("; "),
-            );
-            let programas: std::collections::BTreeSet<String> = regs.iter().map(|r| clave(&w.value(r, "programa"))).collect();
-            let marca = |b: bool| if b { "1".to_string() } else { String::new() };
-            vars.insert("_PLURAL".into(), marca(personas.len() > 1));
-            vars.insert("_VARIOS_PROGRAMAS".into(), marca(programas.len() > 1));
-            vars.insert("_VARIAS_FECHAS".into(), marca(fechas.len() > 1));
-            Proyecto {
-                tribunal: cfg.tribunal_nombre(&trib, &w.value(regs[0], "tribunal")),
-                tribunal_clave: trib,
-                rit: w.value(regs[0], "rit"),
+        }
+        for (nomenclatura, ids) in partes {
+            let vars = variables_proyecto(w, &ids, tipo, nomenclatura);
+            proyectos.push(Proyecto {
+                tribunal: cfg.tribunal_nombre(&trib, &w.value(&w.registros[ids[0]], "tribunal")),
+                tribunal_clave: trib.clone(),
+                rit: w.value(&w.registros[ids[0]], "rit"),
                 tipo: tipo.into(),
                 vars,
                 registros: ids,
                 incluir: true,
                 dependencia: String::new(),
+            });
+        }
+    }
+    proyectos
+}
+
+/// Nomenclatura de un proyecto armado: la de sus filas NOMENCL (o, si ninguna lo es, la de sus filas), la primera
+/// determinable. Vacía si no hay ninguna (la generación queda bloqueada hasta completarla).
+fn nomenclatura_de_proyecto(w: &Trabajo, ids: &[usize]) -> String {
+    let origen = tiene_res_origen(w);
+    let nomencl: Vec<usize> = ids.iter().copied().filter(|&i| efectivos_con(w, &w.registros[i], origen).contains(&"NOMENCL")).collect();
+    let candidatas = if nomencl.is_empty() { ids.to_vec() } else { nomencl };
+    candidatas.iter().find_map(|&i| nomenclatura_de(&w.registros[i])).unwrap_or_default()
+}
+
+/// Variables de un proyecto (las que lee la plantilla) a partir de sus filas. `nomenclatura`: la de la parte (D09);
+/// `None` la calcula de las filas.
+pub fn variables_proyecto(w: &Trabajo, ids: &[usize], tipo: &str, nomenclatura: Option<String>) -> BTreeMap<String, String> {
+    let regs: Vec<&Registro> = ids.iter().map(|i| &w.registros[*i]).collect();
+    let junta = |k: &str| {
+        let mut v: Vec<String> = Vec::new();
+        for r in &regs {
+            let x = if k == "nombre" { limpiar_nombre(&w.value(r, k)) } else { w.value(r, k) };
+            if !x.is_empty() && !v.contains(&x) {
+                v.push(x);
             }
-        })
-        .collect()
+        }
+        lista_y(&v)
+    };
+    let mut vars = BTreeMap::new();
+    vars.insert("RIT".into(), w.value(regs[0], "rit"));
+    vars.insert("NOMBRE".into(), junta("nombre"));
+    vars.insert("RUT".into(), junta("rut"));
+    vars.insert("PROGRAMA".into(), {
+        let p: Vec<String> = regs.iter().map(|r| titulo_programa(&w.value(r, "programa"))).fold(vec![], |mut a, x| {
+            if !a.contains(&x) {
+                a.push(x)
+            }
+            a
+        });
+        lista_y(&p)
+    });
+    vars.insert("FECHA".into(), fecha_en_palabras(crate::util::hoy()));
+    let mut fechas: Vec<String> = Vec::new();
+    for f in regs.iter().filter_map(|r| w.date(r, "resolucion")).map(fecha_en_palabras) {
+        if !fechas.contains(&f) {
+            fechas.push(f);
+        }
+    }
+    vars.insert("FECHA_RESOLUCION".into(), lista_y(&fechas));
+    vars.insert("DURACION".into(), junta("duracion"));
+    let nombre_nomenclatura = if tipo == "NOMENCL" {
+        nomenclatura.unwrap_or_else(|| nomenclatura_de_proyecto(w, ids))
+    } else {
+        String::new()
+    };
+    vars.insert("NOMENCLATURA".into(), nombre_nomenclatura);
+    // `grouped_values`: personas distintas por nombre y RUT, con sus programas.
+    let mut personas: Vec<(String, String, Vec<String>)> = Vec::new();
+    for r in &regs {
+        let (nombre, rut, programa) = (limpiar_nombre(&w.value(r, "nombre")), w.value(r, "rut"), w.value(r, "programa"));
+        match personas.iter_mut().find(|(n, u, _)| clave(n) == clave(&nombre) && clave(u) == clave(&rut)) {
+            Some(p) => p.2.push(programa),
+            None => personas.push((nombre, rut, vec![programa])),
+        }
+    }
+    let cedula = |n: &str, u: &str| format!("{n}, cédula de identidad N° {}", if u.is_empty() { "[COMPLETAR RUT]" } else { u });
+    vars.insert("PERSONAS".into(), lista_y(&personas.iter().map(|(n, u, _)| cedula(n, u)).collect::<Vec<_>>()));
+    vars.insert(
+        "DETALLE_PERSONAS".into(),
+        personas.iter().map(|(n, u, p)| format!("{}, programa {}", cedula(n, u), lista_y(p))).collect::<Vec<_>>().join("; "),
+    );
+    let programas: std::collections::BTreeSet<String> = regs.iter().map(|r| clave(&w.value(r, "programa"))).collect();
+    let marca = |b: bool| if b { "1".to_string() } else { String::new() };
+    vars.insert("_PLURAL".into(), marca(personas.len() > 1));
+    vars.insert("_VARIOS_PROGRAMAS".into(), marca(programas.len() > 1));
+    vars.insert("_VARIAS_FECHAS".into(), marca(fechas.len() > 1));
+    vars
+}
+
+/// B3: al cambiar el tipo de un proyecto se recalculan sus variables; los valores que la persona editó se conservan
+/// en las claves que la nueva plantilla sigue usando.
+pub fn recalcular_por_tipo(w: &Trabajo, p: &mut Proyecto, tipo_anterior: &str) {
+    let calculadas_antes = variables_proyecto(w, &p.registros, tipo_anterior, None);
+    let mut nuevas = variables_proyecto(w, &p.registros, &p.tipo, None);
+    for (k, v) in &p.vars {
+        let editada = calculadas_antes.get(k) != Some(v);
+        if editada && plantilla_usa(&p.tribunal_clave, &p.tipo, k) && !(k == "NOMENCLATURA" && v.trim().is_empty()) {
+            nuevas.insert(k.clone(), v.clone());
+        }
+    }
+    p.vars = nuevas;
 }
 
 fn ciudad(trib: &str) -> &'static str {
@@ -1140,6 +1242,8 @@ pub enum FormatoWord {
 pub struct ResultadoWord {
     pub carpeta: PathBuf,
     pub archivos: Vec<(PathBuf, Vec<usize>)>,
+    /// CA1/D09: proyectos incluidos que no se generaron y por qué.
+    pub bloqueados: Vec<String>,
 }
 
 /// Etiqueta legible de tipo de proyecto (`kind_label` de Python).
@@ -2197,7 +2301,7 @@ fn generar_word_interno(
         std::fs::write(&ruta, datos).map_err(|e| format!("No se pudo guardar {}: {e}", ruta.display()))?;
         archivos.push((ruta, indices));
     }
-    Ok(ResultadoWord { carpeta, archivos })
+    Ok(ResultadoWord { carpeta, archivos, bloqueados: Vec::new() })
 }
 
 /// Genera un .docx por tribunal con índice al inicio y salto de página entre proyectos (E-P1).
@@ -2206,9 +2310,24 @@ pub fn generar_word_por_tribunal(proyectos: &[Proyecto], dir: &Path, fecha: Naiv
     generar_word_interno(proyectos, dir, fecha, FormatoWord::PorTribunal, None)
 }
 
-/// Genera proyectos Word según el formato elegido: uno por proyecto o uno por tribunal.
+/// Genera proyectos Word según el formato elegido: uno por proyecto o uno por tribunal. CA1/D09: un proyecto con una
+/// marca `{{…}}` sin sustituir o sin NOMENCLATURA no se genera; se informa en `bloqueados` (los índices de
+/// `archivos` siguen siendo los de `proyectos`).
 pub fn generar_word_formato(proyectos: &[Proyecto], dir: &Path, fecha: NaiveDate, formato: FormatoWord) -> Result<ResultadoWord, String> {
-    generar_word_interno(proyectos, dir, fecha, formato, None)
+    let mut bloqueados = Vec::new();
+    let mut aptos = proyectos.to_vec();
+    for p in aptos.iter_mut().filter(|p| p.incluir) {
+        if let Some(motivo) = proyecto_bloqueado(p) {
+            bloqueados.push(motivo);
+            p.incluir = false;
+        }
+    }
+    if !bloqueados.is_empty() && !aptos.iter().any(|p| p.incluir) {
+        return Err(format!("No se generó ningún proyecto: {}", bloqueados.join(" ")));
+    }
+    let mut res = generar_word_interno(&aptos, dir, fecha, formato, None)?;
+    res.bloqueados = bloqueados;
+    Ok(res)
 }
 
 /// Un .docx por proyecto, con la matriz institucional exacta de su tribunal y tipo, en una carpeta nueva.
@@ -2246,6 +2365,108 @@ pub fn escribir_xlsx(hojas: &[(&str, Vec<String>, Vec<Vec<String>>)], path: &Pat
 #[cfg(test)]
 mod pruebas_word {
     use super::*;
+
+    fn caso_nomencl(filas: Vec<Registro>) -> Trabajo {
+        Trabajo { cols: HashMap::from([("rit", 0), ("tribunal", 1)]), registros: filas, ..Default::default() }
+    }
+
+    fn fila(i: usize, rit: &str, acciones: Vec<&'static str>, propuesta: &str) -> Registro {
+        Registro {
+            fila_excel: i,
+            values: vec![Cell::Text(rit.into()), Cell::Text("LAJA".into())],
+            acciones,
+            resolucion: "auto".into(),
+            propuesta: propuesta.into(),
+            ..Default::default()
+        }
+    }
+
+    /// T08 (U05, D08, D09, H09, CA1): nomenclatura por fila, sin contaminación de hermanas, una parte por nomenclatura,
+    /// recálculo al cambiar el tipo y ninguna marca `{{` en lo que se genera.
+    #[test]
+    fn t08_nomenclatura_por_fila_y_salvaguardas() {
+        // Eventos del motor sin texto que nombre la nomenclatura.
+        let mut finalizada = fila(2, "X-1-2099", vec!["NOMENCL"], "");
+        finalizada.eventos.push("HISTORIA.P_FINALIZADA".into());
+        assert_eq!(nomenclatura_de(&finalizada).as_deref(), Some(NOMENCLATURA_EGRESO));
+        let mut c10 = fila(2, "X-1-2099", vec!["NOMENCL"], "");
+        c10.eventos.push("HISTORIA.C10_ESCRITO".into());
+        assert_eq!(nomenclatura_de(&c10).as_deref(), Some(NOMENCLATURA_INFORME));
+        // La edición humana entrecomillada prevalece (prueba existente de `trabajo.rs`).
+        c10.editada = Some("Aplicar nomenclatura “Ingreso informe de diagnóstico”.".into());
+        assert_eq!(nomenclatura_de(&c10).as_deref(), Some("Ingreso informe de diagnóstico"));
+        // CT-07: la propuesta reiterada ya no nombra la nomenclatura; se toma del texto original del aviso.
+        let mut reiterada = fila(2, "X-1-2099", vec!["NOMENCL"], "Persona: se reitera la sugerencia formulada en la observación del 1 de octubre de 2099.");
+        reiterada.avisos.push("CT-07: la observación propuesta repetía la del 01/10/2099; se consigna la reiteración. Texto propuesto originalmente: se remite proyecto que aplica nomenclatura 'Ingreso Efectivo Ficticio' a fin de regularizar.".into());
+        assert_eq!(nomenclatura_de(&reiterada).as_deref(), Some("Ingreso Efectivo Ficticio"));
+
+        // H09: una hermana del mismo RIT con «egreso» en su texto no da nombre al proyecto de otra persona.
+        let w = caso_nomencl(vec![
+            fila(2, "X-1-2099", vec!["NOMENCL"], "Sin texto que nombre la nomenclatura."),
+            fila(3, "X-1-2099", vec!["PC_IE"], "Se informa egreso del programa de otra persona."),
+        ]);
+        let proyectos = preparar_proyectos(&w, &Config::default(), false);
+        let nomencl = proyectos.iter().find(|p| p.tipo == "NOMENCL").unwrap();
+        assert_eq!(nomencl.vars["NOMENCLATURA"], "", "no se toma el texto de la hermana");
+        assert_eq!(nomencl.registros, [0, 1], "la hermana sigue vinculada como hoy");
+        assert!(proyecto_bloqueado(nomencl).is_some_and(|m| m.contains("falta la NOMENCLATURA")));
+
+        // D09: dos nomenclaturas en el mismo RIT ⇒ dos proyectos, cada uno con las filas hermanas del caso.
+        let w = caso_nomencl(vec![
+            fila(2, "X-1-2099", vec!["NOMENCL"], "Se aplica nomenclatura «Ingreso Efectivo»."),
+            fila(3, "X-1-2099", vec!["NOMENCL"], "Se aplica nomenclatura «Egreso de servicio protección especializada y otras redes»."),
+            fila(4, "X-1-2099", vec!["PC_IE"], "Hermana."),
+        ]);
+        let mut partes: Vec<(String, Vec<usize>)> = preparar_proyectos(&w, &Config::default(), false)
+            .into_iter()
+            .filter(|p| p.tipo == "NOMENCL")
+            .map(|p| (p.vars["NOMENCLATURA"].clone(), p.registros))
+            .collect();
+        partes.sort();
+        assert_eq!(partes, [(NOMENCLATURA_EGRESO.to_string(), vec![1, 2]), ("Ingreso Efectivo".to_string(), vec![0, 2])]);
+
+        // Cambio de tipo PC_IE → NOMENCL: la NOMENCLATURA se recalcula; lo editado que sigue aplicando se conserva.
+        let mut pc = preparar_proyectos(&w, &Config::default(), false).into_iter().find(|p| p.tipo == "PC_IE").unwrap();
+        pc.vars.insert("PERSONAS".into(), "personas editadas".into());
+        pc.vars.insert("FECHA".into(), "fecha editada".into());
+        pc.registros = vec![0];
+        pc.tipo = "NOMENCL".into();
+        recalcular_por_tipo(&w, &mut pc, "PC_IE");
+        assert_eq!((pc.vars["NOMENCLATURA"].as_str(), pc.vars["PERSONAS"].as_str()), ("Ingreso Efectivo", "personas editadas"));
+        assert_ne!(pc.vars["FECHA"], "fecha editada", "Laja no usa {{{{FECHA}}}}: se recalcula");
+
+        // CA1: un proyecto de una sesión antigua sin la clave NOMENCLATURA se completa y nunca deja `{{`.
+        let mut antiguo = pc.clone();
+        antiguo.vars.remove("NOMENCLATURA");
+        assert!(proyecto_bloqueado(&antiguo).is_some(), "sin la clave queda una marca sin sustituir");
+        completar_claves(&mut antiguo);
+        assert!(!texto_proyecto(&antiguo).iter().any(|t| t.contains("{{")));
+        assert!(proyecto_bloqueado(&antiguo).is_some_and(|m| m.contains("NOMENCLATURA")));
+        assert!(proyecto_bloqueado(&pc).is_none());
+        assert!(!texto_proyecto(&pc).iter().any(|t| t.contains("{{")));
+        // La generación del producto omite el bloqueado e informa el motivo; el docx generado no lleva `{{`.
+        let dir = std::env::temp_dir().join(format!("flow_t08_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for formato in [FormatoWord::PorProyecto, FormatoWord::PorTribunal] {
+            let r = generar_word_formato(&[pc.clone(), antiguo.clone()], &dir, NaiveDate::from_ymd_opt(2099, 12, 22).unwrap(), formato).unwrap();
+            assert_eq!(r.bloqueados.len(), 1, "{:?}", r.bloqueados);
+            assert_eq!(r.archivos.iter().map(|(_, i)| i.clone()).collect::<Vec<_>>(), [vec![0]]);
+            for (ruta, _) in &r.archivos {
+                let mut z = zip::ZipArchive::new(std::fs::File::open(ruta).unwrap()).unwrap();
+                let mut xml = String::new();
+                std::io::Read::read_to_string(&mut z.by_name("word/document.xml").unwrap(), &mut xml).unwrap();
+                assert!(!xml.contains("{{") && xml.contains("Ingreso Efectivo"));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        // H29: un cambio del motor que altera los tipos efectivos o la nomenclatura deja el proyecto desactualizado.
+        let mut w = w;
+        let mut sellado = preparar_proyectos(&w, &Config::default(), false).into_iter().find(|p| p.tipo == "NOMENCL").unwrap();
+        crate::preparados::sellar_proyecto(&w, &Config::default(), &mut sellado);
+        assert!(!crate::preparados::proyecto_obsoleto(&w, &Config::default(), &sellado));
+        w.registros[sellado.registros[0]].acciones = vec!["NOMENCL", "PC_INFO"];
+        assert!(crate::preparados::proyecto_obsoleto(&w, &Config::default(), &sellado));
+    }
 
     #[test]
     fn proyectos_mezclados_precedencia_por_fila_y_evidencia() {

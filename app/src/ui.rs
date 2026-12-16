@@ -367,6 +367,9 @@ impl OperacionProductos {
                     }
                 }
                 self.aviso(format!("Proyectos generados: {n_archivos} archivo(s), {n_proyectos} proyecto(s) en {}", res.carpeta.display()), false);
+                for motivo in &res.bloqueados {
+                    self.aviso(format!("No se generó {motivo}"), true);
+                }
                 self.marcar_sucio();
                 self.registrar(res.carpeta, "Proyectos de resolución (Word)");
             }
@@ -922,6 +925,8 @@ impl App {
         self.huellas_cache.clear();
         self.bsel = (!self.borradores.is_empty()).then_some(0);
         self.proyectos = preparados_p;
+        // CA1: proyectos de sesiones anteriores con todas las claves que su plantilla usa.
+        self.proyectos.iter_mut().for_each(crate::productos::completar_claves);
         self.psel = (!self.proyectos.is_empty()).then_some(0);
         self.vista = Vista::Trabajo;
         self.revision_bitacoras = None;
@@ -3728,6 +3733,7 @@ impl App {
             theme::card(p).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     let pr = &mut self.proyectos[j];
+                    let tipo_anterior = pr.tipo.clone();
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Tipo").color(p.muted));
                         egui::ComboBox::from_id_salt("ptipo").selected_text(pr.tipo.clone()).show_ui(ui, |ui| {
@@ -3737,6 +3743,12 @@ impl App {
                         });
                         ui.label(RichText::new(&pr.tribunal).color(p.muted));
                     });
+                    // B3: otro tipo recalcula sus variables (p. ej., la NOMENCLATURA) y conserva lo que la persona editó.
+                    if pr.tipo != tipo_anterior {
+                        if let Some(w) = self.work.as_ref() {
+                            crate::productos::recalcular_por_tipo(w, pr, &tipo_anterior);
+                        }
+                    }
                     egui::Grid::new("pvars").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                         let (tc, tp) = (pr.tribunal_clave.clone(), pr.tipo.clone());
                         for (k, v) in pr.vars.iter_mut() {
@@ -4763,15 +4775,7 @@ impl App {
     }
 }
 
-fn plantilla_usa(trib: &str, tipo: &str, var: &str) -> bool {
-    match var {
-        "NOMENCLATURA" => tipo == "NOMENCL",
-        "DURACION" | "FECHA_RESOLUCION" => tipo == "PC_IE" && trib != "LAJA",
-        "FECHA" => trib != "LAJA",
-        "NOMBRE" | "RUT" | "PROGRAMA" => tipo != "NOMENCL",
-        _ => true,
-    }
-}
+use crate::productos::plantilla_usa;
 
 fn texto_json(v: &serde_json::Value) -> String {
     v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())

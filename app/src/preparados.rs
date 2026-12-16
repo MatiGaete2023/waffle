@@ -57,20 +57,21 @@ pub fn huella_borrador(b: &Borrador) -> String {
 /// Huella de lo que el producto lee: sus registros (texto vigente, RES, exclusión, campos y valores de origen), la
 /// configuración que alimenta correos y proyectos y la captura. No incluye el texto editable del producto.
 pub fn dependencia(w: &Trabajo, cfg: &Config, registros: &[usize], tipo: &str) -> String {
+    // H29: un proyecto depende también de los tipos efectivos de sus filas y, si es NOMENCL, de su nomenclatura; los
+    // borradores de correo no (su `tipo` no es de proyecto).
+    let es_proyecto = ["PC_IE", "PC_INFO", "NOMENCL"].contains(&tipo);
     let filas: Vec<serde_json::Value> = registros
         .iter()
         .map(|&i| match w.registros.get(i) {
-            Some(r) => json!({
-                "fila": r.fila_excel,
-                "observacion": r.observacion(),
-                "res": r.res,
-                "resolucion": r.resolucion,
-                "gestiones_correo": r.gestiones_correo,
-                "excluido": r.excluido,
-                "campos": r.campos,
-                "anulaciones": r.anulaciones,
-                "valores": r.values.iter().map(|c| c.display()).collect::<Vec<_>>(),
-            }),
+            Some(r) if es_proyecto => {
+                let mut v = fila_dependencia(r);
+                v["tipos"] = json!(crate::productos::res_efectiva(w, r).1);
+                if tipo == "NOMENCL" {
+                    v["nomenclatura"] = json!(crate::productos::nomenclatura_de(r));
+                }
+                v
+            }
+            Some(r) => fila_dependencia(r),
             None => json!({"fila": i, "ausente": true}),
         })
         .collect();
@@ -89,6 +90,20 @@ pub fn dependencia(w: &Trabajo, cfg: &Config, registros: &[usize], tipo: &str) -
         "captura": w.hash,
         "corte": w.corte.map(|c| c.to_string()),
     }))
+}
+
+fn fila_dependencia(r: &crate::trabajo::Registro) -> serde_json::Value {
+    json!({
+        "fila": r.fila_excel,
+        "observacion": r.observacion(),
+        "res": r.res,
+        "resolucion": r.resolucion,
+        "gestiones_correo": r.gestiones_correo,
+        "excluido": r.excluido,
+        "campos": r.campos,
+        "anulaciones": r.anulaciones,
+        "valores": r.values.iter().map(|c| c.display()).collect::<Vec<_>>(),
+    })
 }
 
 pub fn sellar_borrador(w: &Trabajo, cfg: &Config, b: &mut Borrador) {
