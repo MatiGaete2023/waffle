@@ -29,7 +29,8 @@ jobs:
       - name: Probar el prototipo sin Excel
         run: cargo test --locked
       - name: Compilar el ejecutable
-        run: cargo build --locked --release
+        # El ejecutable independiente exige la característica `standalone` (en la integración, Residencia vive en Flow).
+        run: cargo build --locked --release --features standalone
       - name: Preparar descarga para pruebas
         run: |
           New-Item -ItemType Directory -Path entrega | Out-Null

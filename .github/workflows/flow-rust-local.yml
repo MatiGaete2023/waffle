@@ -239,7 +239,8 @@ jobs:
       - name: Probar todas las pruebas con variables
         shell: pwsh
         run: |
-          cargo test --manifest-path app/Cargo.toml --locked --bin flow_rust -- --include-ignored --skip exporta_mismo_lote_de_python --skip velocidad_20000
+          # T02 necesita Excel de escritorio (COM), que el runner no tiene: corre en local con `tools/probar_app.sh todo`.
+          cargo test --manifest-path app/Cargo.toml --locked --bin flow_rust -- --include-ignored --skip exporta_mismo_lote_de_python --skip velocidad_20000 --skip t02_la_copia_com_sobre_el_consolidado
       - name: Contrastar ZIP V1 con el productor nativo histórico
         if: inputs.entrega
         shell: pwsh
