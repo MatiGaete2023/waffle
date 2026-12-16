@@ -2039,6 +2039,10 @@ impl Descargador {
                                 self.ejecucion.contexto.rapido = self.ejecucion.contexto.rapido.limitado();
                                 if let Some(e) = self.ejecucion.contexto.guardar_preferencias() { ui.label(e); }
                             }
+                            // D13: el reparto baja el tope de la principal al límite global; al terminar se vuelve al elegido.
+                            if ejecutando {
+                                self.ultimo_tope_puente = None;
+                            }
                             if !ejecutando {
                                 if let Some(puente) = &self.conexion.puente {
                                     let tope = self.ejecucion.contexto.rapido.tope();

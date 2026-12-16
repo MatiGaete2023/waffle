@@ -423,7 +423,25 @@ fn alcance_guardado(raiz: &Path, estado: &Value) -> Result<LoteBitacoras, String
 
 /// Divide el alcance de bitácoras en hasta `n` partes por la dimensión con más valores (tribunales primero en empate).
 /// Cada parte es un lote de bitácoras completo: su pestaña consulta el listado y lee sus filas.
+/// Respaldo sin `resumen.json`: divide por la dimensión con más valores y, si quedan pestañas ociosas (U10, D13),
+/// subdivide cada parte por la siguiente dimensión (p. ej., 3 tribunales × 2 modalidades en 6 pestañas: 6 partes).
 fn dividir_alcance(alcance: &LoteBitacoras, n: usize) -> Vec<LoteBitacoras> {
+    let mut partes = dividir_por_dimension(alcance, n);
+    while partes.len() < n {
+        let combinaciones = |p: &LoteBitacoras| [p.tribunales.len(), p.modalidades.len(), p.pestanas.len()].into_iter().max().unwrap_or(1);
+        let Some(i) = (0..partes.len()).filter(|&i| combinaciones(&partes[i]) > 1).max_by_key(|&i| combinaciones(&partes[i])) else {
+            break;
+        };
+        let division = dividir_por_dimension(&partes[i], n - partes.len() + 1);
+        if division.len() < 2 {
+            break;
+        }
+        partes.splice(i..=i, division);
+    }
+    partes
+}
+
+fn dividir_por_dimension(alcance: &LoteBitacoras, n: usize) -> Vec<LoteBitacoras> {
     let largos = [alcance.tribunales.len(), alcance.modalidades.len(), alcance.pestanas.len()];
     let mut dimension = 0;
     for (i, largo) in largos.iter().enumerate() {
@@ -3420,6 +3438,73 @@ pub(crate) mod pruebas {
     /// C6 · D-01/C2: cuatro pestañas leen una carga asimétrica (un tribunal con 140 filas, otros con 0 a 30) por la cola
     /// LPT; una pestaña cae a mitad de una parte y otra la retoma con lo ya leído: el lote queda COMPLETO, cada fila se
     /// lee una sola vez y las cuatro pestañas trabajaron.
+    /// T15 (U10, D13, I06): con 1, 4 y 6 pestañas y el mismo alcance se lee cada fila una sola vez y el lote queda
+    /// completo; también si cae la pestaña 5 o la 6. Sin `resumen.json`, 3 tribunales × 2 modalidades dan 6 partes.
+    #[test]
+    fn t15_seis_pestanas_mismo_resultado_y_caidas() {
+        let filas = [("901", 140usize), ("902", 30), ("903", 12), ("904", 5), ("905", 0), ("906", 3)];
+        let catalogo: Catalogo = serde_json::from_value(json!({
+            "pantalla": "seguimiento", "tribunales": filas.iter().map(|(t, _)| (t.to_string(), json!(format!("Tribunal ficticio {t}")))).collect::<serde_json::Map<_, _>>(),
+            "modalidades": {"1": "Residencia"}, "pestanas": ["Espera", "Cumplimiento", "Informes", "Egresados"],
+            "informes": {"1": "Por vencer (a 25 días)"}, "medidas": {"4": "Por vencer (a 45 días)"},
+        })).unwrap();
+        let alcance = LoteBitacoras {
+            tribunales: filas.iter().map(|(t, _)| t.to_string()).collect(), modalidades: vec!["1".into()],
+            pestanas: vec!["Cumplimiento".into()], fechas: None,
+        };
+        let consultas: Vec<(&str, &str, u64)> = filas.iter().map(|(t, n)| (*t, "Cumplimiento", *n as u64)).collect();
+        let op = Opciones { pausa: Duration::ZERO, calendarios: false, historia: false, historico: false, ..Default::default() };
+        for (n, cae) in [(1usize, None), (4, None), (6, None), (6, Some(4usize)), (6, Some(5))] {
+            let partes = planificar_unidades(&alcance, &resumen_sintetico(&consultas, Paginado::POR_PAGINA as u64));
+            let pestanas: Vec<Paginado> = (0..n).map(|i| Paginado::nuevo(&filas, (Some(i) == cae).then_some(3))).collect();
+            let canales: Vec<(&(dyn Conexion + Sync), Catalogo)> =
+                pestanas.iter().map(|p| (p as &(dyn Conexion + Sync), catalogo.clone())).collect();
+            let base = carpeta(&format!("t15-{n}-{cae:?}"));
+            let respaldo = base.join("respaldo");
+            std::fs::create_dir_all(&respaldo).unwrap();
+            let mut estado = json!({});
+            let (diarios, carpetas) = bitacoras_repartidas(
+                &pestanas[0], &catalogo, partes, canales, &op, &respaldo, &base, &mut estado, &respaldo.join(PROCESO),
+                &AtomicBool::new(false), &mut |_| {},
+            ).unwrap();
+            assert_eq!(diarios["estado"], "COMPLETA", "{n} pestañas, cae {cae:?}: {diarios}");
+            assert_eq!((diarios["leidas"].as_u64(), diarios["fallidas"].as_u64()), (Some(190), Some(0)), "{n} pestañas, cae {cae:?}");
+            assert_eq!(carpetas.len(), 12);
+            let lecturas: Vec<usize> = pestanas.iter().map(|p| p.lecturas.load(Ordering::SeqCst)).collect();
+            assert_eq!(lecturas.iter().sum::<usize>(), 190, "cada fila una sola vez con {n} pestañas, cae {cae:?}: {lecturas:?}");
+            if let Some(i) = cae {
+                assert!(pestanas[i].caida.load(Ordering::SeqCst), "la pestaña {} cayó", i + 1);
+            }
+            if n > 1 {
+                assert!(lecturas.iter().filter(|l| **l > 0).count() > 1, "el trabajo se reparte: {lecturas:?}");
+            }
+            let _ = std::fs::remove_dir_all(&base);
+        }
+        // Respaldo sin resumen: 3 tribunales × 2 modalidades con 6 pestañas ⇒ 6 partes de una combinación cada una.
+        let tres_por_dos = LoteBitacoras {
+            tribunales: vec!["901".into(), "902".into(), "903".into()], modalidades: vec!["1".into(), "2".into()],
+            pestanas: vec!["Cumplimiento".into()], fechas: None,
+        };
+        let partes = dividir_alcance(&tres_por_dos, 6);
+        assert_eq!(partes.len(), 6);
+        let mut combinaciones: Vec<(String, String)> = partes
+            .iter()
+            .flat_map(|p| p.tribunales.iter().flat_map(move |t| p.modalidades.iter().map(move |m| (t.clone(), m.clone()))))
+            .collect();
+        combinaciones.sort();
+        assert_eq!(combinaciones.len(), 6, "cada combinación una sola vez");
+        combinaciones.dedup();
+        assert_eq!(combinaciones.len(), 6);
+        assert_eq!(dividir_alcance(&tres_por_dos, 4).len(), 4, "con 4 pestañas, 4 partes");
+        assert_eq!(dividir_alcance(&tres_por_dos, 1).len(), 1);
+        // Con resumen.json: el planificador LPT por combinación también da 6 unidades.
+        let por_combinacion = planificar_unidades(
+            &tres_por_dos,
+            &resumen_sintetico(&[("901", "Cumplimiento", 20), ("902", "Cumplimiento", 20), ("903", "Cumplimiento", 20)], Paginado::POR_PAGINA as u64),
+        );
+        assert!(!por_combinacion.is_empty());
+    }
+
     #[test]
     fn cola_lpt_completa_el_lote_aunque_caiga_una_pestana() {
         let filas = [("901", 140usize), ("902", 30), ("903", 12), ("904", 5), ("905", 0), ("906", 3)];

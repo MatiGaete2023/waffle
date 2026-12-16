@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 pub const TIPO: &str = "PILOTO_LISTADOS";
 /// Máximo de conexiones simultáneas (la principal y hasta tres adicionales).
-pub const PESTANAS: usize = 4;
+pub const PESTANAS: usize = 6;
 
 #[derive(Debug)]
 pub enum Evento {

@@ -45,6 +45,16 @@ pub fn limitar_pausa(valor: f64) -> f64 {
 pub const PAUSA_SANA_MIN_MS: u64 = 100;
 pub const CONCURRENCIA_MAX: usize = 4;
 
+/// U10 (D13): límite global de lecturas en vuelo entre todas las pestañas. Por defecto, el techo vigente con cuatro
+/// pestañas (4 × 4): seis pestañas no aumentan la carga potencial sobre SITFA. Subirlo requiere un piloto autorizado.
+pub const CONCURRENCIA_GLOBAL_DEFECTO: usize = 4 * CONCURRENCIA_MAX;
+
+/// Tope de lecturas simultáneas de cada pestaña al repartir entre `pestanas`: `max(1, global / pestanas)`, sin
+/// superar el tope elegido ni `CONCURRENCIA_MAX`.
+pub fn tope_por_pestana(elegido: usize, pestanas: usize) -> usize {
+    (CONCURRENCIA_GLOBAL_DEFECTO / pestanas.max(1)).max(1).min(elegido.clamp(1, CONCURRENCIA_MAX))
+}
+
 /// Configuración opt-in. Por omisión se conserva la pausa fija y un único fetch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

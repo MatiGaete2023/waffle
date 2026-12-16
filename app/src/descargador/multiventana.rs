@@ -1,4 +1,4 @@
-//! Conexión de hasta cuatro pestañas. El contexto de las bitácoras y la evidencia
+//! Conexión de hasta seis pestañas (U10). El contexto de las bitácoras y la evidencia
 //! visible permanecen en el puente principal; cada lote compatible reparte consultas enteras.
 use super::{
     flujo_csmp, lote, paquete, piloto, Alcance, Catalogo, Edicion, ExtensionDetectada, Pantalla,
@@ -10,6 +10,17 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
+
+/// D13: todas las pestañas leen con el mismo tope, `max(1, global / pestañas)` acotado por el elegido en la principal;
+/// así el total en vuelo no supera el límite global. Devuelve el tope aplicado.
+pub fn aplicar_tope_global(principal: &Puente, adicionales: &[Arc<Puente>], pestanas: usize) -> usize {
+    let tope = super::preferencias::tope_por_pestana(principal.concurrencia(), pestanas);
+    principal.configurar_concurrencia(tope);
+    for adicional in adicionales {
+        adicional.configurar_concurrencia(tope);
+    }
+    tope
+}
 
 pub struct Conexion {
     pub principal: Arc<Puente>,
@@ -41,11 +52,7 @@ impl lote::Conexion for Conexion {
             .collect();
         match preparar(&puentes, solicitud, ESPERA_RECONEXION, emitir) {
             Ok(canales) if canales.len() > 1 => {
-                // Cada pestaña adicional lee con el mismo tope que la principal.
-                let tope = self.principal.concurrencia();
-                for adicional in &self.adicionales {
-                    adicional.configurar_concurrencia(tope);
-                }
+                aplicar_tope_global(&self.principal, &self.adicionales, canales.len());
                 canales
             }
             Ok(_) => Vec::new(),
@@ -1036,6 +1043,31 @@ mod pruebas {
             self.ordenes.lock().unwrap().push((comando.into(), Instant::now()));
             self.sitio.lock().unwrap().llamar(comando, payload, plazo)
         }
+    }
+
+    /// T15 (D13): el tope por pestaña respeta el límite global con 1 a 6 pestañas; con 4 y el tope máximo nada cambia
+    /// frente a hoy (4 por pestaña); con 6, 2 por pestaña. El tope elegido en la principal nunca se sube.
+    #[test]
+    fn t15_el_total_en_vuelo_no_supera_el_limite_global() {
+        use super::super::preferencias::{tope_por_pestana, CONCURRENCIA_GLOBAL_DEFECTO, CONCURRENCIA_MAX};
+        assert_eq!(piloto::PESTANAS, 6);
+        for n in 1..=piloto::PESTANAS {
+            for elegido in 1..=CONCURRENCIA_MAX {
+                let t = tope_por_pestana(elegido, n);
+                assert!(t >= 1 && t <= elegido && n * t <= CONCURRENCIA_GLOBAL_DEFECTO, "{n} pestañas, elegido {elegido}: {t}");
+            }
+        }
+        assert_eq!(tope_por_pestana(CONCURRENCIA_MAX, 4), 4, "con cuatro pestañas, como hoy");
+        assert_eq!(tope_por_pestana(CONCURRENCIA_MAX, 6), 2);
+        let principal = Puente::abrir().unwrap();
+        principal.configurar_concurrencia(CONCURRENCIA_MAX);
+        let adicionales: Vec<Arc<Puente>> = (0..5).map(|_| Arc::new(Puente::abrir().unwrap())).collect();
+        let tope = aplicar_tope_global(&principal, &adicionales, 6);
+        let total = principal.concurrencia() + adicionales.iter().map(|p| p.concurrencia()).sum::<usize>();
+        assert_eq!((tope, total), (2, 12));
+        assert!(total <= CONCURRENCIA_GLOBAL_DEFECTO);
+        principal.cerrar();
+        adicionales.iter().for_each(|p| p.cerrar());
     }
 
     const TRIBUNALES: usize = 17;
