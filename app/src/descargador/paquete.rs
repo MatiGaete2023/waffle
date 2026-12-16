@@ -65,7 +65,78 @@ pub const TABLAS: [&str; 9] = [
 const EXTENDIDAS: [&str; 2] = ["escritos", "historico_proteccion"];
 /// `contract.EXTENSIONS`: columnas aditivas al final, solo si alguna fila las trae.
 fn extensiones(tabla: &str) -> &'static [&'static str] {
-    if tabla == "historia_tramites" { &["folio", "stage", "annex_visible", "raw_json"] } else { &[] }
+    match tabla {
+        "historia_tramites" => &["folio", "stage", "annex_visible", "raw_json"],
+        // U01 (D11): última observación del Centro por ingreso, calculada antes del recorte de la ventana.
+        "consultas" => &[CENTRO_ULTIMA_OBS, CENTRO_ULTIMA_OBS_ESTADO],
+        _ => &[],
+    }
+}
+
+/// D11: columnas opcionales al final de las consultas de bitácora (contrato 1.x, columnas opcionales).
+pub const CENTRO_ULTIMA_OBS: &str = "centro_ultima_obs";
+pub const CENTRO_ULTIMA_OBS_ESTADO: &str = "centro_ultima_obs_estado";
+
+/// Diferencia declarada frente a Python (D11, U01): las dos columnas opcionales de la última observación del
+/// Centro se quitan de `consultas.csv` y de `queries` antes de comparar (y se recalcula su huella en el manifiesto).
+/// Nada más se ajusta. Solo lo usan los contrastes con los oráculos de Flow Python.
+pub fn sin_ultima_observacion(obtenido: &mut std::collections::BTreeMap<String, Value>) {
+    let Some(Value::String(texto)) = obtenido.get("data/consultas.csv").cloned() else { return };
+    let mut lector = csv::Reader::from_reader(texto.as_bytes());
+    let encabezados = lector.headers().unwrap().clone();
+    if !encabezados.iter().any(|c| c == CENTRO_ULTIMA_OBS) {
+        return;
+    }
+    let filas: Vec<Fila> = lector
+        .records()
+        .map(|r| {
+            encabezados
+                .iter()
+                .zip(r.unwrap().iter())
+                .filter(|(k, _)| ![CENTRO_ULTIMA_OBS, CENTRO_ULTIMA_OBS_ESTADO].contains(k))
+                .map(|(k, v)| (k.to_string(), json!(v)))
+                .collect()
+        })
+        .collect();
+    let bytes = csv_bytes("consultas", &filas).unwrap();
+    let manifiesto = obtenido.get_mut("manifest.json").unwrap();
+    for archivo in manifiesto["files"].as_array_mut().unwrap().iter_mut().filter(|f| f["path"] == "data/consultas.csv") {
+        archivo["bytes"] = json!(bytes.len());
+        archivo["sha256"] = json!(sha256(&bytes));
+    }
+    for q in manifiesto["queries"].as_array_mut().into_iter().flatten() {
+        if let Some(q) = q.as_object_mut() {
+            q.remove(CENTRO_ULTIMA_OBS);
+            q.remove(CENTRO_ULTIMA_OBS_ESTADO);
+        }
+    }
+    obtenido.insert("data/consultas.csv".into(), json!(String::from_utf8(bytes).unwrap()));
+}
+
+/// D11: fecha (ISO) de la última entrada del Centro con autor válido en toda la lectura (antes del recorte por
+/// `desde`) y su estado: `VERIFICADA` (lectura completa sin advertencias), `PARCIAL` (lectura recortada o advertida:
+/// «última visible»), `SIN_OBSERVACIONES` (lectura completa sin entradas con autor) o `NO_CONSULTADA` (falló).
+pub fn ultima_observacion_centro(lectura: &Value) -> (String, &'static str) {
+    if lectura["coverage"] == "FALLIDA" {
+        return (String::new(), "NO_CONSULTADA");
+    }
+    let ultima = lectura["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|e| crate::captura::revision::autor_centro_valido(e["autor"].as_str().unwrap_or("")))
+        .filter_map(|e| e["fecha"].as_str().and_then(|f| f.get(..10)).filter(|f| f.parse::<chrono::NaiveDate>().is_ok()))
+        .max()
+        .map(str::to_string);
+    let completa = matches!(lectura["alcance"].as_str(), Some("COMPLETA" | "VACIA_COMPROBADA"))
+        && lectura["coverage"] != "PARCIAL"
+        && lectura["warnings"].as_array().is_none_or(Vec::is_empty);
+    match (ultima, completa) {
+        (Some(f), true) => (f, "VERIFICADA"),
+        (Some(f), false) => (f, "PARCIAL"),
+        (None, true) => (String::new(), "SIN_OBSERVACIONES"),
+        (None, false) => (String::new(), "PARCIAL"),
+    }
 }
 
 fn sha256(datos: &[u8]) -> String {
@@ -2248,6 +2319,12 @@ pub fn exportar_con(carpetas: &[PathBuf], destino: &Path, op: &Opciones) -> Resu
             }
             let cobertura = texto(&s["coverage"]);
             d.consulta(&qid, &seleccion, &cobertura, &cuando, "1".into(), 1, Some("bitacoras"), "");
+            // D11: antes del recorte de eventos previos a `desde` (más abajo).
+            let (ultima, estado_ultima) = ultima_observacion_centro(s);
+            if let Some(fila) = d.tabla("consultas").last_mut() {
+                fila.insert(CENTRO_ULTIMA_OBS.into(), json!(ultima));
+                fila.insert(CENTRO_ULTIMA_OBS_ESTADO.into(), json!(estado_ultima));
+            }
             if cobertura == "FALLIDA" {
                 d.aviso(&qid, "BITACORA_FALLIDA", &texto(&s["error"]));
                 d.motivo(&qid, "BITACORA_FALLIDA");
@@ -2398,6 +2475,15 @@ pub fn exportar_con(carpetas: &[PathBuf], destino: &Path, op: &Opciones) -> Resu
     if d.tiene("escritos") {
         estados.insert("escritos".into(), json!(cobertura_de(&d, &["escritos"])));
     }
+    // D11: con bitácoras, las columnas opcionales quedan en todas las consultas (vacías fuera de bitácoras), así el CSV
+    // y `queries` del manifiesto coinciden fila a fila.
+    if d.filas("consultas").iter().any(|q| q.contains_key(CENTRO_ULTIMA_OBS)) {
+        for q in d.tabla("consultas").iter_mut() {
+            for k in [CENTRO_ULTIMA_OBS, CENTRO_ULTIMA_OBS_ESTADO] {
+                q.entry(k).or_insert(json!(""));
+            }
+        }
+    }
     let historico_incompleto = d.filas("consultas").iter()
         .any(|q| q["screen"] == "historico_proteccion" && !matches!(q["coverage"].as_str(), Some("COMPLETA" | "VACIA_COMPROBADA")));
     let (diagnostico, aviso_cobertura) = diagnostico_cobertura(&d, &estados);
@@ -2503,6 +2589,28 @@ mod tests {
             }
         }
         salida
+    }
+
+    /// T13 (U01, D11): la última observación del Centro es la mayor fecha con autor válido de toda la lectura (también
+    /// las anteriores a `desde`, que se calcula antes del recorte), con su estado.
+    #[test]
+    fn t13_ultima_observacion_del_centro() {
+        let lectura = |entradas: Value, alcance: &str, cobertura: &str, avisos: Value| {
+            json!({"entries": entradas, "alcance": alcance, "coverage": cobertura, "warnings": avisos})
+        };
+        let e = |fecha: &str, autor: &str| json!({"fecha": fecha, "autor": autor});
+        let desordenadas = json!([e("2026-03-02T10:00:00", "Usuario Centro"), e("2026-09-15T00:00:00", "Otra Persona"), e("2025-12-31", "Usuario Centro")]);
+        assert_eq!(ultima_observacion_centro(&lectura(desordenadas.clone(), "COMPLETA", "COMPLETA", json!([]))), ("2026-09-15".into(), "VERIFICADA"));
+        // Sin autor o con un marcador no cuenta.
+        let sin_autor = json!([e("2026-10-01", ""), e("2026-10-02", "---"), e("2026-01-05", "Usuario Centro")]);
+        assert_eq!(ultima_observacion_centro(&lectura(sin_autor, "COMPLETA", "COMPLETA", json!([]))), ("2026-01-05".into(), "VERIFICADA"));
+        // Lectura recortada o advertida: «última visible».
+        assert_eq!(ultima_observacion_centro(&lectura(desordenadas.clone(), "PARCIAL", "PARCIAL", json!([]))).1, "PARCIAL");
+        assert_eq!(ultima_observacion_centro(&lectura(desordenadas, "COMPLETA", "COMPLETA", json!(["aviso"]))).1, "PARCIAL");
+        assert_eq!(ultima_observacion_centro(&lectura(json!([e("2026-10-02", "-")]), "COMPLETA", "COMPLETA", json!([]))), (String::new(), "SIN_OBSERVACIONES"));
+        assert_eq!(ultima_observacion_centro(&json!({"coverage": "FALLIDA"})), (String::new(), "NO_CONSULTADA"));
+        // Paquete antiguo: sin las columnas, nada que leer (no es SIN_OBSERVACIONES).
+        assert!(columnas("consultas").unwrap().iter().all(|c| *c != CENTRO_ULTIMA_OBS));
     }
 
     #[test]
@@ -2659,6 +2767,19 @@ mod tests {
                         std::fs::copy(&destino, salida.join(format!("{nombre}.zip"))).unwrap();
                     }
                     let mut obtenido = contenido(&destino);
+                    // T13 (B7a): cada consulta de bitácora del paquete lleva el estado de la última observación del Centro.
+                    if let Some(Value::String(csv)) = obtenido.get("data/consultas.csv") {
+                        let mut lector = csv::Reader::from_reader(csv.as_bytes());
+                        let h = lector.headers().unwrap().clone();
+                        let col = |n: &str| h.iter().position(|c| c == n);
+                        for r in lector.records().map(Result::unwrap) {
+                            if r.get(col("screen").unwrap()) == Some("bitacoras") {
+                                let estado = col(CENTRO_ULTIMA_OBS_ESTADO).and_then(|c| r.get(c)).unwrap_or("");
+                                assert!(["VERIFICADA", "PARCIAL", "SIN_OBSERVACIONES", "NO_CONSULTADA"].contains(&estado), "{nombre}: {estado:?}");
+                            }
+                        }
+                    }
+                    sin_ultima_observacion(&mut obtenido);
                     let esperado: BTreeMap<String, Value> =
                         e["paquete"].as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
                     if let (Some(m_obt), Some(m_esp)) = (obtenido.get_mut("manifest.json"), esperado.get("manifest.json")) {

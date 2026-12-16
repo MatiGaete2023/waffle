@@ -30,6 +30,8 @@ Estados de tablas y consultas no prueban historia completa.
 | `history_complete` | true/false; content_read siempre false. Garantía institucional exige evidencia externa. |
 | `institutional_verified` | true/false; content_read siempre false. Garantía institucional exige evidencia externa. |
 | `error` | Texto literal; vacío si no aplicable. |
+| `centro_ultima_obs` | Opcional, al final (Flow Rust, D11). Solo en consultas de bitácora: fecha ISO de la última entrada del Centro con autor no vacío ni marcador, calculada sobre toda la lectura antes del recorte por período. Vacía si no hay o no se consultó. Ausente en paquetes anteriores: «no disponible». |
+| `centro_ultima_obs_estado` | Opcional, al final. Enum `VERIFICADA` (lectura completa sin advertencias), `PARCIAL` (lectura recortada o advertida: «última visible»), `SIN_OBSERVACIONES` (lectura completa sin entradas con autor), `NO_CONSULTADA` (lectura fallida). |
 
 ## registros
 

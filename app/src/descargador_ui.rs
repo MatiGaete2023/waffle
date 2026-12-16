@@ -2718,7 +2718,13 @@ mod pruebas_interfaz {
         let aviso = resultado.as_object_mut().unwrap().remove("aviso_cobertura").unwrap();
         assert_eq!(resultado, esperado, "resultado distinto de package_current_lot");
         let mut zip = zip::ZipArchive::new(std::fs::File::open(&destino).unwrap()).unwrap();
-        let mut manifiesto: Value = serde_json::from_reader(zip.by_name("manifest.json").unwrap()).unwrap();
+        let manifiesto: Value = serde_json::from_reader(zip.by_name("manifest.json").unwrap()).unwrap();
+        let mut consultas = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("data/consultas.csv").unwrap(), &mut consultas).unwrap();
+        // Diferencia declarada (D11): columnas opcionales de la última observación del Centro.
+        let mut partes = std::collections::BTreeMap::from([("manifest.json".to_string(), manifiesto), ("data/consultas.csv".to_string(), Value::String(consultas))]);
+        flow_rust::descargador::paquete::sin_ultima_observacion(&mut partes);
+        let mut manifiesto = partes.remove("manifest.json").unwrap();
         assert_eq!(manifiesto["downloader"]["version"], flow_rust::descargador::extension::version(Edicion::Integral));
         manifiesto["downloader"]["version"] = e["paquete"]["manifest.json"]["downloader"]["version"].clone();
         assert_eq!(manifiesto, e["paquete"]["manifest.json"], "el paquete de la interfaz difiere del de Flow Python");
