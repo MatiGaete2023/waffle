@@ -187,6 +187,9 @@ pub struct Trabajo {
     /// P1: otros programas consignados por el funcionario, por identificador de registro del paquete. Se guardan en
     /// la sesión y sobreviven al recálculo; la propuesta deja de repetir esa constancia.
     pub consignaciones: BTreeMap<String, Vec<String>>,
+    /// D04: sesiones del mismo archivo y etapa guardadas con otros cortes (corte, cuándo se guardó), cuando hay más de
+    /// una y la persona debe elegir cuál retomar. Vacío si no hay que elegir.
+    pub sesiones_otros_cortes: Vec<(NaiveDate, String)>,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone)]
@@ -230,6 +233,9 @@ struct Sesion {
     consignaciones: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     preparados: crate::preparados::Preparados,
+    /// Última copia de Excel vinculada (D04). Las sesiones anteriores no la traen.
+    #[serde(default)]
+    copia: Option<PathBuf>,
 }
 
 impl Trabajo {
@@ -788,6 +794,7 @@ impl Trabajo {
             guardada: chrono::Local::now().to_rfc3339(),
             consignaciones: self.consignaciones.clone(),
             preparados: self.preparados.clone(),
+            copia: self.copia.clone(),
             ..Default::default()
         };
         for r in &self.registros {
@@ -822,10 +829,61 @@ impl Trabajo {
     }
 
     fn restaurar(&mut self, cfg: &Config) {
+        self.sesiones_otros_cortes.clear();
+        let ruta = self.sesion_path();
+        if ruta.is_file() {
+            self.restaurar_desde(&ruta);
+        } else {
+            // D04: sin sesión de este corte, se busca la del mismo archivo y etapa con otro corte.
+            let otras = self.sesiones_de_otros_cortes();
+            match otras.as_slice() {
+                [] => {}
+                [(corte, _)] => return self.retomar_corte(*corte, cfg),
+                _ => {
+                    self.avisos.push(format!(
+                        "Hay {} sesiones guardadas de este archivo con otros cortes. Elige en Trabajo cuál retomar; mientras tanto no se aplicó ninguna.",
+                        otras.len()
+                    ));
+                    self.sesiones_otros_cortes = otras;
+                }
+            }
+        }
+        if !self.consignaciones.is_empty() || self.registros.iter().any(|r| !r.anulaciones.is_empty()) {
+            self.analizar(cfg);
+        }
+    }
+
+    /// Sesiones legibles del mismo archivo (hash completo) y etapa con un corte distinto del actual, más reciente primero.
+    fn sesiones_de_otros_cortes(&self) -> Vec<(NaiveDate, String)> {
+        let prefijo = format!("{}-{}-", &self.hash[..16.min(self.hash.len())], self.mode().key());
+        let Ok(rd) = std::fs::read_dir(config::data_dir().join("sesiones")) else { return Vec::new() };
+        let mut otras: Vec<(NaiveDate, String)> = rd
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(&prefijo))
+            .filter_map(|e| serde_json::from_str::<Sesion>(&std::fs::read_to_string(e.path()).ok()?).ok())
+            .filter(|s| s.hash == self.hash && s.modo == self.mode().key())
+            .filter_map(|s| Some((NaiveDate::parse_from_str(&s.corte, "%Y-%m-%d").ok()?, s.guardada)))
+            .filter(|(c, _)| Some(*c) != self.corte)
+            .collect();
+        otras.sort_by(|a, b| b.1.cmp(&a.1));
+        otras.dedup_by_key(|o| o.0);
+        otras
+    }
+
+    /// D04: reabre el trabajo con el corte de una sesión guardada y aplica sus decisiones. Cambiar después a otro corte
+    /// es una acción explícita de la persona.
+    pub fn retomar_corte(&mut self, corte: NaiveDate, cfg: &Config) {
+        self.sesiones_otros_cortes.clear();
+        self.corte = Some(corte);
+        self.analizar(cfg);
         self.restaurar_desde(&self.sesion_path());
         if !self.consignaciones.is_empty() || self.registros.iter().any(|r| !r.anulaciones.is_empty()) {
             self.analizar(cfg);
         }
+        self.avisos.push(format!(
+            "Se recuperó tu trabajo del corte {}; para analizar con otro corte, cámbialo y vuelve a abrir.",
+            corte.format("%d/%m/%Y")
+        ));
     }
 
     fn restaurar_desde(&mut self, ruta: &std::path::Path) {
@@ -834,8 +892,16 @@ impl Trabajo {
             self.avisos.push("La sesión anterior de este archivo no se pudo leer; se conserva sin cambios.".into());
             return;
         };
+        // H27: solo se aplican decisiones del mismo archivo (hash completo) y la misma etapa.
+        if s.hash != self.hash || s.modo != self.mode().key() {
+            self.avisos.push("La sesión guardada corresponde a otro archivo o etapa; no se aplicó.".into());
+            return;
+        }
         self.consignaciones = s.consignaciones;
         self.preparados = s.preparados;
+        if self.copia.is_none() {
+            self.copia = s.copia;
+        }
         let mut n = 0;
         for r in &mut self.registros {
             if let Some(d) = s.decisiones.get(&r.fila_excel) {
@@ -901,6 +967,66 @@ pub fn hex(b: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T06 (D04, H27, I08): la sesión de otro corte se recupera con su corte; con dos, se elige; una sesión antigua sin
+    /// `copia` carga; una sesión de otro archivo con el mismo prefijo de hash no se aplica.
+    #[test]
+    fn t06_sesion_de_otro_corte_se_recupera_con_su_corte_y_se_verifica() {
+        let (_candado, _perfil) = crate::prueba_entorno::perfil_aislado();
+        let cfg = Config::default();
+        let fecha = |d: u32| NaiveDate::from_ymd_opt(2026, 11, d).unwrap();
+        let ruta = crate::demo::libro(Mode::Espera, fecha(20)).unwrap();
+        let abrir = |corte| Trabajo::abrir_archivo(ruta.clone(), Some(Mode::Espera), corte, &cfg).unwrap();
+        let mut w = abrir(fecha(20));
+        w.registros[0].editada = Some("Edición ficticia".into());
+        w.copia = Some(PathBuf::from("copia_ficticia.xlsx"));
+        w.guardar_sesion().unwrap();
+        // Otro día, sin sesión de ese corte: se abre con el corte de la sesión guardada y se avisa.
+        let otro = abrir(fecha(21));
+        assert_eq!(otro.corte, Some(fecha(20)));
+        assert_eq!(otro.registros[0].editada.as_deref(), Some("Edición ficticia"));
+        assert_eq!(otro.copia.as_deref(), Some(std::path::Path::new("copia_ficticia.xlsx")));
+        assert!(otro.avisos.iter().any(|a| a.contains("Se recuperó tu trabajo del corte 20/11/2026")), "{:?}", otro.avisos);
+        // Una sesión antigua (sin el campo `copia`) se sigue cargando.
+        let archivo = w.sesion_path();
+        let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&archivo).unwrap()).unwrap();
+        json.as_object_mut().unwrap().remove("copia");
+        std::fs::write(&archivo, serde_json::to_vec(&json).unwrap()).unwrap();
+        let antigua = abrir(fecha(20));
+        assert_eq!(antigua.registros[0].editada.as_deref(), Some("Edición ficticia"));
+        assert!(antigua.copia.is_none());
+        // Dos sesiones con otros cortes: no se aplica ninguna hasta que la persona elige.
+        let mut segunda = abrir(fecha(20));
+        segunda.corte = Some(fecha(22));
+        segunda.registros[0].editada = Some("Otra edición ficticia".into());
+        segunda.guardar_sesion().unwrap();
+        let mut elegir = abrir(fecha(25));
+        assert_eq!(elegir.corte, Some(fecha(25)));
+        assert_eq!(elegir.sesiones_otros_cortes.iter().map(|o| o.0).collect::<std::collections::BTreeSet<_>>(), [fecha(20), fecha(22)].into());
+        assert!(elegir.registros[0].editada.is_none());
+        elegir.retomar_corte(fecha(22), &cfg);
+        assert_eq!((elegir.corte, elegir.registros[0].editada.as_deref()), (Some(fecha(22)), Some("Otra edición ficticia")));
+        assert!(elegir.sesiones_otros_cortes.is_empty());
+        // H27: una sesión con el mismo prefijo de hash pero otro hash completo (u otra etapa) no se aplica.
+        let mut ajena = abrir(fecha(20));
+        ajena.corte = Some(fecha(26));
+        let destino = ajena.sesion_path();
+        let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&archivo).unwrap()).unwrap();
+        json["hash"] = serde_json::json!(format!("{}ffff", &ajena.hash[..ajena.hash.len() - 4]));
+        json["corte"] = serde_json::json!("2026-11-26");
+        std::fs::write(&destino, serde_json::to_vec(&json).unwrap()).unwrap();
+        ajena.registros[0].editada = None;
+        ajena.restaurar_desde(&destino);
+        assert!(ajena.registros[0].editada.is_none());
+        assert!(ajena.avisos.iter().any(|a| a.contains("otro archivo o etapa")));
+        let mut json_modo = json.clone();
+        json_modo["hash"] = serde_json::json!(ajena.hash.clone());
+        json_modo["modo"] = serde_json::json!("informes");
+        std::fs::write(&destino, serde_json::to_vec(&json_modo).unwrap()).unwrap();
+        ajena.restaurar_desde(&destino);
+        assert!(ajena.registros[0].editada.is_none(), "otra etapa no se aplica");
+        let _ = std::fs::remove_file(ruta);
+    }
 
     #[test]
     fn conserva_el_conjunto_transferido_al_restaurar_una_sesion() {

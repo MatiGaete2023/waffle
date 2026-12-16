@@ -64,8 +64,16 @@ struct DialogoConciliacion {
 struct DialogoSincronia {
     conflictos: Vec<crate::sincronizar::Conflicto>,
     usar_excel: Vec<bool>,
-    headers: Vec<String>,
-    filas: Vec<Vec<Cell>>,
+    datos: CopiaLeida,
+}
+
+/// Encabezados, filas de datos y número de fila Excel de cada una (`sincronizar::leer_copia_numerada`).
+type CopiaLeida = (Vec<String>, Vec<Vec<Cell>>, Vec<usize>);
+
+/// T05: archivo que usa «Actualizar desde Excel…»: el elegido por la persona o, si no eligió, la copia vinculada que
+/// todavía existe. `None`: hay que preguntar.
+fn ruta_copia(vinculada: Option<&std::path::Path>, elegida: Option<PathBuf>) -> Option<PathBuf> {
+    elegida.or_else(|| vinculada.filter(|r| r.is_file()).map(std::path::Path::to_path_buf))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -790,9 +798,19 @@ impl App {
         let pedida = if previo_paquete { self.work.as_ref().map(|w| w.mode()) } else { self.pedida };
         match Trabajo::abrir_archivo(p.clone(), pedida, self.corte(), &self.cfg) {
             Ok(w) if previo_paquete && w.paquete.is_some() => self.conciliar_con_anterior(w, Default::default()),
-            Ok(w) => {
+            Ok(mut w) => {
+                // D05: un XLSX de Flow abierto como trabajo trae su revisión como ediciones.
+                let importada = crate::sincronizar::importar_revision_al_abrir(&mut w, &self.cfg);
                 self.work = Some(w);
                 self.activar_trabajo();
+                match importada {
+                    Some(Ok(r)) => {
+                        self.aviso(format!("Revisión de la copia de Excel incorporada: {} filas con ediciones.", r.filas_cambiadas), false);
+                        self.sucio = Some(Instant::now());
+                    }
+                    Some(Err(e)) => self.aviso(format!("La revisión de esta copia no se incorporó: {}", e.mensaje()), true),
+                    None => {}
+                }
             }
             Err(e) if previo_paquete && pedida.is_some() => match Trabajo::abrir_archivo(p, self.pedida, self.corte(), &self.cfg) {
                 Ok(w) => self.conciliar_con_anterior(w, Default::default()),
@@ -1103,20 +1121,33 @@ impl App {
         self.iniciar_producto(ctx, "Guardando observaciones…", move |op, progreso| op.guardar_excel(dir, progreso));
     }
 
+    /// «Actualizar desde Excel…» con otro archivo que la persona elige (H03).
+    fn actualizar_desde_otro_excel(&mut self) {
+        if let Some(r) = rfd::FileDialog::new().set_title("Copia de Excel de este trabajo").add_filter("Excel", &["xlsx", "xlsm"]).pick_file() {
+            self.actualizar_desde_excel_en(Some(r));
+        }
+    }
+
     /// «Actualizar desde Excel»: trae a Trabajo la revisión hecha en la última copia guardada.
-    fn actualizar_desde_excel(&mut self, previo: Option<(Vec<String>, Vec<Vec<Cell>>)>, resoluciones: crate::sincronizar::Resoluciones) {
+    fn actualizar_desde_excel(&mut self, previo: Option<CopiaLeida>, resoluciones: crate::sincronizar::Resoluciones) {
+        match previo {
+            Some(datos) => self.incorporar_copia(datos, resoluciones),
+            None => self.actualizar_desde_excel_en(None),
+        }
+    }
+
+    /// Lee el archivo elegido (o la copia vinculada; sin ninguna, pregunta) y lo incorpora.
+    fn actualizar_desde_excel_en(&mut self, elegida: Option<PathBuf>) {
         let Some(w) = self.work.as_mut() else { return };
-        let (headers, filas) = match previo {
-            Some(datos) => datos,
-            None => {
-                let ruta = match w.copia.clone().filter(|r| r.is_file()) {
+        let datos = {
+                let ruta = match ruta_copia(w.copia.as_deref(), elegida) {
                     Some(r) => r,
                     None => match rfd::FileDialog::new().set_title("Copia de Excel de este trabajo").add_filter("Excel", &["xlsx", "xlsm"]).pick_file() {
                         Some(r) => r,
                         None => return,
                     },
                 };
-                let leida = std::fs::read(&ruta).map_err(|e| format!("No se pudo leer la copia: {e}")).and_then(|b| crate::sincronizar::leer_copia(w, &b));
+                let leida = std::fs::read(&ruta).map_err(|e| format!("No se pudo leer la copia: {e}")).and_then(|b| crate::sincronizar::leer_copia_numerada(w, &b));
                 match leida {
                     Ok(datos) => {
                         w.copia = Some(ruta);
@@ -1127,9 +1158,15 @@ impl App {
                         return;
                     }
                 }
-            }
         };
-        match crate::sincronizar::actualizar(w, &self.cfg, &headers, &filas, &resoluciones) {
+        self.incorporar_copia(datos, Default::default());
+    }
+
+    fn incorporar_copia(&mut self, datos: CopiaLeida, resoluciones: crate::sincronizar::Resoluciones) {
+        let Some(w) = self.work.as_mut() else { return };
+        let (headers, filas, numeros) = &datos;
+        let numeros = (numeros.len() == filas.len()).then_some(numeros.as_slice());
+        match crate::sincronizar::actualizar_numerada(w, &self.cfg, headers, filas, numeros, &resoluciones) {
             Ok(resumen) => {
                 let mut texto = format!("Copia de Excel incorporada: {} filas cambiaron.", resumen.filas_cambiadas);
                 if resumen.recalculadas > 0 {
@@ -1145,7 +1182,7 @@ impl App {
             }
             Err(crate::sincronizar::Error::Conflictos(conflictos)) => {
                 let usar_excel = vec![false; conflictos.len()];
-                self.sincronia = Some(DialogoSincronia { conflictos, usar_excel, headers, filas });
+                self.sincronia = Some(DialogoSincronia { conflictos, usar_excel, datos });
             }
             Err(e) => self.aviso(e.mensaje(), true),
         }
@@ -1185,7 +1222,7 @@ impl App {
                 .zip(&d.usar_excel)
                 .map(|(c, usar)| ((c.fila, c.campo.clone()), if *usar { c.entrante.clone() } else { c.local.clone() }))
                 .collect();
-            self.actualizar_desde_excel(Some((d.headers, d.filas)), resoluciones);
+            self.actualizar_desde_excel(Some(d.datos), resoluciones);
         }
     }
 
@@ -2125,13 +2162,14 @@ impl App {
         let n_sin_obs = *self.view_cache.conteos.get("Sin observación").unwrap_or(&0);
         let estado = self.work.as_ref().unwrap().paquete.as_ref()
             .map(|p| p.fuente.estado("registros").to_owned());
-        let tiene_copia = self.work.as_ref().is_some_and(|w| w.copia.is_some());
+        let copia_vinculada = self.work.as_ref().and_then(|w| w.copia.as_ref()).and_then(|c| c.file_name()).map(|n| n.to_string_lossy().to_string());
         let tiene_cambios = self.work.as_ref().is_some_and(|w| w.cambios.is_some());
         let n_grupos_avisos = usize::from(tiene_cambios)
             + usize::from(!self.ordenes.is_empty())
             + usize::from(!self.view_cache.avisos_paquete.is_empty());
         let mut abrir_revision = false;
         let mut actualizar_excel = false;
+        let mut otro_excel = false;
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format!("Trabajo · {}", modo.label())).size(20.0).strong().color(p.text));
             ui.label(RichText::new(format!("{ms} ms{}", cruce.map(|c| format!(" · cruce «{c}»")).unwrap_or_default())).color(p.muted).size(12.0));
@@ -2141,8 +2179,19 @@ impl App {
                     abrir_revision = true;
                 }
             }
-            if tiene_copia && ui.button("Actualizar desde Excel").on_hover_text("Trae a Trabajo la revisión hecha en la última copia de Excel guardada: observación, FECHA_OBS, TT, CC y RES").clicked() {
+            // H03: siempre visible con trabajo abierto; muestra qué archivo se usará y permite elegir otro.
+            let ayuda = match &copia_vinculada {
+                Some(n) => format!("Trae a Trabajo la revisión hecha en «{n}»: observación, FECHA_OBS, TT, CC y RES"),
+                None => "Elige la copia de Excel revisada y trae a Trabajo su observación, FECHA_OBS, TT, CC y RES".to_string(),
+            };
+            if ui.button("Actualizar desde Excel…").on_hover_text(ayuda).clicked() {
                 actualizar_excel = true;
+            }
+            if let Some(n) = &copia_vinculada {
+                ui.label(RichText::new(format!("Copia: {n}")).color(p.muted).size(12.0));
+                if ui.small_button("Elegir otro archivo…").clicked() {
+                    otro_excel = true;
+                }
             }
             if n_grupos_avisos > 0 {
                 let lbl = format!("⚠ {n_grupos_avisos} panel(es) de avisos");
@@ -2161,6 +2210,30 @@ impl App {
         }
         if actualizar_excel {
             self.actualizar_desde_excel(None, Default::default());
+        }
+        if otro_excel {
+            self.actualizar_desde_otro_excel();
+        }
+        // D04: varias sesiones del mismo archivo con otros cortes: la persona elige cuál retomar.
+        let otras = self.work.as_ref().map(|w| w.sesiones_otros_cortes.clone()).unwrap_or_default();
+        if !otras.is_empty() {
+            let mut elegido = None;
+            theme::card_subtle(p).show(ui, |ui| {
+                ui.label(RichText::new("Hay trabajo guardado de este archivo con otros cortes. Elige cuál retomar (se abrirá con ese corte):").color(p.amber));
+                ui.horizontal_wrapped(|ui| {
+                    for (corte, guardada) in &otras {
+                        let cuando = chrono::DateTime::parse_from_rfc3339(guardada).map(|d| d.format("%d/%m/%Y %H:%M").to_string()).unwrap_or_default();
+                        if ui.button(format!("Corte {} · guardado {cuando}", corte.format("%d/%m/%Y"))).clicked() {
+                            elegido = Some(*corte);
+                        }
+                    }
+                });
+            });
+            if let Some(corte) = elegido {
+                let cfg = self.cfg.clone();
+                if let Some(w) = self.work.as_mut() { w.retomar_corte(corte, &cfg); }
+                self.activar_trabajo();
+            }
         }
         if self.avisos_trabajo_abiertos && n_grupos_avisos > 0 {
             ui.add_space(4.0);
@@ -4900,6 +4973,142 @@ mod pruebas_sincronia {
         w.copia = Some(truncada);
         app.actualizar_desde_excel(None, Default::default());
         assert!(app.avisos.iter().any(|(t, error, _)| *error && t.contains("Faltan registros en la copia")), "{:?}", app.avisos);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Paquete sintético `listados_dos_pestanas` en `base`, con o sin consolidado.
+    fn paquete_sintetico(base: &std::path::Path, consolidado: bool) -> PathBuf {
+        let oraculo: Value = serde_json::from_str(include_str!("../tests/datos/paquete.json")).unwrap();
+        let e = oraculo["escenarios"].as_array().unwrap().iter().find(|e| e["escenario"] == "listados_dos_pestanas").unwrap();
+        let lote = base.join("lote").join(e["lote"]["carpeta"].as_str().unwrap());
+        for (ruta, b64) in e["lote"]["archivos"].as_object().unwrap() {
+            let ruta = lote.join(ruta);
+            std::fs::create_dir_all(ruta.parent().unwrap()).unwrap();
+            std::fs::write(ruta, base64::engine::general_purpose::STANDARD.decode(b64.as_str().unwrap()).unwrap()).unwrap();
+        }
+        let zip = base.join("Captura.zip");
+        paquete::exportar_con(&[lote], &zip, &Opciones { consolidado, ..Opciones::default() }).unwrap();
+        zip
+    }
+
+    /// T05 (H03): «Actualizar desde Excel…» usa el archivo elegido; sin elección, la copia vinculada si existe.
+    #[test]
+    fn t05_la_copia_elegida_prevalece_sobre_la_vinculada() {
+        let (_candado, perfil) = crate::prueba_entorno::perfil_aislado();
+        let vinculada = perfil.join("vinculada.xlsx");
+        std::fs::write(&vinculada, b"x").unwrap();
+        let otra = perfil.join("otra.xlsx");
+        assert_eq!(ruta_copia(Some(&vinculada), Some(otra.clone())), Some(otra.clone()));
+        assert_eq!(ruta_copia(Some(&vinculada), None), Some(vinculada.clone()));
+        assert_eq!(ruta_copia(Some(&perfil.join("borrada.xlsx")), None), None, "una copia que ya no existe obliga a elegir");
+        assert_eq!(ruta_copia(None, None), None);
+    }
+
+    /// T01 (R13, U14): la copia guardada por Flow se vuelve a cargar sin cambios en la misma sesión y otro día, sin
+    /// sesión guardada (identidad y base recalculadas desde la propia copia). Tabla nueva: corre sin Excel.
+    #[test]
+    fn t01_la_copia_del_paquete_vuelve_a_cargarse_otro_dia() {
+        reimportar_otro_dia("t01", false);
+    }
+
+    /// T02 (H05, CA2): la copia preservada por Excel COM sobre el consolidado del paquete vuelve a cargarse sin cambios el
+    /// mismo día y otro día. Requiere Windows con Excel de escritorio: `cargo test -- --ignored t02_`.
+    #[test]
+    #[ignore = "requiere Excel de escritorio (COM)"]
+    #[cfg(windows)]
+    fn t02_la_copia_com_sobre_el_consolidado_vuelve_a_cargarse() {
+        reimportar_otro_dia("t02", true);
+    }
+
+    /// Agrega al paquete un `consolidado/consolidado.xlsx` sintético con las filas de la etapa y su procedencia SITFA
+    /// (estructura mínima que exige la copia preservada; el escenario sintético sale «No apto para CSMP» sin él).
+    fn agregar_consolidado(zip: &std::path::Path) {
+        use sha2::Digest;
+        let w = Trabajo::abrir_archivo(zip.to_path_buf(), None, NaiveDate::from_ymd_opt(2026, 11, 20).unwrap(), &Config::default()).unwrap();
+        let mut libro = rust_xlsxwriter::Workbook::new();
+        let hoja = libro.add_worksheet();
+        hoja.set_name(w.mode().label().to_uppercase()).unwrap();
+        for (c, h) in w.headers.iter().enumerate() {
+            hoja.write_string(0, c as u16, h).unwrap();
+        }
+        for (i, r) in w.registros.iter().enumerate() {
+            for (c, v) in r.values.iter().enumerate() {
+                match v {
+                    Cell::Number(n) => { hoja.write_number(1 + i as u32, c as u16, *n).unwrap(); }
+                    Cell::Empty => {}
+                    otro => { hoja.write_string(1 + i as u32, c as u16, otro.display()).unwrap(); }
+                }
+            }
+        }
+        let xlsx = libro.save_to_buffer().unwrap();
+        let original = std::fs::read(zip).unwrap();
+        let mut lector = zip::ZipArchive::new(std::io::Cursor::new(original)).unwrap();
+        let mut salida = Vec::new();
+        {
+            let mut escritor = zip::ZipWriter::new(std::io::Cursor::new(&mut salida));
+            let mut manifiesto = String::new();
+            std::io::Read::read_to_string(&mut lector.by_name("manifest.json").unwrap(), &mut manifiesto).unwrap();
+            let mut manifiesto: Value = serde_json::from_str(&manifiesto).unwrap();
+            let huella: String = sha2::Sha256::digest(&xlsx).iter().map(|b| format!("{b:02x}")).collect();
+            if manifiesto["schema_version"] == flow_rust::descargador::paquete::VERSION {
+                manifiesto["schema_version"] = serde_json::json!(flow_rust::descargador::paquete::VERSION_CONSOLIDADA);
+            }
+            manifiesto["files"].as_array_mut().unwrap().push(serde_json::json!({"path": "consolidado/consolidado.xlsx", "type": "consolidated_workbook", "bytes": xlsx.len(), "sha256": huella}));
+            for i in 0..lector.len() {
+                let entrada = lector.by_index(i).unwrap();
+                if entrada.name() != "manifest.json" {
+                    escritor.raw_copy_file(entrada).unwrap();
+                }
+            }
+            escritor.start_file("manifest.json", zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut escritor, serde_json::to_string(&manifiesto).unwrap().as_bytes()).unwrap();
+            escritor.start_file("consolidado/consolidado.xlsx", zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut escritor, &xlsx).unwrap();
+            escritor.finish().unwrap();
+        }
+        std::fs::write(zip, salida).unwrap();
+    }
+
+    fn reimportar_otro_dia(nombre: &str, consolidado: bool) {
+        let (_candado, perfil) = crate::prueba_entorno::perfil_aislado();
+        let base = perfil.join(nombre);
+        let _ = std::fs::remove_dir_all(&base);
+        let zip = paquete_sintetico(&base, consolidado);
+        if consolidado {
+            agregar_consolidado(&zip);
+        }
+        let mut app = App::new(None);
+        app.cfg = Config::default();
+        app.cfg.carpeta_productos = base.join("productos").display().to_string();
+        app.corte_txt = "20/11/2026".into();
+        app.abrir(zip.clone());
+        assert!(app.work.is_some(), "{:?}", app.avisos);
+        if consolidado {
+            let b = crate::copia_excel::base(app.work.as_ref().unwrap());
+            assert!(b.is_ok(), "el escenario debe ser apto para la copia preservada: {:?}", b.err());
+        }
+        app.guardar_excel();
+        assert!(!app.avisos.iter().any(|(_, e, _)| *e), "{:?}", app.avisos);
+        let copia = app.work.as_ref().unwrap().copia.clone().expect("copia vinculada");
+        let n = app.work.as_ref().unwrap().registros.len();
+        assert!(n > 0);
+        // A) Misma sesión.
+        app.avisos.clear();
+        app.actualizar_desde_excel(None, Default::default());
+        assert!(app.avisos.iter().any(|(t, e, _)| !*e && t.contains("0 filas cambiaron")), "A: {:?}", app.avisos);
+        // B) Otro día, sin sesión guardada: se reabre el paquete con otro corte y se elige la copia.
+        let mut otro = App::new(None);
+        otro.cfg = Config::default();
+        otro.corte_txt = "21/11/2026".into();
+        otro.abrir(zip.clone());
+        otro.avisos.clear();
+        let datos = crate::sincronizar::leer_copia_numerada(otro.work.as_ref().unwrap(), &std::fs::read(&copia).unwrap()).unwrap();
+        otro.actualizar_desde_excel(Some(datos), Default::default());
+        assert!(otro.sincronia.is_none(), "B: no debe abrir conflictos");
+        assert!(otro.avisos.iter().any(|(t, e, _)| !*e && t.contains("0 filas cambiaron")), "B: {:?}", otro.avisos);
+        let w = otro.work.as_ref().unwrap();
+        assert_eq!(w.registros.iter().filter(|r| !r.id_excel.is_empty() && r.sync_base.is_some()).count(), n);
+        assert!(w.registros.iter().all(|r| r.editada.is_none() && !r.revisada && r.campos.is_empty()));
         let _ = std::fs::remove_dir_all(&base);
     }
 }

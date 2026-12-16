@@ -3,13 +3,12 @@
 //! campo es un conflicto que la persona resuelve, y nada se aplica hasta que no hay conflictos.
 
 use crate::config::Config;
-#[cfg(test)]
 use crate::copia_excel::identificadores;
 use crate::lectura;
 #[cfg(test)]
 use crate::producto_excel;
 use crate::trabajo::{Registro, Trabajo};
-use crate::util::{historical_match, normalizar, Cell};
+use crate::util::{historical_match, normalizar, rut_clave, sin_parentesis, Cell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub const CAMPOS: [&str; 5] = ["OBSERVACION", "FECHA_OBS", "TT", "CC", "RES"];
@@ -49,6 +48,8 @@ struct Cambio {
     fila: usize,
     fusion: BTreeMap<&'static str, String>,
     excel: BTreeMap<String, String>,
+    /// Línea base con la que se combinó la fila (de la sesión o de la propia copia, D03).
+    base_previa: Option<BTreeMap<String, String>>,
     decisiones: Option<Option<serde_json::Value>>,
     raw_entrante: Option<String>,
     entrante_data: Option<serde_json::Value>,
@@ -69,12 +70,45 @@ fn rechazo(m: &str) -> Error {
     Error::Rechazo(m.into())
 }
 
-/// Revisión que Excel tiene en una fila: los cinco campos, vacíos si no están.
+/// Revisión que Excel tiene en una fila. D17: un campo cuya columna no existe en la copia no aparece (significa «sin
+/// cambio»); una celda vacía en una columna presente sí es el valor vacío.
 fn revision_excel(cols: &HashMap<&str, usize>, fila: &[Cell]) -> BTreeMap<String, String> {
     CAMPOS
         .iter()
-        .map(|c| (c.to_string(), cols.get(c).and_then(|&i| fila.get(i)).map(|v| v.display().trim().to_string()).unwrap_or_default()))
+        .filter_map(|c| cols.get(c).map(|&i| (c.to_string(), fila.get(i).map(|v| v.display().trim().to_string()).unwrap_or_default())))
         .collect()
+}
+
+/// D06: normalización única por campo de identidad, igual a ambos lados de `asociar`.
+pub(crate) fn clave_identidad(campo: &str, valor: &str) -> String {
+    match campo {
+        "nombre" => historical_match(&sin_parentesis(valor)),
+        "rut" => rut_clave(valor),
+        _ => historical_match(valor),
+    }
+}
+
+/// D03: línea base de una fila tomada de la propia copia cuando no hay sesión que la recuerde. OBSERVACION parte de
+/// `NURUS_PROPUESTA`; RES de la celda `resolution_cell` de `NURUS_DECISIONES`. FECHA_OBS, TT y CC parten vacías: Flow
+/// solo los escribe desde una edición humana, así que un valor en la copia es revisión que se trae.
+/// `None` si la copia no trae las columnas técnicas de Flow (Excel externo).
+fn base_desde_copia(headers: &[String], fila: &[Cell], excel: &BTreeMap<String, String>) -> Option<BTreeMap<String, String>> {
+    let propuesta = pos(headers, "NURUS_PROPUESTA")?;
+    let celda = |c: usize| fila.get(c).map(|v| v.display().trim().to_string()).unwrap_or_default();
+    let mut base: BTreeMap<String, String> = excel.keys().map(|k| (k.clone(), String::new())).collect();
+    if base.contains_key("OBSERVACION") {
+        base.insert("OBSERVACION".into(), celda(propuesta));
+    }
+    if base.contains_key("RES") {
+        let decisiones = pos(headers, "NURUS_DECISIONES").map(celda).unwrap_or_default();
+        let celda_res = match decodificar_decisiones(&decisiones) {
+            Ok(Some(d)) => d["resolution_cell"].as_str().unwrap_or("").trim().to_string(),
+            // Sin decisiones legibles, la celda RES de la copia es su propia base (no se inventa una edición).
+            _ => excel.get("RES").cloned().unwrap_or_default(),
+        };
+        base.insert("RES".into(), celda_res);
+    }
+    Some(base)
 }
 
 /// Revisión local de una fila con el mismo vocabulario que Excel. `None` en un campo: no hay edición local.
@@ -293,44 +327,85 @@ pub fn recordar_exportacion(w: &mut Trabajo, hoja: &str) {
 fn identidad(mapa: &crate::motor::Cols, fila: &[Cell], claves: &[&str]) -> Vec<String> {
     claves
         .iter()
-        .map(|k| mapa.get(k).and_then(|&i| fila.get(i)).map(|c| historical_match(&c.display())).unwrap_or_default())
+        .map(|k| mapa.get(k).and_then(|&i| fila.get(i)).map(|c| clave_identidad(k, &c.display())).unwrap_or_default())
         .collect()
 }
 
+/// D02: identificadores recalculados sin sesión. La copia pudo guardarse sobre el libro preservado (hoja de la base) o
+/// como tabla nueva (hoja de la etapa): se usa la hoja cuyos identificadores cubren todos los de la copia.
+fn identificadores_sin_sesion(w: &Trabajo, headers: &[String], filas: &[Vec<Cell>]) -> Option<Vec<String>> {
+    let col_id = pos(headers, "NURUS_ID_REGISTRO")?;
+    if !w.registros.iter().all(|r| r.id_excel.is_empty()) {
+        return None;
+    }
+    let mut hojas = vec![w.mode().label().to_uppercase()];
+    if let Ok(b) = crate::copia_excel::base(w) {
+        hojas.insert(0, b.hoja);
+    }
+    hojas.dedup();
+    let en_copia: Vec<String> = filas.iter().map(|f| f.get(col_id).map(|v| v.display().trim().to_string()).unwrap_or_default()).collect();
+    let candidatos: Vec<Vec<String>> = hojas.iter().map(|h| identificadores(w, h)).collect();
+    candidatos
+        .iter()
+        .find(|ids| {
+            let set: HashSet<&str> = ids.iter().map(String::as_str).collect();
+            en_copia.iter().all(|id| set.contains(id.as_str()))
+        })
+        .or(candidatos.first())
+        .cloned()
+}
+
+/// Rechazo atómico con la fila Excel y el campo lógico, sin valores (I07). Conserva el texto inicial.
+fn rechazo_en(m: &str, i: usize, numeros: Option<&[usize]>, campo: &str) -> Error {
+    let fila = numeros.and_then(|n| n.get(i)).map_or_else(|| format!("fila de datos {}", i + 1), |f| format!("fila {f} de Excel"));
+    Error::Rechazo(format!("{m} ({fila}, campo {campo})"))
+}
+
 /// `sync.associate`: una fila del trabajo por fila de la copia, validando todo el conjunto antes de devolver.
-fn asociar(w: &Trabajo, headers: &[String], filas: &[Vec<Cell>]) -> Result<Vec<usize>, Error> {
+/// D02: sin sesión (ningún `id_excel`), los identificadores se recalculan con `copia_excel::identificadores`, que es
+/// determinista; la comparación de la identidad visible se conserva.
+fn asociar(w: &Trabajo, headers: &[String], filas: &[Vec<Cell>], numeros: Option<&[usize]>, recalculados: Option<&Vec<String>>) -> Result<Vec<usize>, Error> {
     let claves: Vec<&str> = IDENTIDAD.iter().copied().filter(|k| w.cols.contains_key(k)).collect();
     if !["rit", "nombre", "tribunal"].iter().all(|k| claves.contains(k)) {
         return Err(rechazo("Faltan campos de identidad; no se aplicaron cambios."));
     }
     let mapa = lectura::map_columns(headers, w.mode());
     let col_id = pos(headers, "NURUS_ID_REGISTRO");
-    let por_id: HashMap<&str, usize> = w.registros.iter().enumerate().filter(|(_, r)| !r.id_excel.is_empty()).map(|(i, r)| (r.id_excel.as_str(), i)).collect();
+    let ids: Vec<&str> = match recalculados {
+        Some(v) => v.iter().map(String::as_str).collect(),
+        None => w.registros.iter().map(|r| r.id_excel.as_str()).collect(),
+    };
+    let mut por_id: HashMap<&str, usize> = HashMap::new();
+    for (i, id) in ids.iter().enumerate().filter(|(_, id)| !id.is_empty()) {
+        if por_id.insert(id, i).is_some() {
+            return Err(rechazo("Hay identificadores duplicados en Trabajo; no se aplicaron cambios. (campo NURUS_ID_REGISTRO)"));
+        }
+    }
     let mut por_identidad: HashMap<Vec<String>, Vec<usize>> = HashMap::new();
     for (i, r) in w.registros.iter().enumerate() {
-        let k: Vec<String> = claves.iter().map(|c| historical_match(&w.raw_value(r, c))).collect();
+        let k: Vec<String> = claves.iter().map(|c| clave_identidad(c, &w.raw_value(r, c))).collect();
         por_identidad.entry(k).or_default().push(i);
     }
     let mut resultado = Vec::with_capacity(filas.len());
     let mut vistas = HashSet::new();
-    for fila in filas {
+    for (n, fila) in filas.iter().enumerate() {
         let en_excel = identidad(&mapa, fila, &claves);
         let i = match col_id {
             Some(c) => {
                 let id = fila.get(c).map(|v| v.display().trim().to_string()).unwrap_or_default();
-                *por_id.get(id.as_str()).ok_or_else(|| rechazo("Hay identidades ajenas o vacías en la copia; no se aplicaron cambios."))?
+                *por_id.get(id.as_str()).ok_or_else(|| rechazo_en("Hay identidades ajenas o vacías en la copia; no se aplicaron cambios.", n, numeros, "NURUS_ID_REGISTRO"))?
             }
             None => match por_identidad.get(&en_excel).map(Vec::as_slice) {
                 Some([unico]) => *unico,
-                _ => return Err(rechazo("Falta la columna de identidad y hay registros ambiguos o modificados; no se aplicaron cambios.")),
+                _ => return Err(rechazo_en("Falta la columna de identidad y hay registros ambiguos o modificados; no se aplicaron cambios.", n, numeros, "identidad")),
             },
         };
         if !vistas.insert(i) {
-            return Err(rechazo("Hay identidades duplicadas en la copia; no se aplicaron cambios."));
+            return Err(rechazo_en("Hay identidades duplicadas en la copia; no se aplicaron cambios.", n, numeros, "NURUS_ID_REGISTRO"));
         }
-        let local: Vec<String> = claves.iter().map(|c| historical_match(&w.raw_value(&w.registros[i], c))).collect();
-        if local != en_excel {
-            return Err(rechazo("Cambió la identidad de una fila; no se aplicaron cambios."));
+        let local: Vec<String> = claves.iter().map(|c| clave_identidad(c, &w.raw_value(&w.registros[i], c))).collect();
+        if let Some(k) = claves.iter().zip(local.iter().zip(&en_excel)).find(|(_, (a, b))| a != b).map(|(k, _)| *k) {
+            return Err(rechazo_en("Cambió la identidad de una fila; no se aplicaron cambios.", n, numeros, k));
         }
         resultado.push(i);
     }
@@ -371,8 +446,38 @@ fn combinar(
 /// (`record_edits.recalculate`); la revisión de la persona se conserva. En un trabajo de paquete el contexto de lectura
 /// (historia, bitácora, calendario) sigue siendo el de la captura. Diferencia con Python: se vuelven a analizar todas las
 /// filas, no solo las editadas, así que también se actualiza una fila cuya duplicidad depende de la editada.
+#[cfg(test)]
 pub fn actualizar(w: &mut Trabajo, cfg: &Config, headers: &[String], filas: &[Vec<Cell>], resoluciones: &Resoluciones) -> Result<Resumen, Error> {
-    let asociadas = asociar(w, headers, filas)?;
+    actualizar_numerada(w, cfg, headers, filas, None, resoluciones)
+}
+
+/// `actualizar` con el número de fila Excel de cada fila de datos (para los mensajes de rechazo).
+pub fn actualizar_numerada(
+    w: &mut Trabajo,
+    cfg: &Config,
+    headers: &[String],
+    filas: &[Vec<Cell>],
+    numeros: Option<&[usize]>,
+    resoluciones: &Resoluciones,
+) -> Result<Resumen, Error> {
+    // D02/D03: sin sesión (ningún identificador recordado), identidad y línea base salen de la propia copia.
+    let sin_sesion = w.registros.iter().all(|r| r.id_excel.is_empty() && r.sync_base.is_none());
+    actualizar_con(w, cfg, headers, filas, numeros, resoluciones, sin_sesion)
+}
+
+/// `base_de_la_copia`: la línea base de las filas sin `sync_base` se toma de la propia copia (D03). Si es `false`, una
+/// sesión antigua sin línea base se combina como en Python (nunca se sobrescribe en silencio un valor local).
+fn actualizar_con(
+    w: &mut Trabajo,
+    cfg: &Config,
+    headers: &[String],
+    filas: &[Vec<Cell>],
+    numeros: Option<&[usize]>,
+    resoluciones: &Resoluciones,
+    base_de_la_copia: bool,
+) -> Result<Resumen, Error> {
+    let recalculados = identificadores_sin_sesion(w, headers, filas);
+    let asociadas = asociar(w, headers, filas, numeros, recalculados.as_ref())?;
     let cols = columnas(headers);
     let col_decisiones = pos(headers, "NURUS_DECISIONES");
     let mapa = lectura::map_columns(headers, w.mode());
@@ -387,14 +492,18 @@ pub fn actualizar(w: &mut Trabajo, cfg: &Config, headers: &[String], filas: &[Ve
         }
         let excel = revision_excel(&cols, fila);
         let local = revision_local(r);
+        // D03: sin línea base de sesión, la base sale de la propia copia; solo cuenta como edición lo que difiere de ella.
+        let base_copia = if r.sync_base.is_none() && base_de_la_copia { base_desde_copia(headers, fila, &excel) } else { None };
+        let base_fila = r.sync_base.as_ref().or(base_copia.as_ref());
         let mut fusion = BTreeMap::new();
         for campo in CAMPOS {
-            let remoto = excel.get(campo).map_or("", String::as_str);
-            let base = r.sync_base.as_ref().and_then(|b| b.get(campo));
+            // D17: columna ausente en la copia = sin cambio.
+            let Some(remoto) = excel.get(campo).map(String::as_str) else { continue };
+            let base = base_fila.and_then(|b| b.get(campo));
             let sync_local = r.sync_local.as_ref().and_then(|b| b.get(campo));
             let propio = local.get(campo).cloned().flatten();
             // RES siempre tiene un valor local (la sugerencia del motor); lo demás solo si la persona lo editó.
-            match combinar(campo, &propio, base, sync_local, remoto, r.sync_base.is_some()) {
+            match combinar(campo, &propio, base, sync_local, remoto, base_fila.is_some()) {
                 Ok(Some(v)) => {
                     fusion.insert(campo, v);
                 }
@@ -416,7 +525,12 @@ pub fn actualizar(w: &mut Trabajo, cfg: &Config, headers: &[String], filas: &[Ve
             let technical_raw = fila.get(c).map(|v| v.display().trim().to_string()).unwrap_or_default();
             raw_entrante = Some(technical_raw.clone());
             let technical_data = decodificar_decisiones(&technical_raw)?;
-            let baseline_data = r.sync_decisiones.as_deref().and_then(|s| decodificar_decisiones(s).ok().flatten());
+            // D03: sin sesión, la base de las decisiones es la propia celda técnica de la copia.
+            let baseline_data = match r.sync_decisiones.as_deref() {
+                Some(s) => decodificar_decisiones(s).ok().flatten(),
+                None if base_copia.is_some() => technical_data.clone(),
+                None => None,
+            };
             validar_anulaciones(w, &technical_data)?;
             entrante_data = technical_data.clone();
             if technical_data.is_some() && !equivalente(&technical_data, &baseline_data) {
@@ -445,7 +559,8 @@ pub fn actualizar(w: &mut Trabajo, cfg: &Config, headers: &[String], filas: &[Ve
                 decisiones = Some(data_to_restore);
             }
         }
-        cambios.push(Cambio { fila: i, fusion, excel, decisiones, raw_entrante, entrante_data });
+        let base_previa = base_fila.cloned();
+        cambios.push(Cambio { fila: i, fusion, excel, base_previa, decisiones, raw_entrante, entrante_data });
     }
     if !conflictos.is_empty() {
         return Err(Error::Conflictos(conflictos));
@@ -483,9 +598,8 @@ pub fn actualizar(w: &mut Trabajo, cfg: &Config, headers: &[String], filas: &[Ve
             restaurar_decisiones(r, &data);
         }
         // Si cambió RES en Excel respecto de la línea base, la resolución pasa a "review"
-        if r.sync_base.is_some() {
-            let base_res = r.sync_base.as_ref().and_then(|b| b.get("RES")).map_or("", String::as_str);
-            let remote_res = c.excel.get("RES").map_or("", String::as_str);
+        if let (Some(b), Some(remote_res)) = (c.base_previa.as_ref(), c.excel.get("RES")) {
+            let base_res = b.get("RES").map_or("", String::as_str);
             if remote_res.trim() != base_res.trim() && r.res.trim() == remote_res.trim() {
                 r.resolucion = "review".to_string();
             }
@@ -521,7 +635,13 @@ pub fn actualizar(w: &mut Trabajo, cfg: &Config, headers: &[String], filas: &[Ve
             .map(|(k, v)| (k.to_string(), v.unwrap_or_else(|| c.excel.get(k).cloned().unwrap_or_default())))
             .collect();
         r.sync_local = Some(local);
-        r.sync_base = Some(c.excel);
+        // D17: una columna ausente conserva la línea base anterior de ese campo.
+        let mut nueva_base = c.base_previa.clone().unwrap_or_default();
+        nueva_base.extend(c.excel);
+        r.sync_base = Some(nueva_base);
+        if let Some(id) = recalculados.as_ref().and_then(|v| v.get(i)) {
+            r.id_excel = id.clone();
+        }
         // Columnas de origen que cambiaron en la copia (sin las de identidad, que `asociar` ya validó).
         let w_ref: &Trabajo = w;
         let editadas: Vec<(usize, usize)> = w_ref
@@ -563,8 +683,44 @@ pub fn actualizar(w: &mut Trabajo, cfg: &Config, headers: &[String], filas: &[Ve
     Ok(resumen)
 }
 
+/// D05: al abrir como trabajo un XLSX con columnas de Flow (`NURUS_ID_REGISTRO` o `NURUS_PROPUESTA`), su revisión
+/// (OBSERVACION, FECHA_OBS, TT, CC y RES) se importa como edición donde difiere de la base de la propia copia (D03).
+/// `None`: no es una copia de Flow, es un paquete o ya hay una sesión con línea base. Ante un rechazo no cambia nada.
+pub fn importar_revision_al_abrir(w: &mut Trabajo, cfg: &Config) -> Option<Result<Resumen, Error>> {
+    if w.paquete.is_some() || w.registros.iter().any(|r| r.sync_base.is_some() || !r.id_excel.is_empty()) {
+        return None;
+    }
+    let col_id = pos(&w.headers, "NURUS_ID_REGISTRO");
+    if col_id.is_none() && pos(&w.headers, "NURUS_PROPUESTA").is_none() {
+        return None;
+    }
+    let headers = w.headers.clone();
+    let filas: Vec<Vec<Cell>> = w.registros.iter().map(|r| r.values.clone()).collect();
+    let numeros: Vec<usize> = w.registros.iter().map(|r| r.fila_excel).collect();
+    // Cada registro es la propia fila de la copia: su identificador es el de esa fila.
+    if let Some(c) = col_id {
+        for r in &mut w.registros {
+            r.id_excel = r.values.get(c).map(|v| v.display().trim().to_string()).unwrap_or_default();
+        }
+    }
+    let resultado = actualizar_con(w, cfg, &headers, &filas, Some(&numeros), &Resoluciones::new(), true);
+    if resultado.is_err() {
+        for r in &mut w.registros {
+            r.id_excel.clear();
+        }
+    }
+    Some(resultado)
+}
+
 /// Lee la copia guardada: la hoja de datos (la del modo o la que trae `NURUS_ID_REGISTRO`) con su encabezado.
+#[cfg(test)]
 pub fn leer_copia(w: &Trabajo, bytes: &[u8]) -> Result<(Vec<String>, Vec<Vec<Cell>>), String> {
+    leer_copia_numerada(w, bytes).map(|(h, f, _)| (h, f))
+}
+
+/// `leer_copia` con el número de fila Excel (desde 1) de cada fila de datos. Se descartan las filas sin RIT ni
+/// `NURUS_ID_REGISTRO` (totales, notas al pie); una fila de datos borrada sigue faltando y se rechaza.
+pub fn leer_copia_numerada(w: &Trabajo, bytes: &[u8]) -> Result<(Vec<String>, Vec<Vec<Cell>>, Vec<usize>), String> {
     let hojas = lectura::read_sheets(bytes).map_err(|_| "No se pudo leer la copia de Excel.".to_string())?;
     let modo = w.mode().label().to_uppercase();
     let encabezado = |h: &lectura::Sheet| {
@@ -581,12 +737,16 @@ pub fn leer_copia(w: &Trabajo, bytes: &[u8]) -> Result<(Vec<String>, Vec<Vec<Cel
         .ok_or("La copia no tiene una hoja de datos reconocible.")?;
     let inicio = encabezado(hoja).unwrap();
     let headers = lectura::headers_of(&hoja.rows[inicio]);
-    let filas = hoja.rows[inicio + 1..]
-        .iter()
-        .filter(|f| f.iter().any(|c| !c.is_empty()))
-        .map(|f| f.to_vec())
-        .collect();
-    Ok((headers, filas))
+    let claves: Vec<usize> = ["RIT", "NURUS_ID_REGISTRO"].iter().filter_map(|t| pos(&headers, t)).collect();
+    let (mut filas, mut numeros) = (Vec::new(), Vec::new());
+    for (j, f) in hoja.rows.iter().enumerate().skip(inicio + 1) {
+        if claves.iter().all(|&c| f.get(c).is_none_or(|v| v.display().trim().is_empty())) {
+            continue;
+        }
+        filas.push(f.to_vec());
+        numeros.push(j + 1);
+    }
+    Ok((headers, filas, numeros))
 }
 
 #[cfg(test)]
@@ -807,7 +967,8 @@ mod pruebas {
         let resultado = actualizar(&mut w, &Config::default(), &headers, &filas, &resoluciones);
         let mut d = Vec::new();
         match (&resultado, caso.get("error"), caso.get("conflictos")) {
-            (Err(Error::Rechazo(m)), Some(e), _) if *m == texto(e) => {}
+            // Diferencia declarada (B1): Rust agrega al texto de Python la fila Excel y el campo, sin valores.
+            (Err(Error::Rechazo(m)), Some(e), _) if *m == texto(e) || m.starts_with(&format!("{} (", texto(e))) => {}
             (Err(Error::Conflictos(c)), None, Some(esperados)) => {
                 // La celda técnica trae todo el estado de la fila en Python: solo se compara qué fila y qué campo chocan.
                 let tecnica = |x: &Conflicto, v: &String| if x.campo == "NURUS_DECISIONES" { String::new() } else { v.clone() };
@@ -934,6 +1095,153 @@ mod pruebas {
     }
 
     /// El archivo que guarda Flow Rust se puede volver a leer y a importar sin cambios ni conflictos.
+    /// Copia de la tabla nueva (fidelidad reducida) de un trabajo recién abierto, sin sesión.
+    fn copia_sin_sesion(dir: &std::path::Path) -> (Trabajo, Vec<String>, Vec<Vec<Cell>>, Vec<usize>) {
+        let datos: Value = serde_json::from_str(include_str!("../tests/datos/sync.json")).unwrap();
+        let w = trabajo(&datos);
+        let ruta = producto_excel::exportar(&w, dir, None).unwrap();
+        let (h, f, n) = leer_copia_numerada(&w, &std::fs::read(&ruta).unwrap()).unwrap();
+        assert_eq!(f.len(), 3);
+        (trabajo(&datos), h, f, n)
+    }
+
+    fn col(h: &[String], t: &str) -> usize {
+        pos(h, t).unwrap_or_else(|| panic!("columna {t}"))
+    }
+
+    fn texto_libro(h: &[String], filas: &[Vec<Cell>]) -> Vec<u8> {
+        let mut libro = rust_xlsxwriter::Workbook::new();
+        let hoja = libro.add_worksheet();
+        hoja.set_name("ESPERA").unwrap();
+        for (c, t) in h.iter().enumerate() {
+            hoja.write_string(0, c as u16, t).unwrap();
+        }
+        for (i, f) in filas.iter().enumerate() {
+            for (c, v) in f.iter().enumerate() {
+                match v {
+                    Cell::Number(n) => { hoja.write_number(1 + i as u32, c as u16, *n).unwrap(); }
+                    Cell::Empty => {}
+                    otro => { hoja.write_string(1 + i as u32, c as u16, otro.display()).unwrap(); }
+                }
+            }
+        }
+        libro.save_to_buffer().unwrap()
+    }
+
+    /// T03 (U03, D03, D05): sin sesión, solo cuenta como edición lo que difiere de la base de la propia copia; abrir el
+    /// XLSX de Flow como trabajo importa esa misma revisión.
+    #[test]
+    fn t03_la_revision_de_la_copia_se_importa_sin_sesion_y_al_abrirla() {
+        let (_candado, perfil) = crate::prueba_entorno::perfil_aislado();
+        let (mut w, h, mut filas, numeros) = copia_sin_sesion(&perfil.join("t03"));
+        for (campo, valor) in [("OBSERVACION", "Constancia editada en Excel"), ("FECHA_OBS", "24/11/2026"), ("TT", "1"), ("CC", "0"), ("RES", "NOMENCL")] {
+            filas[0][col(&h, campo)] = Cell::Text(valor.into());
+        }
+        let libro = texto_libro(&h, &filas);
+        let r = actualizar_numerada(&mut w, &Config::default(), &h, &filas, Some(&numeros), &Resoluciones::new()).unwrap();
+        assert_eq!(r.filas_cambiadas, 1, "{r:?}");
+        let f0 = &w.registros[0];
+        assert_eq!(f0.editada.as_deref(), Some("Constancia editada en Excel"));
+        assert_eq!([f0.campos.get("FECHA_OBS"), f0.campos.get("TT"), f0.campos.get("CC")].map(|v| v.cloned()), [Some("24/11/2026".into()), Some("1".into()), Some("0".into())]);
+        assert_eq!((f0.res.as_str(), f0.resolucion.as_str()), ("NOMENCL", "review"));
+        for f in &w.registros[1..] {
+            assert!(f.editada.is_none() && f.campos.is_empty() && f.res.is_empty() && !f.revisada, "fila sin tocar quedó editada");
+        }
+        assert!(w.registros.iter().all(|r| !r.id_excel.is_empty() && r.sync_base.is_some()));
+        // Reimportar la misma copia ya no cambia nada.
+        assert_eq!(actualizar_numerada(&mut w, &Config::default(), &h, &filas, Some(&numeros), &Resoluciones::new()).unwrap().filas_cambiadas, 0);
+        // D05: abrir el XLSX de Flow como trabajo trae la misma revisión.
+        let corte = NaiveDate::from_ymd_opt(2026, 9, 13).unwrap();
+        let mut abierto = Trabajo::abrir(PathBuf::from("copia.xlsx"), libro, Some(Mode::Espera), corte, &Config::default()).unwrap();
+        let r = importar_revision_al_abrir(&mut abierto, &Config::default()).expect("es copia de Flow").unwrap();
+        assert_eq!(r.filas_cambiadas, 1, "{r:?}");
+        assert_eq!(abierto.registros[0].editada.as_deref(), Some("Constancia editada en Excel"));
+        assert_eq!(abierto.registros[0].campos.get("TT").map(String::as_str), Some("1"));
+        assert!(abierto.registros[1..].iter().all(|f| f.editada.is_none() && f.campos.is_empty()));
+        // Un Excel externo sin columnas de Flow no se toca.
+        let mut externo = trabajo(&serde_json::from_str(include_str!("../tests/datos/sync.json")).unwrap());
+        assert!(importar_revision_al_abrir(&mut externo, &Config::default()).is_none());
+    }
+
+    /// T20 (D17, H28): una columna editable ausente no borra lo local; una celda vaciada en una columna presente sí es un
+    /// cambio a vacío.
+    #[test]
+    fn t20_columna_ausente_no_borra_y_celda_vacia_si() {
+        let (_candado, perfil) = crate::prueba_entorno::perfil_aislado();
+        let (mut w, h, filas, numeros) = copia_sin_sesion(&perfil.join("t20"));
+        // Línea base con TT y CC = 1 en la fila 0.
+        let mut con_valores = filas.clone();
+        con_valores[0][col(&h, "TT")] = Cell::Text("1".into());
+        con_valores[0][col(&h, "CC")] = Cell::Text("1".into());
+        actualizar_numerada(&mut w, &Config::default(), &h, &con_valores, Some(&numeros), &Resoluciones::new()).unwrap();
+        assert_eq!(w.registros[0].campos.get("TT").map(String::as_str), Some("1"));
+        // Copia sin la columna TT y con CC vaciada.
+        let quitar = col(&h, "TT");
+        let h2: Vec<String> = h.iter().enumerate().filter(|(i, _)| *i != quitar).map(|(_, t)| t.clone()).collect();
+        let mut sin_tt: Vec<Vec<Cell>> = con_valores.iter().map(|f| f.iter().enumerate().filter(|(i, _)| *i != quitar).map(|(_, c)| c.clone()).collect()).collect();
+        sin_tt[0][col(&h2, "CC")] = Cell::Empty;
+        let r = actualizar_numerada(&mut w, &Config::default(), &h2, &sin_tt, Some(&numeros), &Resoluciones::new()).unwrap();
+        assert_eq!(w.registros[0].campos.get("TT").map(String::as_str), Some("1"), "columna ausente = sin cambio");
+        assert_eq!(w.registros[0].campos.get("CC"), None, "celda vaciada = cambio a vacío");
+        assert_eq!(r.filas_cambiadas, 1);
+    }
+
+    /// T04 (D06, U14): identidad equivalente con otra normalización, orden cambiado y filas de total; rechazos atómicos
+    /// con fila y campo y sin valores.
+    #[test]
+    fn t04_asociar_tolera_formato_y_rechaza_identidades_ajenas_sin_mutar() {
+        let (_candado, perfil) = crate::prueba_entorno::perfil_aislado();
+        let (w0, h, filas, numeros) = copia_sin_sesion(&perfil.join("t04"));
+        let (c_nombre, c_rut, c_id, c_rit) = (col(&h, "NOMBRE"), col(&h, "RUT"), col(&h, "NURUS_ID_REGISTRO"), col(&h, "RIT"));
+        let ok = |h: &[String], filas: &[Vec<Cell>], numeros: &[usize]| {
+            let (mut w, _, _, _) = copia_sin_sesion(&perfil.join("t04b"));
+            actualizar_numerada(&mut w, &Config::default(), h, filas, Some(numeros), &Resoluciones::new())
+        };
+        // Paréntesis pegados en el nombre, RUT con puntos y orden de filas cambiado ⇒ misma identidad, sin cambios.
+        let mut variante = filas.clone();
+        let nombre = variante[0][c_nombre].display();
+        variante[0][c_nombre] = Cell::Text(nombre.replacen(' ', "(alias) ", 1));
+        let rut = variante[1][c_rut].display();
+        variante[1][c_rut] = Cell::Text(format!("{}.{}", &rut[..2], &rut[2..]));
+        variante.swap(0, 2);
+        let mut nums = numeros.clone();
+        nums.swap(0, 2);
+        assert_eq!(ok(&h, &variante, &nums).unwrap().filas_cambiadas, 0);
+        // Fila de total (sin RIT ni ID) se ignora al leer la copia.
+        let mut con_total = filas.clone();
+        let mut total = vec![Cell::Empty; h.len()];
+        total[c_nombre] = Cell::Text("TOTAL".into());
+        con_total.push(total);
+        let (_, leidas, _) = leer_copia_numerada(&w0, &texto_libro(&h, &con_total)).unwrap();
+        assert_eq!(leidas.len(), 3);
+        // ID alterado, duplicado en la copia, fila de datos borrada e identidad visible cambiada ⇒ rechazo atómico.
+        let antes: Vec<_> = w0.registros.iter().map(|r| (r.editada.clone(), r.res.clone(), r.campos.clone())).collect();
+        let casos: Vec<(Vec<Vec<Cell>>, &str, &str)> = vec![
+            ({ let mut f = filas.clone(); f[1][c_id] = Cell::Text("ajeno".into()); f }, "identidades ajenas", "NURUS_ID_REGISTRO"),
+            ({ let mut f = filas.clone(); f[2][c_id] = f[0][c_id].clone(); f }, "identidades duplicadas", "NURUS_ID_REGISTRO"),
+            ({ let mut f = filas.clone(); f[1][c_rit] = Cell::Text("X-99-2026".into()); f }, "Cambió la identidad", "rit"),
+            ({ let mut f = filas.clone(); f.truncate(2); f }, "Faltan registros", ""),
+        ];
+        for (copia, texto, campo) in casos {
+            let (mut w, _, _, _) = copia_sin_sesion(&perfil.join("t04c"));
+            let Err(Error::Rechazo(m)) = actualizar_numerada(&mut w, &Config::default(), &h, &copia, Some(&numeros), &Resoluciones::new()) else { panic!("{texto}: debía rechazarse") };
+            assert!(m.contains(texto), "{m}");
+            if !campo.is_empty() {
+                assert!(m.contains(&format!("de Excel, campo {campo})")), "{m}");
+            }
+            assert!(!m.contains("X-99") && !m.contains("ajeno") && !m.contains("Persona"), "el mensaje no lleva valores: {m}");
+            let ahora: Vec<_> = w.registros.iter().map(|r| (r.editada.clone(), r.res.clone(), r.campos.clone())).collect();
+            assert_eq!(ahora, antes, "{texto}: no debe mutar");
+            assert!(w.registros.iter().all(|r| r.id_excel.is_empty() && r.sync_base.is_none()));
+        }
+        // Identificadores duplicados en Trabajo (local) ⇒ rechazo con código propio.
+        let (mut w, _, _, _) = copia_sin_sesion(&perfil.join("t04d"));
+        let id0 = filas[0][c_id].display();
+        for r in &mut w.registros { r.id_excel = id0.clone(); }
+        let Err(Error::Rechazo(m)) = actualizar_numerada(&mut w, &Config::default(), &h, &filas, Some(&numeros), &Resoluciones::new()) else { panic!() };
+        assert!(m.contains("duplicados en Trabajo"), "{m}");
+    }
+
     #[test]
     fn la_copia_guardada_se_importa_sin_cambios() {
         let datos: Value = serde_json::from_str(include_str!("../tests/datos/sync.json")).unwrap();
