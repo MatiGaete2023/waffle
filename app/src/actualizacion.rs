@@ -793,67 +793,33 @@ mod pruebas {
             propia: Identidad { repo: REPO.into(), canal: "estudio/x".into(), secuencia: 50, release: true, ..Default::default() },
             desarrollo: false,
         };
-        let manifiesto = |extra: &str| std::fs::write(nuevas.join("SHA256.txt"), format!("{h}  flow_rust.exe
-commit abc1234
-{extra}")).unwrap();
+        let manifiesto = |extra: &str| std::fs::write(nuevas.join("SHA256.txt"), format!("{h}  flow_rust.exe\ncommit abc1234\n{extra}")).unwrap();
         let motivo = |pol: &Politica| buscar_con(&nuevas, &actual, pol).unwrap().expect("candidata íntegra").ignorada;
-        manifiesto("repo=MatiGaete2023/waffle
-canal=estudio/x
-secuencia=51
-modalidad=release
-");
+        manifiesto("repo=MatiGaete2023/waffle\ncanal=estudio/x\nsecuencia=51\nmodalidad=release\n");
         assert_eq!(motivo(&politica), None, "mayor ⇒ se anuncia");
-        manifiesto("repo=MatiGaete2023/waffle
-canal=estudio/x
-secuencia=49
-modalidad=release
-");
+        manifiesto("repo=MatiGaete2023/waffle\ncanal=estudio/x\nsecuencia=49\nmodalidad=release\n");
         assert!(motivo(&politica).unwrap().contains("anterior o igual"), "menor ⇒ regresión, no se anuncia");
-        manifiesto("repo=MatiGaete2023/waffle
-canal=estudio/x
-secuencia=50
-modalidad=release
-");
+        manifiesto("repo=MatiGaete2023/waffle\ncanal=estudio/x\nsecuencia=50\nmodalidad=release\n");
         assert!(motivo(&politica).unwrap().contains("anterior o igual"));
         manifiesto("");
         assert!(motivo(&politica).unwrap().contains("no ordenable"), "manifiesto legado");
-        manifiesto("repo=Otro/repo
-canal=estudio/x
-secuencia=99
-modalidad=release
-");
+        manifiesto("repo=Otro/repo\ncanal=estudio/x\nsecuencia=99\nmodalidad=release\n");
         assert!(motivo(&politica).unwrap().contains("otro repositorio"));
-        manifiesto("repo=MatiGaete2023/waffle
-canal=otra
-secuencia=99
-modalidad=release
-");
+        manifiesto("repo=MatiGaete2023/waffle\ncanal=otra\nsecuencia=99\nmodalidad=release\n");
         assert!(motivo(&politica).unwrap().contains("otro canal"));
-        manifiesto("repo=MatiGaete2023/waffle
-canal=estudio/x
-secuencia=99
-modalidad=debug
-");
+        manifiesto("repo=MatiGaete2023/waffle\ncanal=estudio/x\nsecuencia=99\nmodalidad=debug\n");
         assert!(motivo(&politica).unwrap().contains("Debug"));
         // Debug también por el nombre que escribe la CI («flow_rust.exe (debug)»).
-        std::fs::write(nuevas.join("SHA256.txt"), format!("{h}  flow_rust.exe (debug)
-commit abc
-secuencia=99
-")).unwrap();
+        std::fs::write(nuevas.join("SHA256.txt"), format!("{h}  flow_rust.exe (debug)\ncommit abc\nsecuencia=99\n")).unwrap();
         assert!(motivo(&politica).unwrap().contains("Debug"));
         // La opción de desarrollo vuelve al comportamiento anterior; una compilación local no ordena.
         assert_eq!(motivo(&Politica { desarrollo: true, ..politica.clone() }), None);
-        manifiesto("repo=MatiGaete2023/waffle
-secuencia=99
-modalidad=release
-");
+        manifiesto("repo=MatiGaete2023/waffle\nsecuencia=99\nmodalidad=release\n");
         assert!(motivo(&Politica::default()).unwrap().contains("compilación local"));
         // El programa anterior a B8 ignora las líneas nuevas: sigue leyendo la huella y el commit.
         assert_eq!(declarada(&nuevas), (Some(h.clone()), "abc1234".to_string()));
         // Integridad como hoy: un manifiesto alterado es error, con o sin secuencia.
-        std::fs::write(nuevas.join("SHA256.txt"), format!("{}  flow_rust.exe
-secuencia=99
-", "0".repeat(64))).unwrap();
+        std::fs::write(nuevas.join("SHA256.txt"), format!("{}  flow_rust.exe\nsecuencia=99\n", "0".repeat(64))).unwrap();
         assert!(buscar_con(&nuevas, &actual, &politica).unwrap_err().contains("no coincide"));
         let _ = std::fs::remove_dir_all(&base);
     }

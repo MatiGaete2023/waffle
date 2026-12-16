@@ -410,7 +410,7 @@ pub fn preparar_borradores(w: &Trabajo, cfg: &Config, o: &OpcionesCorreo) -> Vec
                 para,
                 cc: cfg.cc(),
                 asunto: render_vars(&tpl.asunto, &vars),
-                cuerpo: con_firma(&render_vars(&tpl.cuerpo, &vars), cfg),
+                cuerpo: con_firma(&aplicar_saludo(&render_vars(&tpl.cuerpo, &vars), cfg.saludo), cfg),
                 programa,
                 tribunal: trib_nombre,
                 nomina: Some(nomina_para(w, kind, &refs)),
@@ -453,7 +453,7 @@ pub fn preparar_borradores(w: &Trabajo, cfg: &Config, o: &OpcionesCorreo) -> Vec
                 para: para_trib,
                 cc: cfg.cc(),
                 asunto: render_vars(&tpl.asunto, &vars),
-                cuerpo: con_firma(&render_vars(&tpl.cuerpo, &vars), cfg),
+                cuerpo: con_firma(&aplicar_saludo(&render_vars(&tpl.cuerpo, &vars), cfg.saludo), cfg),
                 programa: String::new(),
                 tribunal: trib_nombre,
                 nomina: None,
@@ -505,7 +505,7 @@ pub fn borrador_plantilla(w: Option<&Trabajo>, cfg: &Config, kind: &str, filas: 
         para,
         cc: cfg.cc(),
         asunto: render_vars(&tpl.asunto, &vars),
-        cuerpo: con_firma(&render_vars(&tpl.cuerpo, &vars), cfg),
+        cuerpo: con_firma(&aplicar_saludo(&render_vars(&tpl.cuerpo, &vars), cfg.saludo), cfg),
         programa,
         tribunal: trib_nombre,
         nomina,
@@ -517,6 +517,24 @@ pub fn borrador_plantilla(w: Option<&Trabajo>, cfg: &Config, kind: &str, filas: 
         adjuntos: Vec::new(),
         origen_personalizado: true,
     })
+}
+
+const SALUDOS: [&str; 3] = ["Buen día:", "Buenos días:", "Buenas tardes:"];
+
+/// U07 (D16): aplica el saludo elegido sobre la primera línea si es «Buen día:», «Buenos días:» o «Buenas tardes:»;
+/// una plantilla sin esa línea no cambia. «Neutro» quita la línea (y las vacías que la siguen), así «Junto con
+/// saludar…» abre el correo sin repetirse.
+pub fn aplicar_saludo(cuerpo: &str, saludo: crate::config::Saludo) -> String {
+    use crate::config::Saludo;
+    let (primera, resto) = cuerpo.split_once('\n').unwrap_or((cuerpo, ""));
+    if saludo == Saludo::MantenerPlantilla || !SALUDOS.contains(&primera.trim()) {
+        return cuerpo.to_string();
+    }
+    match saludo {
+        Saludo::BuenosDias => format!("Buenos días:\n{resto}"),
+        Saludo::BuenasTardes => format!("Buenas tardes:\n{resto}"),
+        _ => resto.trim_start_matches(['\n', '\r']).to_string(),
+    }
 }
 
 fn con_firma(cuerpo: &str, cfg: &Config) -> String {
@@ -2381,6 +2399,38 @@ pub fn escribir_xlsx(hojas: &[(&str, Vec<String>, Vec<Vec<String>>)], path: &Pat
 #[cfg(test)]
 mod pruebas_word {
     use super::*;
+
+    /// T11 (U07, D16): las cuatro opciones sobre las plantillas de fábrica con «Buen día:»; una plantilla propia sin
+    /// esa línea queda intacta; nunca se duplica «Junto con saludar».
+    #[test]
+    fn t11_saludo_por_lote_en_las_plantillas() {
+        use crate::config::Saludo;
+        let cfg = Config::default();
+        let fabrica: Vec<&String> = cfg.plantillas.values().map(|t| &t.cuerpo).filter(|c| c.starts_with("Buen día:\n")).collect();
+        // El plan contó 7 en config.rs; el informativo por pestaña genera tres, así que son 9.
+        assert_eq!(fabrica.len(), 9, "nueve plantillas de fábrica con «Buen día:»");
+        for cuerpo in fabrica {
+            assert_eq!(aplicar_saludo(cuerpo, Saludo::MantenerPlantilla), *cuerpo);
+            for (saludo, inicio) in [(Saludo::BuenosDias, "Buenos días:\n\nJunto con saludar"), (Saludo::BuenasTardes, "Buenas tardes:\n\nJunto con saludar"), (Saludo::Neutro, "Junto con saludar")] {
+                let texto = aplicar_saludo(cuerpo, saludo);
+                assert!(texto.starts_with(inicio), "{saludo:?}: {texto}");
+                assert_eq!(texto.matches("Junto con saludar").count(), 1, "{saludo:?}");
+                assert!(!texto.contains("Buen día:"), "{saludo:?}");
+                assert_eq!(texto.trim_start().lines().last(), cuerpo.lines().last(), "el cierre no cambia");
+            }
+        }
+        let propia = "Estimado programa:\n\nJunto con saludar, se remite la nómina.\n\nAtentamente,";
+        for saludo in Saludo::TODOS {
+            assert_eq!(aplicar_saludo(propia, saludo), propia, "una plantilla sin saludo inicial no cambia ({saludo:?})");
+        }
+        // Lo que se aplica una vez se puede volver a cambiar (re-render de un borrador sin guardar ya editado).
+        let tardes = aplicar_saludo(fabrica_primera(&cfg), Saludo::BuenasTardes);
+        assert!(aplicar_saludo(&tardes, Saludo::BuenosDias).starts_with("Buenos días:\n"));
+    }
+
+    fn fabrica_primera(cfg: &Config) -> &str {
+        cfg.plantillas.values().map(|t| t.cuerpo.as_str()).find(|c| c.starts_with("Buen día:")).unwrap()
+    }
 
     fn caso_nomencl(filas: Vec<Registro>) -> Trabajo {
         Trabajo { cols: HashMap::from([("rit", 0), ("tribunal", 1)]), registros: filas, ..Default::default() }

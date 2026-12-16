@@ -220,6 +220,31 @@ pub struct Tribunal {
     pub para: String,
 }
 
+/// U07 (D16): saludo de los correos, elegido por lote en Correos.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Saludo {
+    /// El de cada plantilla, sin cambios (comportamiento anterior).
+    #[default]
+    MantenerPlantilla,
+    BuenosDias,
+    BuenasTardes,
+    /// Sin línea de saludo: «Junto con saludar…» abre el correo.
+    Neutro,
+}
+
+impl Saludo {
+    pub const TODOS: [Saludo; 4] = [Saludo::MantenerPlantilla, Saludo::BuenosDias, Saludo::BuenasTardes, Saludo::Neutro];
+
+    pub fn etiqueta(self) -> &'static str {
+        match self {
+            Saludo::MantenerPlantilla => "Mantener plantilla",
+            Saludo::BuenosDias => "Buenos días:",
+            Saludo::BuenasTardes => "Buenas tardes:",
+            Saludo::Neutro => "Neutro",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -243,6 +268,8 @@ pub struct Config {
     pub carpeta_productos: String,
     /// Carpeta adicional de actualizaciones (por ejemplo, en OneDrive institucional); vacía: solo la fija.
     pub carpeta_actualizaciones_adicional: String,
+    /// U07: saludo de los correos; se recuerda la última elección.
+    pub saludo: Saludo,
     /// U13: ofrecer también entregas de desarrollo (Debug, sin secuencia o de otro canal). Por defecto, no.
     pub actualizaciones_desarrollo: bool,
     pub tema_oscuro: bool,
@@ -279,6 +306,7 @@ impl Default for Config {
             plantillas_anteriores: BTreeMap::new(),
             carpeta_productos: String::new(),
             carpeta_actualizaciones_adicional: String::new(),
+            saludo: Saludo::MantenerPlantilla,
             actualizaciones_desarrollo: false,
             tema_oscuro: false,
             periodo: "el período revisado".into(),

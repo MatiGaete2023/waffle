@@ -3107,6 +3107,18 @@ impl App {
                     guardar_destino = true;
                 }
             });
+            // U07 (D16): saludo por lote; se recuerda la última elección.
+            let saludo_antes = self.cfg.saludo;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Saludo").color(p.muted));
+                for s in crate::config::Saludo::TODOS {
+                    ui.radio_value(&mut self.cfg.saludo, s, s.etiqueta());
+                }
+            });
+            if self.cfg.saludo != saludo_antes {
+                self.cambiar_saludo(saludo_antes);
+                guardar_destino = true;
+            }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let hay = self.work.is_some();
@@ -3417,6 +3429,34 @@ impl App {
 
     fn opciones_modalidades(&self) -> Vec<&'static str> {
         MODALIDADES.iter().zip(self.modalidades).filter(|(_, on)| *on).map(|((k, _), _)| *k).collect()
+    }
+
+    /// U07: re-renderiza los borradores no guardados con el saludo nuevo. Uno sin editar se vuelve a redactar desde
+    /// su plantilla; uno editado solo cambia su primera línea de saludo. Los ya guardados en Outlook no se tocan.
+    fn cambiar_saludo(&mut self, anterior: crate::config::Saludo) {
+        let Some(w) = &self.work else { return };
+        let mods = self.opciones_modalidades();
+        let tribs: Vec<String> = self.tribunales_sel.iter().cloned().collect();
+        let o = productos::OpcionesCorreo { modalidades: &mods, tribunales: &tribs, solo_seleccionadas: self.solo_sel_correo };
+        let cfg_antes = Config { saludo: anterior, ..self.cfg.clone() };
+        let antes = productos::preparar_borradores(w, &cfg_antes, &o);
+        let ahora = productos::preparar_borradores(w, &self.cfg, &o);
+        let mut cambiados = 0;
+        for b in self.borradores.iter_mut().filter(|b| b.guardado.is_none()) {
+            let par = |lista: &[crate::productos::Borrador]| lista.iter().find(|x| x.kind == b.kind && x.titulo == b.titulo).map(|x| x.cuerpo.clone());
+            let nuevo = match (par(&antes), par(&ahora)) {
+                (Some(previo), Some(nuevo)) if previo == b.cuerpo => nuevo,
+                _ => productos::aplicar_saludo(&b.cuerpo, self.cfg.saludo),
+            };
+            if nuevo != b.cuerpo {
+                b.cuerpo = nuevo;
+                cambiados += 1;
+            }
+        }
+        if cambiados > 0 {
+            self.marcar_sucio();
+            self.aviso(format!("Saludo «{}» aplicado a {cambiados} borrador(es) sin guardar.", self.cfg.saludo.etiqueta()), false);
+        }
     }
 
     fn preparar_correos(&mut self) {
