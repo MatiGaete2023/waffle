@@ -346,6 +346,18 @@ fn plan_excel(
         let decision = if r.excluido { "excluded" } else if aprobada { "approved" } else { "pending" };
         traza.push(json!([base.hoja, fila, decision, r.avisos.join("; "), literal(&obs), reglas, huella]));
     }
+    // U01 (B7b): la última observación del Centro, igual que en Trabajo y en el XLSX nuevo (no editable).
+    let ultima = [crate::captura_trabajo::ULTIMA_OBS_CENTRO, crate::captura_trabajo::ULTIMA_OBS_CENTRO_ESTADO]
+        .map(|t| w.headers.iter().position(|h| h == t));
+    if let [Some(c_fecha), Some(c_estado)] = ultima {
+        titulos.extend([crate::captura_trabajo::ULTIMA_OBS_CENTRO, crate::captura_trabajo::ULTIMA_OBS_CENTRO_ESTADO]);
+        for (r, fila) in w.registros.iter().zip(&base.filas) {
+            for (titulo, c) in [(crate::captura_trabajo::ULTIMA_OBS_CENTRO, c_fecha), (crate::captura_trabajo::ULTIMA_OBS_CENTRO_ESTADO, c_estado)] {
+                let v = r.values.get(c).map(Cell::display).unwrap_or_default();
+                celdas.entry(titulo).or_default().push(json!({"f": fila, "v": v}));
+            }
+        }
+    }
     if !bitacoras.is_empty() {
         titulos.extend(COLUMNAS_BITACORA);
         for (fila, lectura) in bitacoras {

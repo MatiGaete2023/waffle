@@ -24,6 +24,50 @@ const PROCEDENCIA: [(&str, &str); 5] = [
     ("ID_REGISTRO_CAPTURA", "record_id"),
 ];
 
+/// U01 (D11, B7b): última observación del Centro por ingreso y su estado, junto a la procedencia. Solo en paquetes que
+/// traen esas columnas en sus consultas de bitácora; no editables ni sincronizadas.
+pub const ULTIMA_OBS_CENTRO: &str = "ULTIMA_OBS_CENTRO";
+pub const ULTIMA_OBS_CENTRO_ESTADO: &str = "ULTIMA_OBS_CENTRO_ESTADO";
+
+type UltimaObservacion = HashMap<[String; 4], (Option<NaiveDate>, String)>;
+
+/// Por ingreso: la mayor fecha `VERIFICADA`; si no hay, la mayor `PARCIAL` («última visible»); si no, el mejor estado
+/// sin fecha (`SIN_OBSERVACIONES` antes que `PARCIAL` y `NO_CONSULTADA`). `None` si el paquete no trae las columnas.
+fn ultimas_observaciones(fuente: &Captura) -> Option<UltimaObservacion> {
+    let consultas: Vec<Fila<'_>> = fuente
+        .filas("consultas")
+        .filter(|q| q.get("screen") == "bitacoras" && !q.get(flow_rust::descargador::paquete::CENTRO_ULTIMA_OBS_ESTADO).is_empty())
+        .collect();
+    if consultas.is_empty() {
+        return None;
+    }
+    let rango = |estado: &str, fecha: &Option<NaiveDate>| match (estado, fecha) {
+        ("VERIFICADA", Some(_)) => 4,
+        ("PARCIAL", Some(_)) => 3,
+        ("SIN_OBSERVACIONES", _) => 2,
+        ("PARCIAL", None) => 1,
+        _ => 0,
+    };
+    let mut salida: UltimaObservacion = HashMap::new();
+    for q in consultas {
+        let Ok(filtros) = serde_json::from_str::<Value>(q.get("filters_json")) else { continue };
+        let id = INGRESO.map(|k| filtros["remote_identity"][k].as_str().unwrap_or("").to_string());
+        if id.iter().any(String::is_empty) {
+            continue;
+        }
+        let fecha = dia_iso(q.get(flow_rust::descargador::paquete::CENTRO_ULTIMA_OBS));
+        let estado = q.get(flow_rust::descargador::paquete::CENTRO_ULTIMA_OBS_ESTADO).to_string();
+        let nuevo = (fecha, estado);
+        match salida.get(&id) {
+            Some(previo) if (rango(&previo.1, &previo.0), previo.0) >= (rango(&nuevo.1, &nuevo.0), nuevo.0) => {}
+            _ => {
+                salida.insert(id, nuevo);
+            }
+        }
+    }
+    Some(salida)
+}
+
 /// Un aviso del paquete con todas sus repeticiones agrupadas (código, severidad y mensaje iguales).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AvisoPaquete {
@@ -139,9 +183,10 @@ pub fn abrir(bytes: &[u8]) -> Result<(PaqueteTrabajo, Vec<Sheet>), String> {
     let mut modos = Vec::new();
     let mut hojas = Vec::new();
     let mut columnas_por_fila = Vec::new();
+    let ultimas = ultimas_observaciones(&fuente);
     for modo in Mode::ALL {
         if let Some(filas) = grupos.remove(&modo) {
-            let (hoja, columnas) = hoja(modo, &filas)?;
+            let (hoja, columnas) = hoja(modo, &filas, ultimas.as_ref())?;
             modos.push(modo);
             hojas.push(hoja);
             columnas_por_fila.push(columnas);
@@ -180,7 +225,8 @@ pub fn abrir(bytes: &[u8]) -> Result<(PaqueteTrabajo, Vec<Sheet>), String> {
     ))
 }
 
-fn hoja(modo: Mode, filas: &[Fila<'_>]) -> Result<(Sheet, Vec<Cols>), String> {
+fn hoja(modo: Mode, filas: &[Fila<'_>], ultimas: Option<&UltimaObservacion>) -> Result<(Sheet, Vec<Cols>), String> {
+    let propias: &[&str] = if ultimas.is_some() { &[ULTIMA_OBS_CENTRO, ULTIMA_OBS_CENTRO_ESTADO] } else { &[] };
     let columnas = lectura::columnas_canonicas(modo);
     let mut mapas = Vec::with_capacity(filas.len());
     for &fila in filas {
@@ -195,6 +241,7 @@ fn hoja(modo: Mode, filas: &[Fila<'_>]) -> Result<(Sheet, Vec<Cols>), String> {
         .iter()
         .map(|&(_, titulo)| titulo)
         .chain(PROCEDENCIA.iter().map(|&(titulo, _)| titulo))
+        .chain(propias.iter().copied())
         .map(normalizar_titulo)
         .collect();
     let mut usados: HashSet<String> = HashSet::new();
@@ -217,6 +264,7 @@ fn hoja(modo: Mode, filas: &[Fila<'_>]) -> Result<(Sheet, Vec<Cols>), String> {
             .iter()
             .map(|&(_, titulo)| Cell::Text(titulo.into()))
             .chain(PROCEDENCIA.iter().map(|&(titulo, _)| Cell::Text(titulo.into())))
+            .chain(propias.iter().map(|t| Cell::Text(t.to_string())))
             .chain(extras.iter().map(|c| Cell::Text(c.clone())))
             .collect(),
     );
@@ -238,6 +286,13 @@ fn hoja(modo: Mode, filas: &[Fila<'_>]) -> Result<(Sheet, Vec<Cols>), String> {
                 .iter()
                 .map(|&(_, campo)| Cell::Text(fila.get(campo).into())),
         );
+        if let Some(ultimas) = ultimas {
+            // El mismo ingreso que vincula BIT-01; un ingreso sin consulta de bitácora no se consultó.
+            let id = INGRESO.map(|k| fila.get(k).to_string());
+            let (fecha, estado) = ultimas.get(&id).cloned().unwrap_or((None, "NO_CONSULTADA".into()));
+            valores.push(fecha.map_or(Cell::Empty, Cell::Date));
+            valores.push(Cell::Text(estado));
+        }
         valores.extend(extras.iter().map(|c| celda(mapa.get(c))));
         columnas_por_fila.push(disponibles);
         celdas.push(valores);
@@ -1335,5 +1390,99 @@ mod tests {
         let ev = contexto_fila.evidencia_informe(vencimiento);
         // DOC-1 (trámite con contexto = true, folio 1) se ignora; solo se toma DOC-2 (folio 2)
         assert_eq!(ev.resolucion, Some("2"));
+    }
+}
+
+/// T13 (U01, B7b): la última observación del Centro del paquete llega a Trabajo, al XLSX nuevo y al plan de la copia
+/// preservada con el mismo valor; no es editable y una edición de FECHA_OBS no la altera.
+#[cfg(test)]
+mod pruebas_ultima_observacion {
+    use super::*;
+    use crate::config::Config;
+    use base64::Engine;
+
+    fn reconstruir(destino: &Path, archivos: &Value) {
+        for (ruta, b64) in archivos.as_object().unwrap() {
+            let ruta = destino.join(ruta);
+            std::fs::create_dir_all(ruta.parent().unwrap()).unwrap();
+            std::fs::write(ruta, base64::engine::general_purpose::STANDARD.decode(b64.as_str().unwrap()).unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn t13_la_ultima_observacion_llega_igual_a_trabajo_excel_y_copia() {
+        let (_candado, perfil) = crate::prueba_entorno::perfil_aislado();
+        let datos: Value = serde_json::from_str(include_str!("../tests/datos/paquete.json")).unwrap();
+        let e = datos["escenarios"].as_array().unwrap().iter().find(|e| e.get("bitacoras").is_some()).unwrap();
+        let base = perfil.join("t13b");
+        let carpeta = base.join("lotes").join(e["lote"]["carpeta"].as_str().unwrap());
+        reconstruir(&carpeta, &e["lote"]["archivos"]);
+        let bitacoras = base.join("bitacoras").join(e["bitacoras"]["carpeta"].as_str().unwrap());
+        reconstruir(&bitacoras, &e["bitacoras"]["archivos"]);
+        let zip = base.join("paquete.zip");
+        flow_rust::descargador::paquete::empaquetar_lote(&carpeta, &bitacoras.join("bitacoras.json"), &zip,
+            Some(&bitacoras.join("historia").join("historias.json")), Some(&bitacoras), 4, &[], false).unwrap();
+        let captura = flow_rust::captura::leer_captura(&std::fs::read(&zip).unwrap()).unwrap();
+        let esperado = ultimas_observaciones(&captura).expect("el paquete nuevo trae las columnas");
+        let mut w = crate::trabajo::Trabajo::abrir_archivo(zip.clone(), None, NaiveDate::from_ymd_opt(2026, 10, 13).unwrap(), &Config::default()).unwrap();
+        let col = |t: &str| w.headers.iter().position(|h| h == t).unwrap_or_else(|| panic!("{t}"));
+        let (c_fecha, c_estado) = (col(ULTIMA_OBS_CENTRO), col(ULTIMA_OBS_CENTRO_ESTADO));
+        assert!(c_fecha > col("ID_REGISTRO_CAPTURA"), "junto a la procedencia");
+        let mut con_fecha = 0;
+        for r in &w.registros {
+            let estado = r.values[c_estado].display();
+            assert!(["VERIFICADA", "PARCIAL", "SIN_OBSERVACIONES", "NO_CONSULTADA"].contains(&estado.as_str()), "{estado}");
+            if let Cell::Date(_) = r.values[c_fecha] {
+                con_fecha += 1;
+            }
+        }
+        let agosto = NaiveDate::from_ymd_opt(2026, 8, 12);
+        assert_eq!(esperado.len(), 2, "dos ingresos, cada uno con la suya");
+        assert!(esperado.values().all(|(f, _)| *f == agosto), "{esperado:?}");
+        assert_eq!(con_fecha, w.registros.len(), "cada registro recibe la fecha de su ingreso");
+        // meses < 4: los eventos anteriores a `desde` se recortan del paquete, pero la última observación sigue presente.
+        let corto = base.join("paquete_corto.zip");
+        flow_rust::descargador::paquete::empaquetar_lote(&carpeta, &bitacoras.join("bitacoras.json"), &corto,
+            Some(&bitacoras.join("historia").join("historias.json")), Some(&bitacoras), 1, &[], false).unwrap();
+        let recortada = flow_rust::captura::leer_captura(&std::fs::read(&corto).unwrap()).unwrap();
+        assert!(recortada.filas("bitacoras").count() < captura.filas("bitacoras").count(), "la ventana recorta eventos");
+        assert!(ultimas_observaciones(&recortada).unwrap().values().all(|(f, _)| *f == agosto));
+        // No editable ni sincronizada; FECHA_OBS es otra cosa.
+        assert!(!crate::sincronizar::CAMPOS.contains(&ULTIMA_OBS_CENTRO));
+        let antes: Vec<String> = w.registros.iter().map(|r| r.values[c_fecha].display()).collect();
+        w.registros[0].campos.insert("FECHA_OBS".into(), "01/01/2026".into());
+        assert_eq!(w.registros.iter().map(|r| r.values[c_fecha].display()).collect::<Vec<_>>(), antes);
+        // XLSX nuevo: la misma fecha (celda de fecha) y estado.
+        let h = crate::producto_excel::encabezados(&w);
+        let filas = crate::producto_excel::filas(&w);
+        let (x_fecha, x_estado) = (h.iter().position(|t| t == ULTIMA_OBS_CENTRO).unwrap(), h.iter().position(|t| t == ULTIMA_OBS_CENTRO_ESTADO).unwrap());
+        for (r, f) in w.registros.iter().zip(&filas) {
+            assert_eq!((f[x_fecha].display(), f[x_estado].display()), (r.values[c_fecha].display(), r.values[c_estado].display()));
+        }
+        // Plan de la copia preservada (si el paquete tiene consolidado): mismos valores.
+        if let Ok(b) = crate::copia_excel::base(&w) {
+            let plan = crate::copia_excel::instrucciones(&w, &b, Path::new("o"), Path::new("d"));
+            let esc = plan["escrituras"].as_array().unwrap().iter().find(|e| e["titulo"] == ULTIMA_OBS_CENTRO).unwrap();
+            for (celda, r) in esc["celdas"].as_array().unwrap().iter().zip(&w.registros) {
+                assert_eq!(celda["v"].as_str().unwrap(), r.values[c_fecha].display());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Un paquete sin las columnas nuevas (anterior a B7a o de Flow Python) no agrega nada: vacío = no disponible.
+    #[test]
+    fn t13_un_paquete_antiguo_no_agrega_columnas() {
+        let (_candado, perfil) = crate::prueba_entorno::perfil_aislado();
+        let datos: Value = serde_json::from_str(include_str!("../tests/datos/paquete.json")).unwrap();
+        let e = datos["escenarios"].as_array().unwrap().iter().find(|e| e["escenario"] == "listados_dos_pestanas").unwrap();
+        let base = perfil.join("t13c");
+        let carpeta = base.join("lote").join(e["lote"]["carpeta"].as_str().unwrap());
+        reconstruir(&carpeta, &e["lote"]["archivos"]);
+        let zip = base.join("Captura.zip");
+        flow_rust::descargador::paquete::exportar_con(&[carpeta], &zip, &Default::default()).unwrap();
+        let w = crate::trabajo::Trabajo::abrir_archivo(zip, None, NaiveDate::from_ymd_opt(2026, 11, 20).unwrap(), &Config::default()).unwrap();
+        assert!(!w.headers.iter().any(|h| h == ULTIMA_OBS_CENTRO));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
