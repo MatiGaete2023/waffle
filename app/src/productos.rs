@@ -2385,6 +2385,8 @@ mod pruebas_word {
     /// recálculo al cambiar el tipo y ninguna marca `{{` en lo que se genera.
     #[test]
     fn t08_nomenclatura_por_fila_y_salvaguardas() {
+        // Plantillas propias del perfil (con prioridad sobre las empaquetadas) aisladas de las del usuario.
+        let (_candado, _perfil) = crate::prueba_entorno::perfil_aislado();
         // Eventos del motor sin texto que nombre la nomenclatura.
         let mut finalizada = fila(2, "X-1-2099", vec!["NOMENCL"], "");
         finalizada.eventos.push("HISTORIA.P_FINALIZADA".into());
