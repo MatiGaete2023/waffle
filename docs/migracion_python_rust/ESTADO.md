@@ -1,5 +1,35 @@
 # Estado de Flow Rust
 
+## Auditoría consolidada v2 · 16 de diciembre de 2026
+
+Rama `estudio/integracion-auditoria-v2-20261216` (desde `3478f30`). **Sin publicar**; la CI está PENDIENTE (CA5). Los
+bloques están validados en local, no `HECHO`. Detalle, pruebas y diferencias declaradas en el
+[informe](informes/INFORME_EJECUCION_PLAN_V2_20261216.md).
+
+- **Excel↔Trabajo (U03, U14).** La copia guardada vuelve a cargarse otro día sin sesión. La identidad y la línea base
+  se toman de la propia copia. Abrir un XLSX de Flow trae su revisión. «Actualizar desde Excel…» queda siempre visible.
+- **Resoluciones (U02, U04–U06).**
+  - RES muestra el tipo automático.
+  - La nomenclatura se toma por fila, sin mezclar personas; dos nomenclaturas dan dos proyectos.
+  - Ningún proyecto se genera con `{{…}}`.
+  - La fecha del cuerpo PC_IE va en números.
+  - Hay una fecha masiva para los proyectos.
+- **Correos (U07).** Saludo por lote: Mantener plantilla, Buenos días, Buenas tardes o Neutro.
+- **Bitácoras (U01, U08).**
+  - Un Usuario Centro ya no sale «No verificable» por una advertencia de respuesta.
+  - El paquete y Trabajo traen la última observación del Centro (`ULTIMA_OBS_CENTRO`).
+- **Descargador (U10, U12).**
+  - Hasta 6 pestañas, con un límite global de 16 lecturas (el techo vigente).
+  - El destino se guarda al elegirlo y aparece en Ajustes > Carpetas.
+- **Entrega (U11, U13).**
+  - Residencia va junto a Meta 4.
+  - El actualizador solo anuncia entregas Release posteriores.
+- `BLOQUEADO`: íconos (DP2); piloto SITFA con 6 pestañas (DP5).
+- **Pendiente del usuario:**
+  - Mover el exe viejo de `actualizaciones` a `aplicadas`.
+  - Autorizar la publicación.
+  - Seguir el protocolo §VII.8.
+
 ## Integración Flow Rust y Residencia · 3 de diciembre de 2026
 
 La tanda se valida en `estudio/integracion-residencia-resiliencia-20261203`. Su destino es `estudio/paridad-python-rust-20261119`. La extensión Integral incluida es **2.13.2**: tras actualizar Flow, «Recargar» en `chrome://extensions`. Las decisiones de los puntos siguientes (**1.B**, **2.C**, **BIT-01** y **MOT-01**) quedan `HECHO` con la CI #29 en verde, y **3.A** con la corrección de cobertura de `ad55c61` y la CI #30; ninguno está `ACEPTADO`.
