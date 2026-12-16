@@ -1162,6 +1162,12 @@ impl Ejecucion {
         }
     }
 
+    /// U12 (D14): el destino elegido se guarda en el momento, tras comprobar que se puede escribir.
+    fn fijar_destino(&mut self, destino: String) {
+        self.destino = destino;
+        self.error = Preferencias::guardar_destino(&Preferencias::ruta(), &self.destino).err();
+    }
+
     fn iniciar(
         &mut self,
         ctx: &egui::Context,
@@ -1291,6 +1297,24 @@ impl Ejecucion {
         let conectado = puente.as_ref().is_some_and(|b| b.conectado());
         let ocupado = self.activa() || self.contexto.activa();
         let disponible_flujo = conectado && edicion == Edicion::Integral && remoto && !ocupado;
+        // U12: la carpeta de destino (descargas y paquetes) a la vista en la tarjeta principal, no solo en Avanzado.
+        ui.add_enabled_ui(!ocupado, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Carpeta de destino:").color(p.muted));
+                ui.label(RichText::new(if self.destino.trim().is_empty() { "(sin elegir)" } else { self.destino.trim() }).monospace());
+                if ui.button("Cambiar…").on_hover_text("Se guarda al elegirla; los lotes anteriores se retoman en su propia carpeta.").clicked() {
+                    if let Some(carpeta) = rfd::FileDialog::new().set_title("Carpeta de destino de descargas y paquetes").pick_folder() {
+                        self.fijar_destino(carpeta.display().to_string());
+                    }
+                }
+                if !self.destino.trim().is_empty() && ui.button("Abrir").clicked() {
+                    crate::ui::abrir_en_sistema(std::path::Path::new(self.destino.trim()));
+                }
+            });
+            if let Some(e) = &self.error {
+                ui.label(RichText::new(e).color(p.amber).size(12.0));
+            }
+        });
         self.flujo.mostrar(ui, p, disponible_flujo, ocupado, Some(catalogo), lote, plan_visible, &self.destino, f64::from(self.pausa), opciones_paquete, conexion.clone());
         ui.add_space(8.0);
         theme::seccion(ui, p, "Avanzado · pasos sueltos");
@@ -1298,13 +1322,17 @@ impl Ejecucion {
         ui.add_enabled_ui(!activa, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Carpeta de destino");
-                ui.add(egui::TextEdit::singleline(&mut self.destino).desired_width(320.0));
+                let escrito = ui.add(egui::TextEdit::singleline(&mut self.destino).desired_width(320.0));
+                if escrito.lost_focus() {
+                    let d = self.destino.clone();
+                    self.fijar_destino(d);
+                }
                 if ui.button("Elegir…").clicked() {
                     if let Some(carpeta) = rfd::FileDialog::new()
                         .set_title("Carpeta de destino del lote")
                         .pick_folder()
                     {
-                        self.destino = carpeta.display().to_string();
+                        self.fijar_destino(carpeta.display().to_string());
                     }
                 }
             });
@@ -1640,6 +1668,17 @@ impl Descargador {
     }
 
     /// Antes de reiniciar Flow: detiene los puentes locales del Descargador.
+    /// U12: carpeta de destino de descargas y paquetes (para Ajustes > Carpetas).
+    pub fn destino(&self) -> String {
+        self.ejecucion.destino.clone()
+    }
+
+    /// U12: cambia y guarda el destino; `Some(error)` si no se puede escribir en la carpeta.
+    pub fn cambiar_destino(&mut self, destino: String) -> Option<String> {
+        self.ejecucion.fijar_destino(destino);
+        self.ejecucion.error.clone()
+    }
+
     pub fn detener_conexiones(&mut self) {
         self.piloto.detener();
         self.conexion.cerrar();

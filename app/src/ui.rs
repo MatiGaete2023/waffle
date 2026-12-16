@@ -4634,6 +4634,50 @@ impl App {
                 });
             }
             if self.ajustes_tab == 2 {
+                // U12 (D14): las carpetas donde Flow deja lo que produce, visibles y persistentes en un solo lugar.
+                theme::card(p).show(ui, |ui| {
+                    theme::seccion(ui, p, "Carpetas");
+                    let destino = self.descargador.destino();
+                    let productos = self.cfg.carpeta_productos.clone();
+                    let mut cambiar_destino = false;
+                    let mut cambiar_productos = false;
+                    egui::Grid::new("carpetas").num_columns(4).spacing([10.0, 6.0]).show(ui, |ui| {
+                        for (etiqueta, ruta, cambiar) in [
+                            ("Descargador (descargas y paquetes)", &destino, &mut cambiar_destino),
+                            ("Productos (Excel, Word, correos)", &productos, &mut cambiar_productos),
+                        ] {
+                            ui.label(RichText::new(etiqueta).color(p.muted));
+                            ui.label(RichText::new(if ruta.trim().is_empty() { "(sin elegir)" } else { ruta.as_str() }).monospace());
+                            if ui.add_enabled(!ruta.trim().is_empty(), egui::Button::new("Abrir")).clicked() {
+                                abrir_en_sistema(std::path::Path::new(ruta.trim()));
+                            }
+                            *cambiar = ui.button("Cambiar…").clicked();
+                            ui.end_row();
+                        }
+                    });
+                    ui.label(RichText::new("Se guardan al elegirlas. No se mueven archivos: un lote anterior se retoma en su propia carpeta.").color(p.muted).size(12.0));
+                    if cambiar_destino {
+                        if let Some(d) = rfd::FileDialog::new().set_title("Carpeta de destino de descargas y paquetes").pick_folder() {
+                            match self.descargador.cambiar_destino(d.display().to_string()) {
+                                Some(e) => self.aviso(e, true),
+                                None => self.aviso(format!("Carpeta del Descargador: {}", d.display()), false),
+                            }
+                        }
+                    }
+                    if cambiar_productos {
+                        if let Some(d) = rfd::FileDialog::new().set_title("Carpeta donde dejar los productos").pick_folder() {
+                            match flow_rust::descargador::preferencias::comprobar_escritura(&d) {
+                                Ok(()) => {
+                                    self.cfg.carpeta_productos = d.display().to_string();
+                                    self.guardar_cfg();
+                                    self.aviso(format!("Carpeta de productos: {}", d.display()), false);
+                                }
+                                Err(e) => self.aviso(e, true),
+                            }
+                        }
+                    }
+                });
+                ui.add_space(8.0);
                 theme::card(p).show(ui, |ui| {
                     theme::seccion(ui, p, "Correos");
                     ui.horizontal(|ui| {

@@ -345,6 +345,19 @@ impl Preferencias {
         Ok((lote, retirados))
     }
 
+    /// U12 (D14): guarda el destino del Descargador en cuanto se elige, sin iniciar un lote, tras comprobar que se
+    /// puede escribir en él. No mueve archivos: los lotes anteriores se retoman en su propia carpeta.
+    pub fn guardar_destino(ruta: &Path, destino: &str) -> Result<(), String> {
+        let destino = destino.trim();
+        if destino.is_empty() {
+            return Err("Elige la carpeta de destino.".into());
+        }
+        comprobar_escritura(Path::new(destino))?;
+        let mut p = Self::cargar(ruta);
+        p.destino = destino.to_owned();
+        p.guardar(ruta)
+    }
+
     /// Escritura atómica: archivo temporal y reemplazo.
     pub fn guardar(&self, ruta: &Path) -> Result<(), String> {
         if let Some(carpeta) = ruta.parent() {
@@ -357,10 +370,41 @@ impl Preferencias {
     }
 }
 
+/// U12 (D14): la carpeta existe (o se crea) y admite escribir: crea y borra un archivo temporal propio.
+pub fn comprobar_escritura(carpeta: &Path) -> Result<(), String> {
+    let no = |e: std::io::Error| format!("No se puede escribir en {}: {e}", carpeta.display());
+    std::fs::create_dir_all(carpeta).map_err(no)?;
+    let prueba = carpeta.join(format!(".flow-escritura-{}.tmp", std::process::id()));
+    std::fs::OpenOptions::new().write(true).create_new(true).open(&prueba).map_err(no)?;
+    std::fs::remove_file(&prueba).map_err(no)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::descargador::{lote, Edicion};
+
+    /// T16 (U12): el destino elegido se guarda sin iniciar un lote y sobrevive a reabrir; una ruta no escribible se
+    /// rechaza con aviso y no cambia lo guardado.
+    #[test]
+    fn t16_el_destino_se_guarda_al_elegirlo_y_se_valida() {
+        let base = std::env::temp_dir().join(format!("flow-t16-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let ruta = base.join("descargador_preferencias.json");
+        let destino = base.join("Descargas SITFA");
+        Preferencias::guardar_destino(&ruta, &destino.display().to_string()).unwrap();
+        assert_eq!(Preferencias::cargar(&ruta).destino, destino.display().to_string());
+        assert!(std::fs::read_dir(&destino).unwrap().next().is_none(), "la prueba de escritura no deja archivos");
+        // Un archivo donde debería ir la carpeta: no se puede escribir.
+        std::fs::write(base.join("ocupado"), b"x").unwrap();
+        let mala = base.join("ocupado").join("sub");
+        let error = Preferencias::guardar_destino(&ruta, &mala.display().to_string()).unwrap_err();
+        assert!(error.contains("No se puede escribir"), "{error}");
+        assert_eq!(Preferencias::cargar(&ruta).destino, destino.display().to_string(), "lo guardado no cambia");
+        assert!(Preferencias::guardar_destino(&ruta, "  ").is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn pausa_adaptativa_reacciona_y_desciende_gradualmente() {
