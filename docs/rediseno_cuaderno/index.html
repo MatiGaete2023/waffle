@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flow · Cuaderno de Jornada</title>
+<meta name="claude:search" content="Informe de rediseño de la interfaz de Flow, asistente de seguimiento CSMP en Rust/egui. Compara tres propuestas visuales, integra lo mejor de cada una en un diseño llamado Cuaderno de Jornada y muestra once pantallas del producto final, la paleta, los íconos, las ilustraciones y el plan de implementación. Parece un dossier de estudio de diseño con capturas a pantalla completa y un comparador antes y después.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#F6F4EF,#121513);--card:light-dark(#FFFEFB,#1A1E1B);--subtle:light-dark(#F3F0E9,#161A17);--rail:light-dark(#EFEBE3,#0D100E);
+--border:light-dark(#E3DED3,#2B312D);--border-strong:light-dark(#D3CCBF,#3A423D);--ink:light-dark(#1B1D1A,#ECEEE9);--text:var(--ink);--muted:light-dark(#64635C,#9BA49E);
+--accent:light-dark(#006B4F,#45C29A);--accent-soft:light-dark(#E5F0EB,#173129);--accent-ink:light-dark(#00513C,#7FDBBD);
+--hilo:light-dark(#A9781E,#E2B45E);--hilo-soft:light-dark(#F4E9D3,#2E2716);--amber:light-dark(#94600E,#E4AA4C);--red:light-dark(#AE4526,#EA8064);--violet:light-dark(#5A32C0,#A58BFF)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.6 "Instrument Sans","Segoe UI",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Fraunces,Georgia,serif;font-weight:600;letter-spacing:-.015em;line-height:1.08;margin:0}
+h1{font-size:clamp(36px,5vw,56px)}h2{font-size:clamp(28px,3.4vw,40px);margin-bottom:10px}h3{font-size:21px;margin-bottom:6px}
+p{margin:0 0 12px;max-width:72ch}a{color:var(--accent)}
+code,.m{font-family:"JetBrains Mono",Consolas,monospace;font-size:.86em}
+.band{padding-block:clamp(32px,5vw,72px);padding-inline:max(5vw,16px)}
+.in{max-width:1240px;margin:0 auto}
+.alt{background:var(--card);border-block:1px solid var(--border)}
+.lead{font-size:clamp(17px,1.6vw,20px);color:var(--muted);max-width:66ch}
+.lead b{color:var(--ink)}
+img{max-width:100%;height:auto;display:block;border-radius:12px;border:1px solid var(--border)}
+.shot{box-shadow:0 1px 0 rgba(40,32,20,.05),0 24px 60px -30px rgba(40,32,20,.45)}
+nav.scroll{position:sticky;top:0;z-index:9;display:flex;gap:4px;overflow-x:auto;padding:10px max(5vw,16px);background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(6px);border-bottom:1px solid var(--border)}
+nav.scroll a{flex:none;text-decoration:none;color:var(--muted);font-size:14.5px;padding:8px 12px;border-radius:8px;min-height:40px;display:flex;align-items:center}
+nav.scroll a:hover,nav.scroll a:focus-visible{background:var(--card);color:var(--ink);outline:2px solid var(--accent)}
+.grid{display:grid;gap:18px}
+.g2{grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr))}
+.g3{grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))}
+.box{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:20px}
+.alt .box{background:var(--bg)}
+.tag{display:inline-block;font:500 12.5px "JetBrains Mono",monospace;padding:2px 7px;border-radius:5px;border:1px solid var(--border-strong);color:var(--muted);white-space:nowrap}
+.tag.a{color:var(--accent-ink);background:var(--accent-soft);border-color:transparent}
+.tag.h{color:var(--amber);background:var(--hilo-soft);border-color:transparent}
+.tag.r{color:var(--red);border-color:color-mix(in srgb,var(--red) 40%,transparent)}
+ul.l{margin:6px 0 0;padding-left:20px}ul.l li{margin:3px 0}
+.hero{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(24px,4vw,56px);align-items:center}
+@media(max-width:900px){.hero{grid-template-columns:1fr}}
+.verdict{display:grid;gap:10px;margin-top:22px}
+.verdict div{display:flex;gap:12px;align-items:flex-start;font-size:15.5px}
+.verdict .ico{color:var(--accent);margin-top:3px}
+.ico{width:20px;height:20px;flex:none;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.ico .duo{fill:currentColor;stroke:none;opacity:.16}
+.prop{display:flex;flex-direction:column;gap:10px}
+.prop header{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap}
+.prop .sw{display:flex;gap:4px}.prop .sw i{width:22px;height:22px;border-radius:6px;border:1px solid var(--border)}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:14.5px}.kv b{font-weight:600}
+.pro li::marker{color:var(--accent)}.con li::marker{color:var(--red)}
+.bars{display:grid;gap:14px}
+.bar{display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr);gap:8px 18px;align-items:center}
+@media(max-width:640px){.bar{grid-template-columns:1fr}}
+.bar .t{font-weight:600;font-size:15px}.bar .t small{display:block;font-weight:400;color:var(--muted);font-size:13px}
+.trio{display:grid;gap:4px}
+.trio div{display:grid;grid-template-columns:22px minmax(0,1fr) 28px;align-items:center;gap:8px;font:500 13px "JetBrains Mono",monospace;color:var(--muted)}
+.trio span.f{height:12px;border-radius:3px;display:block}
+.A{background:var(--accent)}.B{background:var(--violet)}.C{background:var(--hilo)}
+.leg{display:flex;gap:18px;flex-wrap:wrap;font-size:14px;color:var(--muted);margin-bottom:16px}.leg i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.take{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:18px}
+.take h3{display:flex;gap:10px;align-items:center}
+.take h3 i{width:14px;height:14px;border-radius:4px}
+.pal{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.pal div{border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--card);font-size:13px}
+.pal .c{height:54px;display:flex;align-items:flex-end;justify-content:space-between;padding:6px 8px;font:600 13px "JetBrains Mono",monospace}
+.pal p{margin:0;padding:6px 8px;line-height:1.35}.pal p b{display:block}.pal p span{color:var(--muted);font-family:"JetBrains Mono",monospace;font-size:12px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14.5px}
+th{text-align:left;font-weight:500;color:var(--muted);padding:9px 10px;border-bottom:1px solid var(--border-strong);white-space:nowrap}
+td{padding:9px 10px;border-bottom:1px solid var(--border);vertical-align:top}
+.ok{color:var(--accent);font-weight:600}
+.icons{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:8px}
+.icons div{display:grid;justify-items:center;gap:6px;padding:14px 6px 10px;border:1px solid var(--border);border-radius:10px;background:var(--card);color:var(--ink);font:500 12px "JetBrains Mono",monospace}
+.icons .ico{width:28px;height:28px;color:var(--accent)}
+.ilus{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:14px}
+.ilus figure{margin:0;background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px;display:grid;justify-items:center;gap:8px}
+.ilus svg{max-width:100%;height:auto}
+figcaption{font-size:14px;color:var(--muted)}
+.type{display:grid;gap:14px}
+.type div{display:grid;grid-template-columns:minmax(0,190px) minmax(0,1fr);gap:16px;align-items:baseline;border-top:1px solid var(--border);padding-top:12px}
+@media(max-width:640px){.type div{grid-template-columns:1fr}}
+.screens{display:grid;gap:clamp(36px,5vw,64px)}
+.scr{display:grid;grid-template-columns:minmax(0,8fr) minmax(0,4fr);gap:22px;align-items:start}
+@media(max-width:1000px){.scr{grid-template-columns:1fr}}
+.scr h3 .n{font:500 14px "JetBrains Mono",monospace;color:var(--hilo);margin-right:8px}
+.scr .src{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+.scr ul{margin:8px 0 0;padding-left:18px;font-size:15px}.scr li{margin:4px 0}
+.cmp{position:relative;border-radius:12px;overflow:hidden;border:1px solid var(--border);aspect-ratio:16/10;background:var(--card)}
+.cmp img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border:0;border-radius:0}
+.cmp .top{clip-path:inset(0 0 0 var(--x,50%))}
+.cmp .line{position:absolute;top:0;bottom:0;left:var(--x,50%);width:2px;background:var(--hilo);pointer-events:none}
+.cmp .lab{position:absolute;top:10px;font:500 13px "JetBrains Mono",monospace;background:rgba(20,20,18,.75);color:#fff;padding:3px 8px;border-radius:6px}
+.rng{display:flex;gap:12px;align-items:center;margin-top:12px;flex-wrap:wrap}
+.rng input{flex:1;min-width:200px;accent-color:var(--accent);height:44px}
+.rng button{min-height:44px;padding:0 14px;border-radius:8px;border:1px solid var(--border-strong);background:var(--card);color:var(--ink);font:500 15px inherit;cursor:pointer}
+.rng button[aria-pressed=true]{background:var(--accent);color:#fff;border-color:var(--accent)}
+.rng button:focus-visible,.rng input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.steps{display:grid;gap:0}
+.step{display:grid;grid-template-columns:48px minmax(0,1fr);gap:16px;position:relative;padding-bottom:22px}
+.step::before{content:"";position:absolute;left:23px;top:44px;bottom:0;border-left:2px dashed var(--hilo)}
+.step:last-child::before{display:none}
+.step .nd{width:46px;height:46px;border-radius:50%;background:var(--hilo);color:#fff;display:grid;place-items:center;font:600 15px "JetBrains Mono",monospace}
+.step h3{font-size:19px}
+.step .meta{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0}.step .tag{white-space:normal}
+.lv{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:18px}
+.lv .box h3{display:flex;gap:10px;align-items:center}
+.files{font:14px/1.7 "JetBrains Mono",monospace;background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px 18px;white-space:pre;overflow-x:auto}
+.copy{min-height:40px;padding:0 14px;border-radius:8px;border:1px solid var(--border-strong);background:var(--card);color:var(--ink);font:500 14px inherit;cursor:pointer;margin-bottom:8px}
+.note{font-size:14px;color:var(--muted)}
+footer{font-size:14px;color:var(--muted)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--border)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--muted)}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band">
+<div class="in hero">
+  <div>
+    <p class="note" style="margin-bottom:14px">Informe de diseño · Flow CSMP · 17-dic-2026 · propuesta, no aceptada</p>
+    <h1>Cuaderno de Jornada</h1>
+    <p class="lead" style="margin-top:16px">La calma editorial de <b>Alma y Simpleza</b> (la propuesta de Antigravity), el riel de cinco estaciones de <b>El riel cosido</b> y la marca verde DP2, el arte y la didáctica de <b>Expediente Vivo</b>, en un solo sistema para egui 0.31 que no suma dependencias.</p>
+    <div class="verdict">
+      <div><svg class="ico" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span><b>La base es la de Antigravity:</b> papel cálido, títulos con serifa, una sola elevación y nada de píldoras decorativas.</span></div>
+      <div><svg class="ico" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span><b>El riel muestra tu jornada:</b> Descargar → Revisar → Comunicar → Resolver → Cerrar, con lo pendiente de cada estación y un hilo dorado que avanza.</span></div>
+      <div><svg class="ico" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span><b>Más atractivo sin perder sobriedad:</b> 44 íconos duotono propios, 5 ilustraciones de objetos de escritorio y momentos como el sello «Visada» y el cierre de jornada.</span></div>
+      <div><svg class="ico" viewBox="0 0 24 24" style="color:var(--amber)"><path d="M10.3 5.2a2 2 0 0 1 3.4 0l7 12.2a2 2 0 0 1-1.7 3H5a2 2 0 0 1-1.7-3z"/><path d="M12 10v4M12 17.2v.1"/></svg><span><b>Tienes que decidir 3 cosas antes del PR 1:</b> el color de la marca (la propuesta B registra el violeta como «decidido»), el orden de los atajos y la rama base. Están en <a href="#decisiones">Decisiones</a>.</span></div>
+    </div>
+  </div>
+  <img class="shot" src="img/inicio.webp" alt="Pantalla Inicio del diseño integrado: saludo «Buenas tardes», ilustración de un cuaderno abierto con un hilo dorado, la jornada en cinco estaciones y paneles de etapas RUS e informes del mes." width="2880" height="1800">
+</div>
+</header>
+
+<nav class="scroll" aria-label="Secciones">
+  <a href="#decisiones">Decisiones</a><a href="#propuestas">Las tres propuestas</a><a href="#comparacion">Comparación</a><a href="#integracion">Qué se toma</a><a href="#sistema">Sistema visual</a><a href="#pantallas">Pantallas</a><a href="#antes">Antes y después</a><a href="#egui">Implementación</a><a href="#rigor">Hechos e inferencias</a><a href="#archivos">Archivos</a>
+</nav>
+
+<section class="band alt" id="decisiones">
+<div class="in">
+  <h2>Tres decisiones que solo tú puedes tomar</h2>
+  <p class="lead">Las fuentes se contradicen en estos puntos. El diseño adopta la opción marcada; si eliges otra, cambian solo tokens o rótulos.</p>
+  <div class="grid g3" style="margin-top:18px">
+    <div class="box"><span class="tag r">conflicto abierto</span><h3 style="margin-top:10px">Color de la marca</h3>
+      <p>La propuesta B dice que el violeta <code>#5A32C0</code> quedó «decidido por el usuario» el 17-dic (D1). La A sostiene que la marca aprobada es el verde DP2 <code>#006B4F</code> (U09) y que el ícono entregado ya es verde. La C usa verde pino <code>#1D5B4E</code>.</p>
+      <p><b>Adoptado: DP2 <code>#006B4F</code>.</b> El ícono de la extensión y del .exe ya es verde, y dos de las tres propuestas lo usan. Del violeta de B se conserva el hilo dorado.</p></div>
+    <div class="box"><span class="tag r">conflicto abierto</span><h3 style="margin-top:10px">Atajos Ctrl+número</h3>
+      <p>En B (D3), Ctrl+1…9 siguen el orden del riel. En A, <code>Ctrl+4</code> abre Trabajo.</p>
+      <p><b>Adoptado: el orden del riel.</b> Ctrl+1 Descargar · 2 Revisar · 3 Comunicar · 4 Resolver · 5 Cerrar · 6 Meta 4 · 7 Residencia · 8 Contactos · 9 Ajustes. Anonimizador se abre con <code>Ctrl+K</code>. Cambia un hábito que ya existe.</p></div>
+    <div class="box"><span class="tag h">verificar</span><h3 style="margin-top:10px">Rama base</h3>
+      <p>A parte de <code>claude/upbeat-dijkstra-qgavz7</code> (<code>9d23519</code>, 10 vistas con Residencia). B parte de <code>d2c245e</code> (01-dic, sin Residencia). C cita <code>estudio/paridad-python-rust-20261119</code>.</p>
+      <p><b>Adoptado: la de A</b>, que es la más reciente según los documentos. No pude comprobarlo: esta sesión no tiene <code>app/src</code>.</p></div>
+  </div>
+</div>
+</section>
+
+<section class="band" id="propuestas">
+<div class="in">
+  <h2>Las tres propuestas, leídas de punta a punta</h2>
+  <p class="lead">Cada una resuelve bien una parte distinta del problema. Ninguna sirve sola.</p>
+  <div class="grid g3" style="margin-top:22px" id="props"></div>
+</div>
+</section>
+
+<section class="band alt" id="comparacion">
+<div class="in">
+  <h2>B ordena mejor, A explica mejor y C se siente mejor</h2>
+  <p class="lead">Puntaje de 1 a 5 por criterio. Es mi juicio (N2) a partir de los documentos, las capturas y el prototipo web en ejecución; no es una medición.</p>
+  <div class="leg"><span><i class="A"></i>A · Expediente Vivo</span><span><i class="B"></i>B · El riel cosido</span><span><i class="C"></i>C · Alma y Simpleza (Antigravity)</span></div>
+  <div class="bars" id="bars"></div>
+</div>
+</section>
+
+<section class="band" id="integracion">
+<div class="in">
+  <h2>Qué entra de cada propuesta y qué queda fuera</h2>
+  <div class="take" style="margin-top:18px" id="take"></div>
+</div>
+</section>
+
+<section class="band alt" id="sistema">
+<div class="in">
+  <h2>Un sistema: papel, verde DP2 e hilo dorado</h2>
+  <p class="lead">Cada token es un campo de <code>theme::Pal</code>, más uno nuevo: <code>hilo</code>. Los contrastes se calcularon aquí con la fórmula WCAG 2.x, la misma de <code>theme.rs</code>.</p>
+  <h3 style="margin-top:26px">Paleta clara</h3><div class="pal" id="palL"></div>
+  <h3 style="margin-top:22px">Paleta oscura</h3><div class="pal" id="palD"></div>
+  <div class="scroll" style="margin-top:22px"><table class="stack" id="contraste"><thead><tr><th>Par (texto sobre fondo)</th><th>Claro</th><th>Oscuro</th><th>Uso</th></tr></thead><tbody></tbody></table></div>
+  <p class="note" style="margin-top:8px">El hilo es decorativo: no lleva texto y el estado también se ve en el visto de cada nodo. Se le pidió el mínimo para elementos gráficos (3:1): da 3,28 en claro y 9,95 en oscuro.</p>
+
+  <h3 style="margin-top:34px">Tipografía</h3>
+  <div class="type">
+    <div><span class="note">Títulos de vista · <code>Name("display")</code></span><span style="font:600 34px/1.1 Fraunces,Georgia,serif">Trabajo · Espera</span></div>
+    <div><span class="note">Interfaz · <code>Proportional</code></span><span style="font-size:17px">Instrument Sans: 13 propuestas listas para visar. Flow explica cada una; tú decides.</span></div>
+    <div><span class="note">Cifras, RIT, RUT · <code>Monospace</code></span><span style="font:500 17px 'JetBrains Mono',monospace">X-100-2099 · 11.111.111-1 · 13 d · 06-12-2026</span></div>
+  </div>
+  <p class="note" style="margin-top:10px">Se incrustan las tres como TTF estáticos con <code>include_bytes!</code> (egui no interpola fuentes variables), con respaldo a Segoe UI y Consolas. La C proponía Georgia del sistema para no sumar peso; aquí se prefiere la calidez de Fraunces en todos los equipos.</p>
+
+  <h3 style="margin-top:34px">44 íconos con relleno duotono</h3>
+  <p>Grilla de 24, trazo de 1,6 y relleno del 16 %. Solo usan líneas, arcos y rectángulos redondeados, así que se pintan con <code>egui::Painter</code> sin SVG. Reemplazan los 77 glifos de texto (✉ ⚠ 💾…) que hoy se ven como □ en algunos equipos.</p>
+  <div class="icons" id="icons" style="margin-top:12px"></div>
+
+  <h3 style="margin-top:34px">Cinco ilustraciones de objetos de escritorio</h3>
+  <p>Son planas, con tres tintas: papel, verde y dorado. Se exportan a PNG a 2× (<code>image</code> ya es dependencia) y se adaptan al tema oscuro. Reemplazan los PNG fotográficos de A, que pesaban 846 KB y no cambiaban con el tema.</p>
+  <div class="ilus" id="ilus" style="margin-top:12px"></div>
+</div>
+</section>
+
+<section class="band" id="pantallas">
+<div class="in">
+  <h2>Once pantallas del producto terminado</h2>
+  <p class="lead">Se renderizaron a 2× desde el prototipo HTML que acompaña al informe (<code>prototipo/</code>), con datos ficticios: RIT del año 2099 y nombres «Ejemplo».</p>
+  <div class="screens" id="screens" style="margin-top:28px"></div>
+</div>
+</section>
+
+<section class="band alt" id="antes">
+<div class="in">
+  <h2>Antes y después, en la misma pantalla de Trabajo</h2>
+  <p class="lead">Arrastra para comparar la app egui actual con el diseño integrado.</p>
+  <div class="cmp" id="cmp" style="margin-top:18px">
+    <img id="cmpA" src="img/antes_trabajo.webp" alt="App actual: menú lateral azul oscuro, seis contadores sueltos y chips de estado repetidos en cada fila.">
+    <img id="cmpB" class="top" src="img/trabajo.webp" alt="Diseño integrado: riel de jornada, barra de avance segmentada, siguiente paso y explicación en castellano.">
+    <span class="line"></span><span class="lab" style="left:10px">hoy</span><span class="lab" style="right:10px">Cuaderno de Jornada</span>
+  </div>
+  <div class="rng"><label for="x" class="note">Comparar</label><input id="x" type="range" min="0" max="100" value="50" aria-label="Posición del comparador">
+    <button type="button" id="b1" aria-pressed="true">Trabajo</button><button type="button" id="b2" aria-pressed="false">Correos</button></div>
+</div>
+</section>
+
+<section class="band" id="egui">
+<div class="in">
+  <h2>Seis PR atómicos sobre egui 0.31, sin crates nuevos</h2>
+  <p class="lead">Solo se toca la capa de presentación. Motor, <code>config.rs</code> (TEXTOS y UMBRALES), exportadores, <code>descargador/*</code> y la extensión quedan intactos. Los dueños por letra siguen <code>AGENTS.md</code>.</p>
+  <div class="steps" id="steps" style="margin-top:22px"></div>
+
+  <h3 style="margin-top:26px">Cómo se traduce cada pieza a egui</h3>
+  <div class="scroll"><table class="stack" id="mapa"><thead><tr><th>Pieza</th><th>En egui</th><th>Archivo</th></tr></thead><tbody></tbody></table></div>
+
+  <h3 style="margin-top:30px">Riesgos conocidos</h3>
+  <div class="scroll"><table class="stack" id="riesgos"><thead><tr><th>Riesgo</th><th>Mitigación</th></tr></thead><tbody></tbody></table></div>
+
+  <h3 style="margin-top:30px">Reglas que ningún PR puede romper</h3>
+  <ul class="l">
+    <li>No escribe nunca en RUS ni en SATURNO. El riel navega entre vistas y no lanza procesos.</li>
+    <li>Outlook solo con <code>mail.Save()</code>, nunca <code>.Send(</code>. El CC <code>ucc_concepcion@pjud.cl</code> va con candado y no se puede quitar.</li>
+    <li>Cero datos reales en código, pruebas o capturas. Sin credenciales. Sin <code>--force</code>, sin fusionar a <code>main</code> del repositorio de Flow y sin releases.</li>
+    <li>El <code>.exe</code> de entrega (<code>entrega=true</code>) se compila solo cuando lo ordenes.</li>
+  </ul>
+</div>
+</section>
+
+<section class="band alt" id="rigor">
+<div class="in">
+  <h2>Qué está verificado y qué no</h2>
+  <div class="lv" style="margin-top:16px">
+    <div class="box"><h3><span class="tag a">N1</span>Hechos verificados aquí</h3><ul class="l">
+      <li>Leí completas la spec de A (HTML con 17 imágenes), la spec de B (.md, 1 218 líneas) y el texto y el código de C.</li>
+      <li>Levanté el prototipo de C (React + Vite) y capturé sus 10 vistas.</li>
+      <li>Las 5 capturas de la carpeta <code>brain</code> del zip son de la app egui actual, no de la propuesta.</li>
+      <li>Los 26 pares de contraste de la paleta integrada pasan AA (≥ 4,5).</li>
+      <li>El prototipo integrado renderiza las 11 pantallas sin errores de JavaScript.</li></ul></div>
+    <div class="box"><h3><span class="tag h">N2</span>Inferencias con supuesto</h3><ul class="l">
+      <li>Los puntajes de la comparación son mi juicio.</li>
+      <li>El peso de las fuentes incrustadas se estima entre 0,6 y 0,9 MB. Supuesto: TTF estáticos de Google Fonts. Se mide en el PR 1.</li>
+      <li>Las estimaciones de esfuerzo (sesiones de 60 a 90 min) suponen que los PR 1 a 3 reutilizan el parche de referencia de B.</li>
+      <li>Los números de línea y las firmas citados vienen de las specs A y B; no los revisé contra el código.</li></ul></div>
+    <div class="box"><h3><span class="tag r">N3</span>No verificado o especulativo</h3><ul class="l">
+      <li>Cómo se ve en Windows (ClearType, DPI 125 %). Las capturas se hicieron en Chromium sobre Linux.</li>
+      <li>Si las pruebas <code>egui_kittest</code> siguen en verde: <code>app/src</code> no estaba disponible y no compilé nada en Rust.</li>
+      <li>Que el usuario final perciba más calma y menos fricción. Se confirma en un acta de uso real.</li></ul></div>
+  </div>
+  <p class="note" style="margin-top:14px">Criterio «unslop»: el skill <code>unslop</code> no estaba instalado en la sesión, así que apliqué su intención a mano. Sin degradados, emojis, brillos, píldoras decorativas ni métricas inventadas: los estados son un punto y un texto, y los tags se reservan para códigos.</p>
+</div>
+</section>
+
+<section class="band" id="archivos">
+<div class="in">
+  <h2>Archivos entregados</h2>
+  <button class="copy" type="button" id="cp">Copiar árbol</button>
+  <div class="files" id="tree">docs/rediseno_cuaderno/
+├─ index.html                 este informe
+├─ prototipo/
+│  ├─ index.html              ?s=inicio|trabajo|trabajo_oscuro|descargador|residencia|correos|
+│  │                            resoluciones|meta4|cierre|anonimizador|paleta  &amp;t=oscuro
+│  ├─ estilos.css             tokens 1:1 con theme::Pal
+│  ├─ iconos.js               44 íconos (fuente para tools/iconos → iconos.rs)
+│  ├─ ilustraciones.js        5 ilustraciones (fuente para PNG 2×)
+│  └─ pantallas.js            11 pantallas con datos ficticios
+├─ herramientas/renderizar.cjs  node renderizar.cjs 2 ../img
+└─ img/                       11 pantallas a 2× + 8 de referencia (antes, A, C)</div>
+  <footer style="margin-top:26px">Propuesta sin aceptar. La acepta el usuario en un acta de uso real. Todos los datos de las pantallas son ficticios.</footer>
+</div>
+</section>
+
+<script src="prototipo/iconos.js"></script>
+<script src="prototipo/ilustraciones.js"></script>
+<script>
+{
+const $ = s => document.querySelector(s);
+const esc = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+const PROPS = [
+  { k: 'A', n: 'Expediente Vivo', d: 'Spec de ingeniería v2 · HTML con 9 renders, 4 PNG, código Rust y 6 PR', img: 'img/propA_trabajo.webp', sw: ['#F6F5F0', '#006B4F', '#9C640C', '#B84A27'],
+    t: 'Rediseño didáctico: cada observación se explica y lleva el origen subrayado (RUS o SITFA). Usa la marca DP2 y arte fotográfico.',
+    pro: ['Mantiene la marca DP2 y las 10 vistas reales, con Residencia', '«¿Por qué Flow propone esto?» y texto trazable', 'Conexión N de T, «Lo que vas a obtener» y barra de estado útil', 'Plan de 6 PR, mapa de archivos y trampas de CI'],
+    con: ['Densidad alta: tags y bordes en casi todo', 'El arte fotográfico (846 KB) no cambia con el tema', 'Los títulos con Newsreader se ven correctos pero fríos', 'Solo 10 íconos de navegación'] },
+  { k: 'B', n: 'El riel cosido', d: 'Spec v1.0 · parche R0-R2 que compila, 34 íconos generados, 12 encargos', img: '', sw: ['#F3F2F7', '#5A32C0', '#E8B64C', '#1A1530'],
+    t: 'El menú lateral pasa a ser un trámite: cinco estaciones en orden, cosidas por un hilo dorado, cada una con su pendiente.',
+    pro: ['Riel calculado con una función pura y 5 pruebas', 'Cabecera «Paso n de 5» y «Siguiente paso» en cada vista', '«Tu criterio» y «Visada» sin tocar Estado::label()', 'Bloqueo con salida en Correos; jornada cerrada y «para mañana»', 'Implementación de referencia que compila, con pruebas en verde'],
+    con: ['La paleta violeta se aleja de la marca DP2 ya entregada', 'Parte de una rama del 01-dic, sin Residencia ni la extensión 2.13.4', 'Riel oscuro y pesado en modo claro', 'Las imágenes del informe no venían en el paquete'] },
+  { k: 'C', n: 'Alma y Simpleza', d: 'Antigravity / AI Studio · prototipo React en ejecución + informe', img: 'img/propC_trabajo.webp', sw: ['#F8F6F2', '#1D5B4E', '#985210', '#A63228'],
+    t: 'Calma operativa: papel de archivo, una sola elevación, sin píldoras estáticas, lenguaje humano y la vista Inicio para orientarse.',
+    pro: ['Es la que mejor se siente: cálida, espaciosa y legible', 'Arquitectura de información clara: Inicio, 3 grupos y subpestañas', 'Saludo en lenguaje natural con cifras reales', 'Reglas visuales precisas: elevación única y cifras tabulares'],
+    con: ['Es web (React), no egui: hay que traducirla', 'Iconografía mínima (lucide de serie) y sin arte', 'El riel no muestra estado ni avance', 'Georgia del sistema: sin garantía de verse igual en todos los equipos'] },
+];
+$('#props').innerHTML = PROPS.map(p => `<article class="box prop">
+  <header><h3><span class="m" style="color:var(--hilo)">${p.k}</span> ${p.n}</h3><span class="sw">${p.sw.map(c => `<i style="background:${c}"></i>`).join('')}</span></header>
+  <span class="note">${p.d}</span>
+  ${p.img ? `<img src="${p.img}" alt="Captura de la propuesta ${p.k}, ${p.n}" loading="lazy">` : `<div style="aspect-ratio:16/10;border:1px dashed var(--border-strong);border-radius:12px;display:grid;place-items:center;text-align:center;padding:18px;color:var(--muted);font-size:14px">El paquete de B no traía sus capturas (img/*.webp): la evaluación se basa en su texto y su código.</div>`}
+  <p style="margin:0">${p.t}</p>
+  <ul class="l pro">${p.pro.map(x => `<li>${x}</li>`).join('')}</ul>
+  <ul class="l con">${p.con.map(x => `<li>${x}</li>`).join('')}</ul></article>`).join('');
+
+const CRIT = [
+  ['Calidez y calma', 'cómo se siente usarla 6 horas', 4, 2, 5], ['Claridad del flujo', 'saber dónde estoy y qué sigue', 4, 5, 3],
+  ['Iconografía e interés', 'atractiva sin ruido', 4, 4, 2], ['Didáctica', 'explica por qué propone algo', 5, 4, 3],
+  ['Funciones del 16-17 dic', 'Residencia, 6 pestañas, saludo, fecha masiva', 5, 2, 5], ['Implementable en egui', 'sin crates nuevos ni rutas frágiles', 4, 5, 2],
+  ['Riesgo bajo para pruebas', 'oráculos, kittest, rótulos', 3, 4, 4], ['Madurez de la entrega', 'código, pruebas, plan', 4, 5, 2],
+];
+$('#bars').innerHTML = CRIT.map(([t, s, a, b, c]) => `<div class="bar"><span class="t">${t}<small>${s}</small></span><div class="trio">${[['A', a], ['B', b], ['C', c]].map(([k, v]) => `<div><span>${k}</span><span class="f ${k}" style="width:${v * 20}%"></span><span>${v}</span></div>`).join('')}</div></div>`).join('');
+
+const TAKE = [
+  ['C', 'De Alma y Simpleza (base)', ['Papel cálido, una sola elevación y bordes de 1 px', 'Sin píldoras estáticas: los estados son un punto y un texto', 'Vista Inicio con saludo y frase con cifras reales', 'Subpestañas: Trabajo (Casos · Atención y órdenes · Conciliar), Descargador y Residencia', 'Microcopia exacta de Residencia y del saludo por lote', 'Barra superior con ruta, Ctrl+K y una acción principal']],
+  ['B', 'De El riel cosido', ['Riel de 5 estaciones con lo pendiente y un hilo dorado', 'Cabecera «Paso n de 5» y «Siguiente paso»', '«Tu criterio» y «Visada» solo en la interfaz (Estado::rotulo)', 'Bloqueo con salida en Correos y CC con candado', 'Cierre de jornada: garantías y «para mañana»', 'Momentos breves con «Reducir movimiento»; parche R0-R2 como punto de partida']],
+  ['A', 'De Expediente Vivo', ['Marca DP2 #006B4F y el ícono aprobado', '«¿Por qué Flow propone esto?» y texto trazable RUS / SITFA', 'Descargador: Conexión N de T, límite global 16 y «Lo que vas a obtener»', 'Cobertura de Residencia en barras y brecha R-BF-01 a 09', 'Barra de estado (extensión, sesión, CC) y keycaps', 'Arte de objetos de escritorio, redibujado plano y adaptable al tema']],
+];
+$('#take').innerHTML = TAKE.map(([k, t, xs]) => `<div class="box"><h3><i class="${k}"></i>${t}</h3><ul class="l">${xs.map(x => `<li>${x}</li>`).join('')}</ul></div>`).join('') +
+  `<div class="box"><h3><i style="background:var(--red)"></i>Fuera</h3><ul class="l"><li>Violeta tinta de B</li><li>Fotos de 846 KB de A</li><li>Mayúsculas forzadas en las secciones</li><li>Fuentes del sistema como única opción (C)</li><li>Contadores de telemetría en la pantalla principal</li><li>Seis contadores sueltos del mismo peso (hoy)</li></ul></div>`;
+
+const L = [['bg', '#F6F4EF', 'fondo'], ['rail', '#EFEBE3', 'riel'], ['card', '#FFFEFB', 'tarjeta'], ['border', '#E3DED3', 'líneas'], ['text', '#1B1D1A', 'texto'], ['muted', '#64635C', 'secundario'], ['accent', '#006B4F', 'DP2 · primario'], ['accent_soft', '#E5F0EB', 'selección'], ['hilo', '#A9781E', 'hilo · actual'], ['amber', '#94600E', 'tu criterio'], ['red', '#AE4526', 'sobre umbral'], ['gray', '#6B6963', 'excluida']];
+const D = [['bg', '#121513'], ['rail', '#0D100E'], ['card', '#1A1E1B'], ['border', '#2B312D'], ['text', '#ECEEE9'], ['muted', '#9BA49E'], ['accent', '#45C29A'], ['accent_soft', '#173129'], ['hilo', '#E2B45E'], ['amber', '#E4AA4C'], ['red', '#EA8064'], ['gray', '#8F9792']];
+const lum = h => { const c = [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255).map(x => x <= .04045 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4); return .2126 * c[0] + .7152 * c[1] + .0722 * c[2]; };
+const cr = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + .05) / (Math.min(x, y) + .05); };
+const sw = (n, h, u) => { const ink = lum(h) > .3 ? '#1B1D1A' : '#FFFFFF'; return `<div><span class="c" style="background:${h};color:${ink}"><span>${n}</span></span><p><b>${h}</b><span>${u || ''}</span></p></div>`; };
+$('#palL').innerHTML = L.map(([n, h, u]) => sw(n, h, u)).join('');
+$('#palD').innerHTML = D.map(([n, h]) => sw(n, h, L.find(x => x[0] === n)[2])).join('');
+const mapL = Object.fromEntries(L.map(x => [x[0], x[1]])), mapD = Object.fromEntries(D.map(x => [x[0], x[1]]));
+mapL.white = mapD.white = '#FFFFFF'; mapL.primary = '#006B4F'; mapD.primary = '#007A5B';
+const PARES = [['text', 'bg', 'cuerpo'], ['text', 'card', 'tablas, inspector'], ['muted', 'card', 'metadatos'], ['muted', 'rail', 'subtítulos del riel'], ['accent', 'card', 'enlaces, Visada'], ['accent', 'accent_soft', 'fila seleccionada'], ['amber', 'card', 'tu criterio, avisos'], ['red', 'card', 'días sobre umbral'], ['gray', 'card', 'excluidas'], ['text', 'rail', 'estaciones'], ['white', 'primary', 'botón primario'], ['accent', 'rail', 'ítem activo'], ['muted', 'bg', 'pie de vista']];
+$('#contraste tbody').innerHTML = PARES.map(([a, b, u]) => { const x = cr(mapL[a], mapL[b]), y = cr(mapD[a], mapD[b]); const f = v => `<span class="${v >= 4.5 ? 'ok' : ''}">${v.toFixed(2).replace('.', ',')}</span>`; return `<tr><td><code>${a} / ${b}</code></td><td>${f(x)}</td><td>${f(y)}</td><td>${u}</td></tr>`; }).join('');
+
+$('#icons').innerHTML = Object.keys(ICONOS).map(n => `<div>${ico(n)}<span>${n}</span></div>`).join('');
+$('#ilus').innerHTML = [['portada', 'Inicio: cuaderno abierto, marcador DP2 y el hilo', 300], ['paquete', 'Descargador: el paquete CSMP', 220], ['residencia', 'Residencia: hogar con carpetas', 180], ['cierre', 'Cierre de jornada: cuaderno con el timbre «Visada»', 210], ['sello', 'Anonimizador: el sello que tapa datos', 170]].map(([k, t, w]) => `<figure>${ILUS[k](w)}<figcaption>${t}</figcaption></figure>`).join('');
+
+const SCR = [
+  ['inicio', 'Inicio · orientación del día', 'Al abrir Flow, en 3 segundos sabes qué hay pendiente y por dónde seguir.', ['C', 'B', 'A'], ['Saludo según la hora y una frase con cifras reales (casos, tu criterio, borradores)', 'Las 5 estaciones de la jornada en horizontal, con su estado y el hilo', 'Etapas RUS con su avance; clic abre la etapa en Revisar', 'Informes del mes (Residencia, Meta 4) separados de la jornada diaria', 'Ilustración del cuaderno; en ventanas de menos de 1200 px se oculta']],
+  ['trabajo', 'Revisar · Trabajo · Espera', 'El corazón de la app: revisar, entender y visar cada observación.', ['B', 'A', 'C'], ['Riel en la estación 2, con «15 por revisar» y «Paso 2 de 5» en la ruta', 'Barra segmentada que también filtra; reemplaza los 6 contadores', '«Siguiente paso» con el motivo en castellano y «Ver la primera»', 'Tabla sin chips: un punto y un texto; RIT con el tribunal debajo; ULTIMA_OBS_CENTRO con ◐ si es parcial', 'Inspector con pestañas: texto trazable, «¿Por qué?» con el código de regla en segundo plano, Visar con Ctrl+↵', 'Píldora flotante de descarga en curso']],
+  ['trabajo_oscuro', 'Revisar · tema oscuro y sello «Visada»', 'Es la misma idea de noche. Al visar aparece un sello por 0,7 s, que se puede desactivar.', ['B', 'A'], ['Pizarra verde en vez de negro azulado; el hilo dorado se aclara', 'La fila pasa a Visada y el tag del inspector muestra la hora', 'Con «Reducir movimiento» el sello no se anima']],
+  ['descargador', 'Descargar · Descargador SITFA', 'Tres preguntas en vez de un formulario, y el paquete se ve antes de crearlo.', ['B', 'A', 'C'], ['Aviso de solo lectura arriba: Flow usa la sesión de Chrome y la clave nunca pasa por Flow', 'Conexión N de T con avance por pestaña y la frase del límite global 16', '«Lo que vas a obtener»: número de consultas, árbol del paquete e ilustración', '«Retomar paquete…» junto al avance; «Abrir en Residencia» y «Abrir en Meta 4» al terminar', 'Paquetes anteriores y «Re-empaquetar desde respaldo» sin conectar a SITFA']],
+  ['residencia', 'Residencia · paso 2 de 3 · Revisar', 'El informe mensual con su propio ritmo, fuera de la jornada diaria.', ['C', 'A'], ['Pasos 1 · Importar, 2 · Revisar y 3 · Exportar, unidos por el hilo', 'Corte propuesto 30-11-2026, editable, con su motivo', 'Cobertura de las 4 fuentes en barras con una ilustración', 'Pestañas con conteo exacto: «1 grupos · 2 filas» se mantiene por las pruebas', 'Columna L en femenino resaltada; Migrantes se confirman o descartan; brecha R-BF-01 a 09']],
+  ['correos', 'Comunicar · Correos', 'Un bloqueo con salida: sabes qué falta y lo resuelves ahí mismo.', ['B', 'C', 'A'], ['Aviso único: «2 de 6 borradores no tienen a quién enviarse» y «Completar ahora»', 'Saludo del lote: Mantener plantilla · Buenos días: · Buenas tardes: · Estimados:', 'El campo Para vacío pregunta «¿A quién va?» y sugiere contactos', 'CC con candado: «fijo · no se puede quitar»', 'Acción principal: «Guardar 6 en Borradores · no se envía»']],
+  ['resoluciones', 'Resolver · Resoluciones', 'Validas el proyecto sin volver a Trabajo.', ['A', 'C', 'B'], ['Fecha masiva con «Aplicar a todos» y «0 variables pendientes»', 'Tipo PC_IE / PC_INFO / NOMENCL; el cambio conserva la fecha y las filas hermanas', 'Las 4 nomenclaturas oficiales más texto libre, con el origen (evento del motor)', 'Caja «Observación de la fila en Trabajo» sobre la vista previa', 'Vista previa con negrita solo en el NNA, la cédula y el programa; plazo en «12 meses»']],
+  ['meta4', 'Informe del mes · Meta 4', 'Alcance acreditado y período de observaciones, separados y claros.', ['A', 'B'], ['Dos bloques: alcance del lote y período, que es editable', 'Tabla por tribunal con barra de cobertura y meta', 'Lista de las causas que dejan a un tribunal bajo la meta, con salto a Revisar', 'Si «Generar» se desactiva, aparece el motivo (B · R8)']],
+  ['cierre', 'Cerrar · jornada cerrada', 'El momento de cierre: lo que hiciste, lo que Flow garantiza y lo que queda para mañana.', ['B', 'A'], ['Resumen con cifras: visadas, borradores, Word y Excel', '«CC en 6 de 6» se mide; «0 enviados» y «0 escrituras» se presentan como garantías del diseño, no como mediciones', '«Para mañana» se guarda en la carpeta local junto a la sesión', 'Gráfico por tribunal y productos de la sesión con Abrir y Carpeta']],
+  ['anonimizador', 'Resguardo · Anonimizador', 'Copias ficticias verificables, con el antes y después a la vista.', ['A', 'C'], ['Zona para soltar archivos con la lista de lo cargado', 'Estricto (recomendado) frente a Conservador, con su consecuencia', 'Vista previa en vivo según la semilla, el desplazamiento y la normalización', 'Auditoría previa: si queda un dato original, no se crea la copia']],
+  ['paleta', 'Ajustes con la paleta Ctrl+K · oscuro', 'Todo a dos teclas: vistas, acciones y casos.', ['A', 'C'], ['Resultados agrupados en Ir a, Acciones y Casos, con su atajo', 'Ajustes en pestañas: Reglas y umbrales (16), Preferencias, Contactos, Carpetas, Actualizaciones y Atajos', 'Los umbrales distintos del original se marcan en terracota y se pueden restaurar']],
+];
+$('#screens').innerHTML = SCR.map(([f, t, d, src, xs], i) => `<article class="scr" id="p-${f.replace('_', '-')}">
+  <img class="shot" src="img/${f}.webp" alt="Pantalla ${t} del diseño integrado" loading="${i < 2 ? 'eager' : 'lazy'}" width="2880" height="1800">
+  <div><h3><span class="n">${String(i + 1).padStart(2, '0')}</span>${t}</h3><p style="margin:6px 0 0;color:var(--muted)">${d}</p>
+  <div class="src">${src.map(k => `<span class="tag ${k === 'C' ? 'h' : k === 'A' ? 'a' : ''}">de ${k}</span>`).join('')}</div>
+  <ul>${xs.map(x => `<li>${x}</li>`).join('')}</ul></div></article>`).join('');
+
+const STEPS = [
+  ['1', 'Tokens, fuentes y contraste', 'theme.rs · main.rs · app/assets/fonts/', 'Coordinador', '0,5–1 sesión', 'Pal integrada más hilo, fondo_chip(), familias display, fuerte y denso con respaldo seguro (evita el pánico «FontFamily is not bound» en los arneses de prueba) e instalar_fuentes(). Pruebas: pares_de_la_paleta_aa (26) y chips_aa (10).'],
+  ['2', 'Íconos y fin de los glifos', 'iconos.rs (generado) · tools/iconos/iconos.py · todas las vistas', 'Coord. + A/B/C', '1–2 sesiones', 'El generador lee prototipo/iconos.js y emite polilíneas para Painter. Se reemplazan los 77 glifos de texto. Pruebas: hay_44_iconos_dentro_de_la_grilla y sin_glifos_de_texto.'],
+  ['3', 'Riel de jornada e Inicio', 'riel.rs · ui.rs::nav, vacio → v_inicio', 'Coordinador', '1–1,5 sesiones', 'Función pura Hechos → [Estacion; 5] con conteos tomados de view_cache. Secciones Informes del mes y Resguardo, recuadro Modo seguro y atajos en el orden del riel. Pruebas: riel::tests (5) y ui_riel_cuenta_pendientes_y_navega.'],
+  ['4', 'Revisar: Trabajo', 'ui.rs::v_trabajo, tabla, detalle · explicaciones.rs · trabajo.rs (Estado::rotulo)', 'A', '2–3 sesiones', 'Cabecera, barra segmentada, siguiente paso, tabla con RIT·tribunal y ULTIMA_OBS_CENTRO, inspector con pestañas, texto trazable y «¿Por qué?» para los 59 códigos. Estado::label() no cambia.'],
+  ['5', 'Comunicar y Resolver', 'ui.rs::v_correos, v_resoluciones', 'A', '2 sesiones', 'Bloqueo con salida, saludo del lote, CC con candado, fecha masiva, selector de nomenclatura y caja de la observación. Siguen llamando las mismas funciones; los oráculos golden de correos y word_tribunal no se tocan.'],
+  ['6', 'Descargar, informes del mes, Cierre y Resguardo', 'descargador_ui.rs · residencia_ui.rs · meta4_ui.rs · jornada.rs · ui.rs::v_resultados, v_anon, v_ajustes, paleta_comandos', 'C · B · coord.', '3–4 sesiones', 'Preguntas, Conexión N de T y «Lo que vas a obtener». Cobertura y pestañas de Residencia, motivo de Meta 4, cierre de jornada, momentos con «Reducir movimiento» e ilustraciones PNG 2×. Capturas de QA: 11 vistas.'],
+];
+$('#steps').innerHTML = STEPS.map(([n, t, f, o, e, d]) => `<div class="step"><span class="nd">PR ${n}</span><div><h3>${t}</h3><div class="meta"><span class="tag">${f}</span><span class="tag a">dueño ${o}</span><span class="tag h">${e}</span></div><p style="margin:0">${d}</p></div></div>`).join('');
+
+const MAPA = [
+  ['Riel con hilo', 'SidePanel::left 252 px; Painter: line_segment punteado + rect_filled para el tramo lleno; un WidgetInfo::labeled por estación', 'riel.rs'],
+  ['Íconos duotono', 'PathShape relleno con gamma_multiply(0.16) + polilínea Stroke 1.6; caja fija de 20×20', 'iconos.rs'],
+  ['Barra segmentada', 'allocate_exact_size + rect_filled por segmento; cada segmento es clicable y filtra', 'theme.rs · graficos'],
+  ['Siguiente paso', 'Frame con fill hilo_soft, borde al 35 %, ícono y Button pequeño', 'theme::siguiente_paso'],
+  ['Texto trazable', 'LayoutJob con TextFormat::underline (sólido en RUS, punteado simulado en SITFA)', 'explicaciones.rs'],
+  ['Sello «Visada»', 'Painter rotado (Shape::Text con ángulo) y ctx.animate_value_with_time ≤ 0,7 s', 'ui.rs::detalle'],
+  ['Ilustraciones', 'PNG 2× con include_bytes! → TextureHandle en caché (ArteCache), una variante por tema', 'arte.rs'],
+  ['Keycaps', 'Frame con borde inferior de 2 px y RichText monospace de 11 px', 'theme::keycap'],
+];
+$('#mapa tbody').innerHTML = MAPA.map(r => `<tr>${r.map((c, i) => `<td>${i === 2 ? `<code>${c}</code>` : c}</td>`).join('')}</tr>`).join('');
+
+const RIESGOS = [
+  ['Pruebas egui_kittest que buscan rótulos exactos («1 grupos · 2 filas», «3 · Exportar», «Envío institucional limpio», «Borradores de correo»)', 'Se conservan tal cual; un rótulo que cambia, cambia en el mismo commit que su prueba'],
+  ['Estado::label() se usa como clave de conteos()', 'Se agrega Estado::rotulo() solo para chips y filtros'],
+  ['Panic «FontFamily::Name(…) is not bound» en arneses que no instalan fuentes', 'familia(ui, …) con respaldo a Proportional; aplicar() instala las fuentes si faltan'],
+  ['Conflictos en ui.rs (≈ 4 900 líneas compartidas por A, B y C)', 'PR 1 a 3 del coordinador en un solo tramo; luego un PR por función y por dueño, sin reformatear archivos'],
+  ['Ventana mínima de 1100×680 con un riel de 252 px', 'Revisarlo en la lista visual; si se corta, bajar a 232 px y ocultar la ilustración de Inicio'],
+  ['El riel depende del texto de Producto.tipo', 'Constante compartida en el PR 3, avisada en el informe del agente'],
+  ['Render distinto en Windows', 'Capturas de CI con entrega=true, solo cuando lo ordenes'],
+];
+$('#riesgos tbody').innerHTML = RIESGOS.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('');
+
+const cmp = $('#cmp'), x = $('#x');
+x.addEventListener('input', () => cmp.style.setProperty('--x', x.value + '%'));
+const pick = (a, b, on, off) => { $('#cmpA').src = a; $('#cmpB').src = b; on.setAttribute('aria-pressed', 'true'); off.setAttribute('aria-pressed', 'false'); };
+$('#b1').addEventListener('click', () => pick('img/antes_trabajo.webp', 'img/trabajo.webp', $('#b1'), $('#b2')));
+$('#b2').addEventListener('click', () => pick('img/antes_correos.webp', 'img/correos.webp', $('#b2'), $('#b1')));
+cmp.addEventListener('keydown', e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { x.value = Math.max(0, Math.min(100, +x.value + (e.key === 'ArrowLeft' ? -5 : 5))); x.dispatchEvent(new Event('input')); } });
+$('#cp').addEventListener('click', async () => { try { await navigator.clipboard.writeText($('#tree').textContent); $('#cp').textContent = 'Copiado'; } catch { $('#cp').textContent = 'No se pudo copiar'; } });
+}
+</script>
+</body>
+</html>

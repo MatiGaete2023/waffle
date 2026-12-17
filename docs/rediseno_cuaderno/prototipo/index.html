@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Flow · Cuaderno de Jornada — prototipo</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Newsreader:opsz,wght@6..72,400;6..72,600&family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600;700&display=block" rel="stylesheet">
+<link rel="stylesheet" href="estilos.css">
+</head>
+<body>
+<div id="raiz"></div>
+<script src="iconos.js"></script>
+<script src="ilustraciones.js"></script>
+<script src="pantallas.js"></script>
+<script>
+  const q = new URLSearchParams(location.search);
+  const s = q.get('s') || 'inicio';
+  if (q.get('t') === 'oscuro') document.documentElement.classList.add('dark');
+  document.getElementById('raiz').innerHTML = PANTALLAS[s]();
+  // Hilo del riel: punteado entre el primer y el último nodo; tramo lleno hasta la estación actual.
+  const hilo = () => document.querySelectorAll('.estaciones').forEach(c => {
+    const base = c.getBoundingClientRect().top;
+    const nodos = [...c.querySelectorAll('.est')].map(e => { const r = e.querySelector('.nodo').getBoundingClientRect(); return { y: r.top + r.height / 2 - base, e }; });
+    let fin = -1; nodos.forEach((n, i) => { if (n.e.classList.contains('hecha') || n.e.classList.contains('actual')) fin = i; });
+    c.style.setProperty('--h-top', nodos[0].y + 'px');
+    c.style.setProperty('--h-alto', (nodos[nodos.length - 1].y - nodos[0].y) + 'px');
+    const l = c.querySelector('.lleno'); l.style.top = nodos[0].y + 'px'; l.style.height = (fin > 0 ? nodos[fin].y - nodos[0].y : 0) + 'px';
+  });
+  document.fonts.ready.then(() => { hilo(); document.body.setAttribute('data-listo', '1'); });
+</script>
+</body>
+</html>
