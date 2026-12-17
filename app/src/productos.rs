@@ -519,11 +519,10 @@ pub fn borrador_plantilla(w: Option<&Trabajo>, cfg: &Config, kind: &str, filas: 
     })
 }
 
-const SALUDOS: [&str; 3] = ["Buen día:", "Buenos días:", "Buenas tardes:"];
+const SALUDOS: [&str; 4] = ["Buen día:", "Buenos días:", "Buenas tardes:", "Estimados:"];
 
-/// U07 (D16): aplica el saludo elegido sobre la primera línea si es «Buen día:», «Buenos días:» o «Buenas tardes:»;
-/// una plantilla sin esa línea no cambia. «Neutro» quita la línea (y las vacías que la siguen), así «Junto con
-/// saludar…» abre el correo sin repetirse.
+/// U07 (D16): aplica el saludo elegido sobre la primera línea si es «Buen día:», «Buenos días:», «Buenas tardes:» o
+/// «Estimados:»; una plantilla sin esa línea no cambia. «Neutro» es «Estimados:» (decisión del usuario, 17-dic-2026).
 pub fn aplicar_saludo(cuerpo: &str, saludo: crate::config::Saludo) -> String {
     use crate::config::Saludo;
     let (primera, resto) = cuerpo.split_once('\n').unwrap_or((cuerpo, ""));
@@ -533,7 +532,7 @@ pub fn aplicar_saludo(cuerpo: &str, saludo: crate::config::Saludo) -> String {
     match saludo {
         Saludo::BuenosDias => format!("Buenos días:\n{resto}"),
         Saludo::BuenasTardes => format!("Buenas tardes:\n{resto}"),
-        _ => resto.trim_start_matches(['\n', '\r']).to_string(),
+        _ => format!("Estimados:\n{resto}"),
     }
 }
 
@@ -646,6 +645,11 @@ pub fn res_tipo(txt: &str) -> Option<&'static str> {
 
 const NOMENCLATURA_INFORME: &str = "Ingreso Informe de Cumplimiento X";
 const NOMENCLATURA_EGRESO: &str = "Egreso de servicio protección especializada y otras redes";
+const NOMENCLATURA_INGRESO_EFECTIVO: &str = "Ingreso Efectivo";
+const NOMENCLATURA_INGRESO_SERVICIO: &str = "Ingreso de servicio protección especializada y otras redes";
+/// Nomenclaturas que se ofrecen al elegir en Resoluciones (decisión del usuario, 17-dic-2026: textos del código).
+pub const NOMENCLATURAS: [&str; 4] =
+    [NOMENCLATURA_INGRESO_EFECTIVO, NOMENCLATURA_INFORME, NOMENCLATURA_EGRESO, NOMENCLATURA_INGRESO_SERVICIO];
 
 /// Texto entre comillas tras «nomenclatura» («», “”, "", ‘’ o '').
 fn nomenclatura_entre_comillas(texto: &str) -> Option<String> {
@@ -662,7 +666,20 @@ fn nomenclatura_heuristica(texto: &str) -> Option<String> {
     match (egreso, informe) {
         (true, false) => Some(NOMENCLATURA_EGRESO.into()),
         (false, true) => Some(NOMENCLATURA_INFORME.into()),
-        _ => None,
+        (true, true) => None,
+        (false, false) => {
+            // «A la espera de ingreso efectivo» o «pide cuenta del ingreso efectivo» no acreditan el ingreso.
+            let pendiente = ["espera de ingreso", "cuenta del ingreso", "fecha estimada de ingreso", "sin ingreso"].iter().any(|p| texto.contains(p));
+            if pendiente {
+                None
+            } else if texto.contains("ingreso efectivo") {
+                Some(NOMENCLATURA_INGRESO_EFECTIVO.into())
+            } else if ["ingreso de servicio", "ingreso al servicio", "ingreso a servicio"].iter().any(|p| texto.contains(p)) {
+                Some(NOMENCLATURA_INGRESO_SERVICIO.into())
+            } else {
+                None
+            }
+        }
     }
 }
 
@@ -676,7 +693,7 @@ pub fn nomenclatura_de(r: &Registro) -> Option<String> {
     }
     let evento = |e: &str| r.eventos.iter().any(|x| x == e);
     if evento(crate::motor::ESPERA_INGRESO_EFECTIVO_SIS) {
-        return Some("Ingreso Efectivo".into());
+        return Some(NOMENCLATURA_INGRESO_EFECTIVO.into());
     }
     if evento("HISTORIA.P_FINALIZADA") {
         return Some(NOMENCLATURA_EGRESO.into());
@@ -691,6 +708,10 @@ pub fn nomenclatura_de(r: &Registro) -> Option<String> {
 
 /// Variables que la plantilla de un tribunal y tipo usa (las demás no se muestran ni se exigen).
 pub fn plantilla_usa(trib: &str, tipo: &str, var: &str) -> bool {
+    // Las marcas internas (`_PLURAL`, `_VARIAS_FECHAS`, `_VARIOS_PROGRAMAS`) no se muestran ni se exigen.
+    if var.starts_with('_') {
+        return false;
+    }
     match var {
         "NOMENCLATURA" => tipo == "NOMENCL",
         "DURACION" | "FECHA_RESOLUCION" => tipo == "PC_IE" && trib != "LAJA",
@@ -898,6 +919,23 @@ fn nomenclatura_de_proyecto(w: &Trabajo, ids: &[usize]) -> String {
     candidatas.iter().find_map(|&i| nomenclatura_de(&w.registros[i])).unwrap_or_default()
 }
 
+/// 17-dic-2026 (usuario): el plazo va como número de meses en minúscula («12 Meses (1 año)» → «12 meses»).
+pub fn duracion_en_meses(texto: &str) -> String {
+    static RMES: OnceLock<Regex> = OnceLock::new();
+    static RANO: OnceLock<Regex> = OnceLock::new();
+    let t = texto.trim();
+    let mes = RMES.get_or_init(|| Regex::new(r"(?i)^(\d+)\s*mes(?:es)?\b").unwrap());
+    let ano = RANO.get_or_init(|| Regex::new(r"(?i)^(\d+)\s*a[ñn]os?\b").unwrap());
+    let meses = |n: u32| if n == 1 { "1 mes".to_string() } else { format!("{n} meses") };
+    if let Some(n) = mes.captures(t).and_then(|c| c[1].parse::<u32>().ok()) {
+        return meses(n);
+    }
+    if let Some(n) = ano.captures(t).and_then(|c| c[1].parse::<u32>().ok()) {
+        return meses(n * 12);
+    }
+    t.to_string()
+}
+
 /// Variables de un proyecto (las que lee la plantilla) a partir de sus filas. `nomenclatura`: la de la parte (D09);
 /// `None` la calcula de las filas.
 pub fn variables_proyecto(w: &Trabajo, ids: &[usize], tipo: &str, nomenclatura: Option<String>) -> BTreeMap<String, String> {
@@ -936,7 +974,15 @@ pub fn variables_proyecto(w: &Trabajo, ids: &[usize], tipo: &str, nomenclatura: 
         }
     }
     vars.insert("FECHA_RESOLUCION".into(), lista_y(&fechas));
-    vars.insert("DURACION".into(), junta("duracion"));
+    vars.insert("DURACION".into(), {
+        let mut v: Vec<String> = Vec::new();
+        for d in regs.iter().map(|r| duracion_en_meses(&w.value(r, "duracion"))).filter(|d| !d.is_empty()) {
+            if !v.contains(&d) {
+                v.push(d);
+            }
+        }
+        lista_y(&v)
+    });
     let nombre_nomenclatura = if tipo == "NOMENCL" {
         nomenclatura.unwrap_or_else(|| nomenclatura_de_proyecto(w, ids))
     } else {
@@ -1134,8 +1180,13 @@ fn texto_xml(p: &str) -> String {
         .replace("&amp;", "&")
 }
 
-/// Aplica `cambiar` al texto de cada párrafo; el que cambia se reescribe en un solo tramo con su formato original.
-fn transformar_parrafos(xml: &str, cambiar: &dyn Fn(&str) -> String) -> String {
+/// Aplica `cambiar` al texto de cada párrafo; el que cambia se reescribe en un solo tramo con su formato original. Si
+/// `resaltar` devuelve tramos (rangos de bytes del texto nuevo), el párrafo se reescribe sin negrita salvo en esos tramos.
+fn transformar_parrafos_resaltando(
+    xml: &str,
+    cambiar: &dyn Fn(&str) -> String,
+    resaltar: &dyn Fn(&str) -> Option<Vec<std::ops::Range<usize>>>,
+) -> String {
     static RP: OnceLock<Regex> = OnceLock::new();
     static RPPR: OnceLock<Regex> = OnceLock::new();
     static RRPR: OnceLock<Regex> = OnceLock::new();
@@ -1146,14 +1197,89 @@ fn transformar_parrafos(xml: &str, cambiar: &dyn Fn(&str) -> String) -> String {
         let p = &c[0];
         let texto = texto_xml(p);
         let nuevo = cambiar(&texto);
-        if nuevo == texto {
+        let tramos = resaltar(&nuevo);
+        if nuevo == texto && tramos.is_none() {
             return p.to_string();
         }
         let ppr = rppr.find(p).map(|m| m.as_str().to_string()).unwrap_or_default();
         let rpr = rrpr.find(&p.replace(&ppr, "")).map(|m| m.as_str().to_string()).unwrap_or_default();
-        format!("<w:p>{ppr}<w:r>{rpr}<w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>", xml_esc(&nuevo))
+        let Some(tramos) = tramos else {
+            return format!("<w:p>{ppr}<w:r>{rpr}<w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>", xml_esc(&nuevo));
+        };
+        let (normal, negrita) = (sin_negrita(&rpr), con_negrita(&rpr));
+        let mut runs = String::new();
+        let mut desde = 0;
+        let mut poner = |trozo: &str, formato: &str| {
+            if !trozo.is_empty() {
+                runs.push_str(&format!("<w:r>{formato}<w:t xml:space=\"preserve\">{}</w:t></w:r>", xml_esc(trozo)));
+            }
+        };
+        for t in tramos {
+            poner(&nuevo[desde..t.start], &normal);
+            poner(&nuevo[t.start..t.end], &negrita);
+            desde = t.end;
+        }
+        poner(&nuevo[desde..], &normal);
+        format!("<w:p>{ppr}{runs}</w:p>")
     })
     .to_string()
+}
+
+fn sin_negrita(rpr: &str) -> String {
+    static RB: OnceLock<Regex> = OnceLock::new();
+    RB.get_or_init(|| Regex::new(r"<w:bCs?(?:\s[^>]*)?/>").unwrap()).replace_all(rpr, "").into_owned()
+}
+
+/// `<w:b/>` va después de `rStyle` y `rFonts` (orden del esquema de `w:rPr`).
+fn con_negrita(rpr: &str) -> String {
+    static RANTES: OnceLock<Regex> = OnceLock::new();
+    let base = sin_negrita(rpr);
+    if base.is_empty() {
+        return "<w:rPr><w:b/><w:bCs/></w:rPr>".into();
+    }
+    let antes = RANTES.get_or_init(|| Regex::new(r"(?s)^<w:rPr>(?:\s*<w:(?:rStyle|rFonts)\b[^>]*/>)*").unwrap());
+    let fin = antes.find(&base).map_or("<w:rPr>".len(), |m| m.end());
+    format!("{}<w:b/><w:bCs/>{}", &base[..fin], &base[fin..])
+}
+
+/// 17-dic-2026 (usuario): en el párrafo «Advirtiendo el Tribunal…» solo van en negrita el nombre de cada persona con su
+/// cédula y el nombre del programa; el resto, sin negrita. `None` para los demás párrafos (conservan su formato).
+fn tramos_negrita(texto: &str, vars: &BTreeMap<String, String>) -> Option<Vec<std::ops::Range<usize>>> {
+    static RPERSONA: OnceLock<Regex> = OnceLock::new();
+    if !texto.trim_start().starts_with("Advirtiendo el Tribunal") {
+        return None;
+    }
+    let re = RPERSONA.get_or_init(|| Regex::new(r"[^,]+?, cédula de identidad N(?:°|\.º) [^\s,]+").unwrap());
+    let mut buscados: Vec<String> = Vec::new();
+    for clave in ["PERSONAS", "DETALLE_PERSONAS"] {
+        let Some(v) = vars.get(clave) else { continue };
+        for m in re.find_iter(v) {
+            let persona = m.as_str().trim_start_matches([',', ';', ' ']);
+            let persona = persona.strip_prefix("y ").unwrap_or(persona).trim().to_string();
+            if !persona.is_empty() && !buscados.contains(&persona) {
+                buscados.push(persona);
+            }
+        }
+    }
+    if let (Some(n), Some(r)) = (vars.get("NOMBRE"), vars.get("RUT")) {
+        if !n.trim().is_empty() && !r.trim().is_empty() {
+            buscados.push(format!("{}, cédula de identidad N° {}", n.trim(), r.trim()));
+        }
+    }
+    if let Some(prog) = vars.get("PROGRAMA").map(|p| p.trim()).filter(|p| !p.is_empty()) {
+        buscados.push(prog.to_string());
+    }
+    let mut tramos: Vec<std::ops::Range<usize>> = Vec::new();
+    for b in &buscados {
+        for (ini, _) in texto.match_indices(b.as_str()) {
+            let r = ini..ini + b.len();
+            if !tramos.iter().any(|t| t.start < r.end && r.start < t.end) {
+                tramos.push(r);
+            }
+        }
+    }
+    tramos.sort_by_key(|t| t.start);
+    Some(tramos)
 }
 
 /// `render_project`: variables y, con varias personas, programas o fechas, la redacción plural de Flow Python.
@@ -1196,7 +1322,7 @@ fn redactar(texto: &str, vars: &BTreeMap<String, String>) -> String {
 /// `document.xml` del proyecto: variables, plural, detalle de personas con varios programas y sin cursivas.
 fn documento_xml(xml: &str, p: &Proyecto) -> String {
     static RP: OnceLock<Regex> = OnceLock::new();
-    let mut doc = transformar_parrafos(xml, &|t| redactar(t, &p.vars));
+    let mut doc = transformar_parrafos_resaltando(xml, &|t| redactar(t, &p.vars), &|t| tramos_negrita(t, &p.vars));
     if p.vars.get("_PLURAL").is_some_and(|v| !v.is_empty()) && p.vars.get("_VARIOS_PROGRAMAS").is_some_and(|v| !v.is_empty()) {
         let detalle_personas = p.vars.get("DETALLE_PERSONAS").map(String::as_str).unwrap_or("");
         let detalle = format!(
@@ -2411,7 +2537,7 @@ mod pruebas_word {
         assert_eq!(fabrica.len(), 9, "nueve plantillas de fábrica con «Buen día:»");
         for cuerpo in fabrica {
             assert_eq!(aplicar_saludo(cuerpo, Saludo::MantenerPlantilla), *cuerpo);
-            for (saludo, inicio) in [(Saludo::BuenosDias, "Buenos días:\n\nJunto con saludar"), (Saludo::BuenasTardes, "Buenas tardes:\n\nJunto con saludar"), (Saludo::Neutro, "Junto con saludar")] {
+            for (saludo, inicio) in [(Saludo::BuenosDias, "Buenos días:\n\nJunto con saludar"), (Saludo::BuenasTardes, "Buenas tardes:\n\nJunto con saludar"), (Saludo::Neutro, "Estimados:\n\nJunto con saludar")] {
                 let texto = aplicar_saludo(cuerpo, saludo);
                 assert!(texto.starts_with(inicio), "{saludo:?}: {texto}");
                 assert_eq!(texto.matches("Junto con saludar").count(), 1, "{saludo:?}");
@@ -2426,6 +2552,9 @@ mod pruebas_word {
         // Lo que se aplica una vez se puede volver a cambiar (re-render de un borrador sin guardar ya editado).
         let tardes = aplicar_saludo(fabrica_primera(&cfg), Saludo::BuenasTardes);
         assert!(aplicar_saludo(&tardes, Saludo::BuenosDias).starts_with("Buenos días:\n"));
+        let neutro = aplicar_saludo(&tardes, Saludo::Neutro);
+        assert!(neutro.starts_with("Estimados:\n\nJunto con saludar"), "{neutro}");
+        assert!(aplicar_saludo(&neutro, Saludo::BuenasTardes).starts_with("Buenas tardes:\n"));
     }
 
     fn fabrica_primera(cfg: &Config) -> &str {
@@ -2467,6 +2596,19 @@ mod pruebas_word {
         let mut reiterada = fila(2, "X-1-2099", vec!["NOMENCL"], "Persona: se reitera la sugerencia formulada en la observación del 1 de octubre de 2099.");
         reiterada.avisos.push("CT-07: la observación propuesta repetía la del 01/10/2099; se consigna la reiteración. Texto propuesto originalmente: se remite proyecto que aplica nomenclatura 'Ingreso Efectivo Ficticio' a fin de regularizar.".into());
         assert_eq!(nomenclatura_de(&reiterada).as_deref(), Some("Ingreso Efectivo Ficticio"));
+        // 17-dic-2026: la heurística reconoce el ingreso efectivo y el ingreso de servicio, pero no un ingreso pendiente.
+        for (texto, esperada) in [
+            ("El programa informa el ingreso efectivo de la persona.", Some(NOMENCLATURA_INGRESO_EFECTIVO)),
+            ("Se informa ingreso al servicio de protección especializada.", Some(NOMENCLATURA_INGRESO_SERVICIO)),
+            ("Medida revisada, a la espera de ingreso efectivo.", None),
+            ("Se pide cuenta del ingreso efectivo al programa.", None),
+        ] {
+            assert_eq!(nomenclatura_de(&fila(2, "X-1-2099", vec!["NOMENCL"], texto)).as_deref(), esperada, "{texto}");
+        }
+        assert_eq!(NOMENCLATURAS.len(), 4);
+        for marca in ["_PLURAL", "_VARIAS_FECHAS", "_VARIOS_PROGRAMAS"] {
+            assert!(!plantilla_usa("MULCHEN", "NOMENCL", marca), "{marca}");
+        }
 
         // H09: una hermana del mismo RIT con «egreso» en su texto no da nombre al proyecto de otra persona.
         let w = caso_nomencl(vec![
@@ -2653,6 +2795,40 @@ mod pruebas_word {
             vars.insert(k.to_string(), v.to_string());
         }
         Proyecto { tribunal: trib.into(), tribunal_clave: trib.into(), rit: "P-1-2099".into(), tipo: tipo.into(), vars, registros: vec![0], incluir: true, dependencia: String::new() }
+    }
+
+    /// 17-dic-2026 (usuario): en «Advirtiendo el Tribunal…» solo van en negrita cada persona con su cédula y el programa;
+    /// el plazo va en meses y en minúscula. Falla si vuelve la negrita completa o si se pierde la de las personas.
+    #[test]
+    fn advirtiendo_negrita_solo_en_personas_y_programa_y_plazo_en_meses() {
+        let (_candado, _perfil) = crate::prueba_entorno::perfil_aislado();
+        assert_eq!(duracion_en_meses("12 Meses (1 año)"), "12 meses");
+        assert_eq!(duracion_en_meses("1 MES"), "1 mes");
+        assert_eq!(duracion_en_meses("2 años"), "24 meses");
+        assert_eq!(duracion_en_meses("Indefinida"), "Indefinida");
+        let tramos = |xml: &str, inicio: &str| -> (Vec<String>, Vec<String>) {
+            let p = Regex::new(r"(?s)<w:p[ >].*?</w:p>").unwrap().find_iter(xml).map(|m| m.as_str())
+                .find(|p| texto_xml(p).starts_with(inicio)).expect("párrafo");
+            let (mut negritas, mut normales) = (Vec::new(), Vec::new());
+            for r in Regex::new(r"(?s)<w:r>.*?</w:r>").unwrap().find_iter(p) {
+                let t = texto_xml(r.as_str());
+                if r.as_str().contains("<w:b/>") { negritas.push(t) } else { normales.push(t) }
+            }
+            (negritas, normales)
+        };
+        let matriz = paquete_plantilla("MULCHEN", "PC_IE").expect("matriz Mulchén");
+        let (negritas, normales) = tramos(&documento(&docx_desde_plantilla(&matriz, &proyecto("MULCHEN", "PC_IE", false)).unwrap()), "Advirtiendo");
+        assert_eq!(negritas, ["Persona Ficticia Uno, cédula de identidad N° ID-FICTICIO-1", "PRM Ficticio"]);
+        assert!(normales.iter().any(|t| t.contains("por el plazo de 12 meses")), "{normales:?}");
+        let (negritas, _) = tramos(&documento(&docx_desde_plantilla(&matriz, &proyecto("MULCHEN", "PC_IE", true)).unwrap()), "Advirtiendo");
+        assert_eq!(negritas, [
+            "Persona Ficticia Uno, cédula de identidad N° ID-FICTICIO-1",
+            "Persona Ficticia Dos, cédula de identidad N° ID-FICTICIO-2",
+            "PRM Ficticio y PIE Ficticio",
+        ]);
+        let nomencl = paquete_plantilla("MULCHEN", "NOMENCL").expect("matriz Mulchén");
+        let (negritas, normales) = tramos(&documento(&docx_desde_plantilla(&nomencl, &proyecto("MULCHEN", "NOMENCL", false)).unwrap()), "Advirtiendo");
+        assert!(negritas.is_empty() && !normales.is_empty(), "NOMENCL sin negrita (D5)");
     }
 
     fn documento(datos: &[u8]) -> String {

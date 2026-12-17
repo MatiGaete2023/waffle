@@ -1816,7 +1816,8 @@ impl Descargador {
                     ui.add_enabled_ui(!ejecutando, |ui| {
                         self.mostrar_perfiles(ui, p);
                         if self.edicion == Edicion::Integral {
-                            self.piloto.mostrar_conexiones(ui, p);
+                            let principal = self.conexion.puente.clone();
+                            self.piloto.mostrar_conexiones(ui, p, principal.as_ref());
                             let pantalla = self.catalogo.as_ref().map_or(Pantalla::Seguimiento, |c| c.pantalla);
                             self.ejecucion.casilla_solo_lite(ui, p, pantalla);
                         }

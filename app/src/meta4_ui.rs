@@ -563,16 +563,35 @@ impl Meta4Vista {
         }
         if !self.avisos.is_empty() {
             egui::ScrollArea::vertical().id_salt("avisos de meta 4").max_height(160.0).show(ui, |ui| {
-                for a in &self.avisos {
-                    ui.label(RichText::new(format!("• {a}")).color(p.amber));
+                for (a, n) in agrupar_avisos(&self.avisos) {
+                    let texto = if n > 1 { format!("• {a} (×{n})") } else { format!("• {a}") };
+                    ui.label(RichText::new(texto).color(p.amber));
                 }
             });
         }
     }
 }
 
+/// 17-dic-2026: avisos iguales una sola vez, con su cantidad, en el orden de su primera aparición.
+fn agrupar_avisos(avisos: &[String]) -> Vec<(&str, usize)> {
+    let mut grupos: Vec<(&str, usize)> = Vec::new();
+    for a in avisos {
+        match grupos.iter_mut().find(|(t, _)| *t == a.as_str()) {
+            Some(g) => g.1 += 1,
+            None => grupos.push((a.as_str(), 1)),
+        }
+    }
+    grupos
+}
+
 #[cfg(test)]
 mod pruebas {
+    #[test]
+    fn avisos_repetidos_se_agrupan_con_su_cantidad() {
+        let avisos: Vec<String> = ["b", "a", "b", "b"].map(String::from).to_vec();
+        assert_eq!(super::agrupar_avisos(&avisos), vec![("b", 3), ("a", 1)]);
+    }
+
     use super::*;
     use serde_json::json;
 

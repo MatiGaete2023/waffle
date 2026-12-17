@@ -137,6 +137,8 @@ pub(super) trait Pestana: Sync {
     fn conexion(&self) -> &(dyn lote::Conexion + Sync);
     fn conectada(&self) -> bool;
     fn catalogo_de(&self, pantalla: Pantalla) -> Result<Catalogo, String>;
+    /// 17-dic-2026: el lote la admitió (`None`) o la dejó fuera (`Some(motivo)`); la extensión lo muestra.
+    fn anotar_admision(&self, _motivo: Option<String>) {}
 }
 
 impl Pestana for Arc<Puente> {
@@ -148,6 +150,9 @@ impl Pestana for Arc<Puente> {
     }
     fn catalogo_de(&self, pantalla: Pantalla) -> Result<Catalogo, String> {
         self.catalogo(Edicion::Integral, pantalla)
+    }
+    fn anotar_admision(&self, motivo: Option<String>) {
+        self.marcar_excluida(motivo);
     }
 }
 
@@ -267,11 +272,15 @@ pub(super) fn preparar<'a, P: Pestana>(
         }
         let espera = if i == 0 { Duration::ZERO } else { espera };
         match comprobar(p, i + 1, solicitud, espera, &mut documentos) {
-            Ok(catalogo) => canales.push((p.conexion(), catalogo)),
+            Ok(catalogo) => {
+                p.anotar_admision(None);
+                canales.push((p.conexion(), catalogo));
+            }
             Err(e) if i == 0 => return Err(e),
-            Err(e) => emitir(lote::Evento::Aviso(format!(
-                "{e} Se reparte sin esa pestaña."
-            ))),
+            Err(e) => {
+                p.anotar_admision(Some(e.clone()));
+                emitir(lote::Evento::Aviso(format!("{e} Se reparte sin esa pestaña.")));
+            }
         }
     }
     if solicitud.cancelar.load(Ordering::SeqCst) {

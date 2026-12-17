@@ -3824,6 +3824,23 @@ impl App {
                             crate::productos::recalcular_por_tipo(w, pr, &tipo_anterior);
                         }
                     }
+                    // 17-dic-2026: la observación de cada fila del proyecto (la que se registraría), para elegir la nomenclatura.
+                    if let Some(w) = self.work.as_ref() {
+                        let filas: Vec<(String, String)> = pr.registros.iter().filter_map(|&i| w.registros.get(i)).map(|r| {
+                            (format!("Fila {} · {}", r.fila_excel, w.value(r, "nombre")), r.observacion().to_string())
+                        }).collect();
+                        if !filas.is_empty() {
+                            egui::CollapsingHeader::new(RichText::new(format!("Observación de las filas ({})", filas.len())).color(p.muted).size(12.5))
+                                .id_salt(("pobs", j)).default_open(true).show(ui, |ui| {
+                                    for (titulo, obs) in filas {
+                                        ui.label(RichText::new(titulo).size(12.0).color(p.muted));
+                                        let texto = if obs.trim().is_empty() { "(sin observación)".to_string() } else { obs };
+                                        ui.add(egui::Label::new(RichText::new(texto).size(12.5)).wrap());
+                                        ui.add_space(4.0);
+                                    }
+                                });
+                        }
+                    }
                     egui::Grid::new("pvars").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                         let (tc, tp) = (pr.tribunal_clave.clone(), pr.tipo.clone());
                         for (k, v) in pr.vars.iter_mut() {
@@ -3831,7 +3848,23 @@ impl App {
                                 continue;
                             }
                             ui.label(RichText::new(k).color(p.muted).size(12.5));
-                            proyecto_editado |= ui.add(egui::TextEdit::singleline(v).id_source(("pvar", j, k)).desired_width(f32::INFINITY).hint_text(format!("[COMPLETAR {k}]"))).changed();
+                            if k == "NOMENCLATURA" {
+                                // 17-dic-2026: se elige de la lista o se escribe otra.
+                                ui.horizontal(|ui| {
+                                    let elegida = if v.trim().is_empty() { "Elegir…".to_string() } else { v.clone() };
+                                    egui::ComboBox::from_id_salt(("pnom", j)).selected_text(elegida).width(320.0).show_ui(ui, |ui| {
+                                        for n in crate::productos::NOMENCLATURAS {
+                                            if ui.selectable_label(v.as_str() == n, n).clicked() {
+                                                *v = n.to_string();
+                                                proyecto_editado = true;
+                                            }
+                                        }
+                                    });
+                                    proyecto_editado |= ui.add(egui::TextEdit::singleline(v).id_source(("pvar", j, k)).desired_width(f32::INFINITY).hint_text("u otra nomenclatura")).changed();
+                                });
+                            } else {
+                                proyecto_editado |= ui.add(egui::TextEdit::singleline(v).id_source(("pvar", j, k)).desired_width(f32::INFINITY).hint_text(format!("[COMPLETAR {k}]"))).changed();
+                            }
                             ui.end_row();
                         }
                     });

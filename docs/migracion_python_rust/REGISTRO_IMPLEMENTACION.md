@@ -607,3 +607,13 @@ E-R3 · Meta 4: contraste ampliado (`92ab9c1`, CI Windows verde, run 45656558813
 - D08 reabierta (gana la edición humana); diferencias declaradas en el informe.
 - B9 íconos (DP2 aprobado); Integral 2.13.3. DP5: piloto acotado autorizado (lo ejecuta el usuario).
 - Pendiente: entrega `entrega=true`, piloto DP5 y acta del usuario (U13 ya mitigado).
+
+## 2026-12-17 · Ajustes de uso real (Asistente y Descargador)
+
+- Rama `claude/upbeat-dijkstra-qgavz7` desde `6251569`; la CI no corre en esta rama (pendiente).
+- Asistente: «Estimados:», cuatro nomenclaturas elegibles, observación por fila, negrita acotada y «N meses».
+- Descargador: historias 2 simultáneas + reintento 90 s; conexión N en la extensión (Integral 2.13.4) y en Flow.
+- Piloto: motivo y pestaña origen en `flujo.json`. Meta 4: avisos agrupados. Telemetría sin «informes».
+- D1 migración única; D2 en el diagnóstico (paquete conserva PARCIAL); D3 en la telemetría (contrato Python).
+- Pruebas: `probar_app.sh todo` 174 + 190 + 1; textos/umbrales y RUT reales en verde.
+- Pendiente: CI, orden de compilación `.exe`, recargar la extensión y acta del usuario.

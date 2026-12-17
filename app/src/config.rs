@@ -228,7 +228,7 @@ pub enum Saludo {
     MantenerPlantilla,
     BuenosDias,
     BuenasTardes,
-    /// Sin línea de saludo: «Junto con saludar…» abre el correo.
+    /// «Estimados:» (decisión del usuario, 17-dic-2026).
     Neutro,
 }
 
@@ -240,7 +240,7 @@ impl Saludo {
             Saludo::MantenerPlantilla => "Mantener plantilla",
             Saludo::BuenosDias => "Buenos días:",
             Saludo::BuenasTardes => "Buenas tardes:",
-            Saludo::Neutro => "Neutro",
+            Saludo::Neutro => "Estimados:",
         }
     }
 }

@@ -16,9 +16,10 @@ pub const REPARTO: &str = "telemetria_reparto.json";
 /// Telemetría completa de la descarga, en la carpeta del paquete.
 pub const ARCHIVO: &str = "telemetria_descarga.json";
 
-const TABLAS: [&str; 9] = [
+// 17-dic-2026: sin «informes», que no es tabla del paquete (`paquete::TABLAS`).
+const TABLAS: [&str; 8] = [
     "consultas", "registros", "bitacoras", "calendarios", "historico_proteccion", "historia_tramites", "escritos",
-    "incidencias", "informes",
+    "incidencias",
 ];
 
 fn leer(ruta: &Path) -> Option<Value> {
@@ -158,11 +159,16 @@ fn paquete(raiz: &Path) -> Value {
                 tablas.insert(t.into(), json!({"cobertura": c.estado(t), "filas": c.filas(t).count()}));
             }
             let mut codigos = BTreeMap::<String, u64>::new();
+            // D3 (17-dic-2026): el paquete conserva una incidencia por registro (contrato Python); aquí también se
+            // cuentan las consultas distintas de cada código (p. ej. IDENTIDAD_INCIERTA del calendario: una por consulta).
+            let mut consultas = BTreeMap::<String, std::collections::BTreeSet<String>>::new();
             for f in c.filas("incidencias") {
                 *codigos.entry(f.get("code").to_string()).or_default() += 1;
+                consultas.entry(f.get("code").to_string()).or_default().insert(f.get("query_id").to_string());
             }
             v["tablas"] = Value::Object(tablas);
             v["incidencias_por_codigo"] = json!(codigos);
+            v["consultas_por_codigo"] = json!(consultas.into_iter().map(|(k, q)| (k, q.len())).collect::<BTreeMap<_, _>>());
         }
         Err(e) => v["contrato"] = json!(sin_rutas(&e.to_string(), raiz)),
     }

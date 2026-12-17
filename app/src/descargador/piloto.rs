@@ -47,6 +47,8 @@ struct Fase {
     carpeta: Option<PathBuf>,
     consultas: usize,
     fin: Result<lote::Fin, String>,
+    /// La falla de esta pestaña detuvo a las demás (17-dic-2026: antes se perdía el origen).
+    origen: bool,
 }
 
 fn repartir(plan: &PlanLote, n: usize) -> Result<Vec<PlanLote>, String> {
@@ -202,9 +204,7 @@ fn descargar_fase(
         fin.filter(|f| f.consultas == plan.consultas.len() && hechas.len() == f.consultas)
             .ok_or_else(|| "La pestaña no completó todas sus consultas.".into())
     });
-    if fin.is_err() {
-        cancelar.store(true, Ordering::SeqCst);
-    }
+    let origen = fin.is_err() && !cancelar.swap(true, Ordering::SeqCst);
     avance(match &fin {
         Ok(fin) => format!(
             "{} de {} consultas verificadas",
@@ -217,6 +217,7 @@ fn descargar_fase(
         carpeta,
         consultas,
         fin,
+        origen,
     }
 }
 
@@ -274,6 +275,7 @@ fn ejecutar_preparado(
                         carpeta: None,
                         consultas: 0,
                         fin: Err("Se interrumpió la ejecución.".into()),
+                        origen: false,
                     }
                 })
             })
@@ -287,6 +289,7 @@ fn ejecutar_preparado(
         xls: 0,
     };
     let mut fallas = Vec::new();
+    let origen = fases.iter().position(|f| f.origen).map(|i| format!("Pestaña {}", i + 1));
     for (i, (fase, parte)) in fases.into_iter().zip(planes).enumerate() {
         let relativa = fase
             .carpeta
@@ -297,10 +300,19 @@ fn ejecutar_preparado(
         } else {
             "INCOMPLETA"
         };
-        flujo["fases"][format!("Pestaña {}", i + 1)] = json!({
+        let mut registro = json!({
             "carpeta": relativa, "estado": estado, "consultas": fase.consultas,
             "consultas_esperadas": parte.consultas.len(),
         });
+        if let Err(e) = &fase.fin {
+            registro["motivo"] = json!(e.chars().take(240).collect::<String>());
+            if fase.origen {
+                registro["origen_falla"] = json!(true);
+            } else if let Some(o) = &origen {
+                registro["detenida_por"] = json!(o);
+            }
+        }
+        flujo["fases"][format!("Pestaña {}", i + 1)] = registro;
         medidas.consultas += fase.consultas;
         match fase.fin {
             Ok(fin) => {
@@ -308,7 +320,8 @@ fn ejecutar_preparado(
                 medidas.xls += fin.archivos;
             }
             Err(e) => {
-                fallas.push(format!("Pestaña {} · {e}", i + 1));
+                let marca = if fase.origen { " (originó la detención)" } else if origen.is_some() { " (detenida)" } else { "" };
+                fallas.push(format!("Pestaña {}{marca} · {e}", i + 1));
             }
         }
     }
@@ -442,6 +455,7 @@ mod tests {
     struct Ficticio {
         sesion: Mutex<sitfa_ficticio::SitfaFicticio>,
         barrera: Option<Arc<Barrier>>,
+        falla: bool,
     }
 
     impl Ficticio {
@@ -451,6 +465,7 @@ mod tests {
             Self {
                 sesion: Mutex::new(sitfa_ficticio::SitfaFicticio::nuevo("seguimiento", &casos)),
                 barrera,
+                falla: false,
             }
         }
     }
@@ -461,6 +476,9 @@ mod tests {
                 if let Some(b) = &self.barrera {
                     b.wait();
                 }
+            }
+            if self.falla && !matches!(comando, "lock" | "unlock") {
+                return Err("SITFA_TASK".into());
             }
             self.sesion.lock().unwrap().llamar(comando, payload, plazo)
         }
@@ -531,6 +549,47 @@ mod tests {
         assert_eq!((d.consultas, d.xls, d.registros), (4, 3, 9));
         let cambio = comparar(&una, &distinta).unwrap();
         assert_eq!((cambio.filas_nuevas, cambio.filas_ausentes), (0, 3));
+    }
+
+    #[test]
+    fn piloto_registra_motivo_y_pestana_que_origino_la_falla() {
+        let destino = Carpeta::nueva();
+        let catalogo = sitfa_ficticio::catalogo("seguimiento");
+        let plan = catalogo
+            .planificar(
+                Edicion::Integral,
+                &SeleccionLote {
+                    tribunales: vec!["901".into(), "902".into()],
+                    modalidades: vec!["1".into(), "2".into()],
+                    pestanas: vec!["Espera".into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let mut tab: Vec<_> = (0..2).map(|_| Ficticio::nuevo(None, false)).collect();
+        tab[0].falla = true;
+        let canales: Vec<Canal<'_>> = tab
+            .iter()
+            .map(|t| (t as &(dyn lote::Conexion + Sync), sitfa_ficticio::catalogo("seguimiento")))
+            .collect();
+        let carpeta = Mutex::new(None);
+        let error = ejecutar_preparado(&canales, &repartir(&plan, 2).unwrap(), &destino.0, Duration::ZERO, &AtomicBool::new(false), &|evento| {
+            if let Evento::Carpeta(ruta) = evento {
+                *carpeta.lock().unwrap() = Some(ruta);
+            }
+        })
+        .unwrap_err();
+        assert!(error.contains("Pestaña 1 (originó la detención)"), "{error}");
+        let ruta = carpeta.into_inner().unwrap().unwrap().join("flujo.json");
+        let flujo: Value = serde_json::from_slice(&std::fs::read(ruta).unwrap()).unwrap();
+        let una = &flujo["fases"]["Pestaña 1"];
+        assert_eq!((una["estado"].as_str(), una["origen_falla"].as_bool()), (Some("INCOMPLETA"), Some(true)));
+        assert!(una["motivo"].as_str().is_some_and(|m| !m.is_empty()));
+        let dos = &flujo["fases"]["Pestaña 2"];
+        assert!(dos["origen_falla"].is_null(), "la pestaña 2 no originó la falla");
+        if dos["estado"] == "INCOMPLETA" {
+            assert_eq!(dos["detenida_por"].as_str(), Some("Pestaña 1"));
+        }
     }
 
     struct Compartida(Mutex<sitfa_ficticio::SitfaFicticio>, bool);

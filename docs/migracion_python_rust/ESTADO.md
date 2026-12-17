@@ -1,5 +1,16 @@
 # Estado de Flow Rust
 
+## Ajustes de uso real · 17 de diciembre de 2026
+
+Rama `claude/upbeat-dijkstra-qgavz7` (desde `6251569`). Pruebas locales en verde (`probar_app.sh todo` 174 + 190 + 1). La CI no corre en esta rama: queda **pendiente de CI**, no `HECHO`. Sin compilación de entrega (`.exe`) hasta orden del usuario.
+
+- **Asistente.** Saludo neutro «Estimados:». NOMENCL reconoce «Ingreso Efectivo» y «Ingreso de servicio…» y permite elegir entre las cuatro nomenclaturas o escribir otra. En Resoluciones se ve la observación de cada fila. «Advirtiendo el Tribunal…» lleva en negrita solo NNA con cédula y programa (NOMENCL sin negrita, D5); el plazo queda «N meses» (D6).
+- **Descargador.** Historias: máximo 2 simultáneas y un reintento a 90 s; el conteo y las fallidas se avisan. La extensión Integral 2.13.4 muestra «Conexión N de T», su estado según Flow y un número en el ícono; Flow muestra el motivo de una conexión no conectada. `flujo.json` del piloto guarda el motivo y la pestaña que originó la detención.
+- **Decisiones D1–D3.** D1: «Historia en el paquete» se reactiva una vez en preferencias antiguas. D2: en `diagnostico_cobertura` la bitácora con solo ventana verificada cuenta como completa (`bitacoras_cobertura_efectiva`); el paquete conserva `coverage` PARCIAL porque lo usan el motor y Trabajo. D3: la telemetría cuenta consultas por código; el paquete conserva una incidencia por registro (contrato Python; la UI ya agrupa).
+- Meta 4 agrupa avisos repetidos. «EN EL MES» no cambia: es texto del oráculo Python. Telemetría sin la tabla inexistente «informes».
+- Diferencia declarada: el historial del proceso agrega «; historias {…}» (el comparador Python lo omite).
+- **Pendiente del usuario:** recargar la Integral 2.13.4, orden de compilación y acta.
+
 ## Auditoría consolidada v2 · 16 de diciembre de 2026
 
 Rama `estudio/integracion-auditoria-v2-20261216` (desde `3478f30`), publicada. **`HECHO`**: CI [49932642817](https://github.com/MatiGaete2023/waffle/actions/runs/49932642817) (Linux y Windows) y Residencia [49932642986](https://github.com/MatiGaete2023/waffle/actions/runs/49932642986) en verde sobre `f7b5306`. Detalle, pruebas y diferencias declaradas en el

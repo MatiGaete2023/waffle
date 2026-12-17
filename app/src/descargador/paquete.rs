@@ -998,6 +998,9 @@ impl Datos {
 fn diagnostico_cobertura(d: &Datos, estados: &Map<String, Value>) -> (Value, Option<String>) {
     let mut consultas = Vec::new();
     let mut totales: BTreeMap<&str, usize> = BTreeMap::new();
+    // D2 (17-dic-2026): la bitácora leída entera dentro de su ventana (único motivo BITACORA_VENTANA_VERIFICADA) cuenta
+    // como completa en este diagnóstico. El paquete conserva su `coverage` PARCIAL tradicional (motor y paridad Python).
+    let (mut ventana_verificada, mut bitacoras_degradadas) = (0usize, 0usize);
     for (i, q) in d.filas("consultas").iter().enumerate() {
         let qid = q["query_id"].as_str().unwrap_or_default();
         let pantalla = match q["screen"].as_str().unwrap_or_default() {
@@ -1028,11 +1031,19 @@ fn diagnostico_cobertura(d: &Datos, estados: &Map<String, Value>) -> (Value, Opt
             };
             codigos.insert(codigo, 1);
         }
+        let solo_ventana = codigos.len() == 1 && codigos.contains_key("BITACORA_VENTANA_VERIFICADA");
+        if pantalla == "bitacoras" && !solo_ventana && !matches!(estado, "COMPLETA" | "VACIA_COMPROBADA") {
+            bitacoras_degradadas += 1;
+        }
         if !codigos.is_empty() {
             for (&codigo, &cantidad) in &codigos {
                 *totales.entry(codigo).or_default() += cantidad;
             }
-            consultas.push(json!({"consulta": i + 1, "fuente": pantalla, "cobertura": estado, "motivos": codigos}));
+            if solo_ventana {
+                ventana_verificada += 1;
+            } else {
+                consultas.push(json!({"consulta": i + 1, "fuente": pantalla, "cobertura": estado, "motivos": codigos}));
+            }
         }
     }
     let codigos: Vec<_> = totales.iter()
@@ -1053,6 +1064,12 @@ fn diagnostico_cobertura(d: &Datos, estados: &Map<String, Value>) -> (Value, Opt
         "total_consultas": d.filas("consultas").len(),
         "motivos": totales,
         "consultas": consultas,
+        "bitacoras_ventana_verificada": ventana_verificada,
+        "bitacoras_cobertura_efectiva": match estados.get("bitacoras").and_then(Value::as_str) {
+            Some("PARCIAL") if bitacoras_degradadas == 0 => "COMPLETA",
+            Some(e) => e,
+            None => "NO_SOLICITADA",
+        },
     }), aviso)
 }
 
@@ -2627,6 +2644,17 @@ mod tests {
         let estados = json!({"consultas": "PARCIAL", "bitacoras": "PARCIAL"});
         let (diagnostico, aviso) = diagnostico_cobertura(&d, estados.as_object().unwrap());
         assert_eq!(diagnostico["motivos"], json!({"BITACORA_ADVERTENCIA": 3, "BITACORA_VENTANA_VERIFICADA": 81}));
+        // D2: las 81 con ventana verificada no se listan como consultas con motivo y cuentan como completas.
+        assert_eq!((diagnostico["consultas"].as_array().unwrap().len(), diagnostico["bitacoras_ventana_verificada"].as_u64()), (3, Some(81)));
+        assert_eq!(diagnostico["bitacoras_cobertura_efectiva"], "PARCIAL", "las 3 advertidas siguen degradando");
+        let mut solo = Datos { cid: "c".into(), tablas: Vec::new(), n: 0, motivos: BTreeMap::new() };
+        for i in 0..81 {
+            let qid = format!("v{i}");
+            solo.consulta(&qid, &seleccion, "PARCIAL", "2099-11-25", "1".into(), 0, None, "");
+            solo.motivo(&qid, "BITACORA_VENTANA_VERIFICADA");
+        }
+        let (diag_solo, aviso_solo) = diagnostico_cobertura(&solo, estados.as_object().unwrap());
+        assert_eq!((diag_solo["bitacoras_cobertura_efectiva"].as_str(), diag_solo["consultas"].as_array().unwrap().len(), aviso_solo), (Some("COMPLETA"), 0, None));
         let aviso = aviso.unwrap();
         assert!(aviso.starts_with("Paquete completo, con advertencias de lectura · BITACORA_ADVERTENCIA (3)."), "{aviso}");
         assert!(!aviso.contains("cobertura incompleta"));

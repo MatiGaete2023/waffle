@@ -74,7 +74,9 @@ function iniciarKeepAlive() {
     if (puenteRust && endpoint && key) {
       fetch(endpoint+"/ping",{method:"GET",cache:"no-store",
         headers:{"X-Sitfa-Code":key,"X-Sitfa-Extension":chrome.runtime.id},
-        signal:AbortSignal.timeout(5000)}).catch(()=>{});
+        signal:AbortSignal.timeout(5000)})
+        .then(r=>r.json().then(d=>mostrarEnlace(r.ok?d:{estado:"EXCLUIDA",motivo:"Flow cerró esta conexión"})))
+        .catch(()=>mostrarEnlace({estado:"SIN_RESPUESTA"}));
     }
   },8000);
 }
@@ -82,6 +84,22 @@ function detenerKeepAlive() {
   if (pingTimer!==null) {clearInterval(pingTimer);pingTimer=null;}
   if (liberarLock) {try {liberarLock();} catch (_) {} liberarLock=null;}
   if (keepAlivePort) {try {keepAlivePort.disconnect();} catch (_) {} keepAlivePort=null;}
+}
+// 17-dic-2026: la extensión muestra el número de conexión que Flow le asignó y el veredicto de Flow.
+let numeroEnlace=null;
+function mostrarEnlace(info) {
+  const caja=byId("enlace");if(!caja)return;
+  if(info===null){numeroEnlace=null;caja.textContent="Sin conectar.";caja.dataset.estado="";document.title="Conexión con SITFA";
+    try{chrome.action.setBadgeText({tabId,text:""});}catch(_){}return;}
+  if(Number.isInteger(info.conexion))numeroEnlace=info.conexion;
+  const n=numeroEnlace?"Conexión "+numeroEnlace+(Number.isInteger(info.total)?" de "+info.total:""):"Conexión";
+  const hora=new Date().toLocaleTimeString("es-CL");
+  const [texto,color]=info.estado==="CONECTADA"?[n+" · conectada (último contacto "+hora+")","#2e7d32"]
+    :info.estado==="EXCLUIDA"?[n+" · Flow ya no usa esta conexión"+(info.motivo?" ("+info.motivo+")":"")+": copia un código nuevo del descargador.","#c62828"]
+    :[n+" · sin respuesta de Flow ("+hora+"). Revisa que el descargador siga abierto.","#ef6c00"];
+  caja.textContent=texto;caja.dataset.estado=info.estado||"";
+  document.title=(numeroEnlace?"["+numeroEnlace+"] ":"")+"Conexión con SITFA";
+  try{chrome.action.setBadgeText({tabId,text:numeroEnlace?String(numeroEnlace):"?"});chrome.action.setBadgeBackgroundColor({tabId,color});}catch(_){}
 }
 async function bridge(path,body) {
   let response;
@@ -286,7 +304,7 @@ async function disconnect() {
   if (frameId!==null) {try {await execute("unlock");} catch (_) {}}
   try {await chrome.tabs.update(tabId,{autoDiscardable:true});} catch (_) {}
   await protegerConexion(false);
-  key=null;endpoint=null;frameId=null;connecting=false;
+  key=null;endpoint=null;frameId=null;connecting=false;mostrarEnlace(null);
   byId("connect").disabled=false;byId("disconnect").disabled=true;byId("code").disabled=false;
 }
 byId("connect").addEventListener("click",async()=>{
@@ -299,7 +317,7 @@ byId("connect").addEventListener("click",async()=>{
   status("Comprobando el enlace con el descargador local…");
   try {
     // Validar el enlace local no depende de que Seguimiento ya esté abierto.
-    const enlace=await bridge("/connect",{});puenteRust=Number.isInteger(enlace.parallel);
+    const enlace=await bridge("/connect",{});puenteRust=Number.isInteger(enlace.parallel);mostrarEnlace(enlace.estado?enlace:{estado:"CONECTADA"});
     running=true;connecting=false;byId("code").value="";
     await protegerConexion(true);
     try {await chrome.tabs.update(tabId,{autoDiscardable:false});} catch (_) {}

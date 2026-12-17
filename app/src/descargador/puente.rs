@@ -387,6 +387,11 @@ struct Estado {
     search_and_download: AtomicBool,
     /// Extensión de la última verificación correcta.
     extension: Mutex<Option<ExtensionDetectada>>,
+    /// 17-dic-2026: número de la conexión en Flow (1 = principal; 0 = sin número) y total de conexiones abiertas.
+    numero: AtomicUsize,
+    total: AtomicUsize,
+    /// Motivo por el que el último lote dejó fuera esta conexión; se borra al reconectar o al ser admitida.
+    excluida: Mutex<Option<String>>,
 }
 
 pub struct Puente {
@@ -463,6 +468,21 @@ fn autorizada(estado: &Estado, peticion: &Peticion) -> Result<String, &'static s
     Ok(origen)
 }
 
+/// 17-dic-2026: lo que la página de conexión muestra: su número en Flow y si Flow la cuenta en el reparto.
+fn estado_para_extension(estado: &Estado) -> Value {
+    let mut v = json!({"ok": true, "estado": "CONECTADA"});
+    let numero = estado.numero.load(Ordering::SeqCst);
+    if numero > 0 {
+        v["conexion"] = json!(numero);
+        v["total"] = json!(estado.total.load(Ordering::SeqCst).max(numero));
+    }
+    if let Some(motivo) = tomar(&estado.excluida).clone() {
+        v["estado"] = json!("EXCLUIDA");
+        v["motivo"] = json!(motivo);
+    }
+    v
+}
+
 fn atender(estado: &Estado, peticion: &mut Peticion<'_>, mantener: bool) -> bool {
     let host_valido = cabecera(peticion, "Host").is_some_and(|h| {
         h.eq_ignore_ascii_case(&format!("127.0.0.1:{}", estado.puerto))
@@ -491,7 +511,7 @@ fn atender(estado: &Estado, peticion: &mut Peticion<'_>, mantener: bool) -> bool
             if tomar(&estado.origen).is_none() {
                 return responder(peticion, 409, json!({"error": "NOT_CONNECTED"}), mantener);
             }
-            return responder(peticion, 200, json!({"ok": true}), mantener);
+            return responder(peticion, 200, estado_para_extension(estado), mantener);
         }
         if ruta != "/next" || tomar(&estado.origen).is_none() { return responder(peticion, 404, json!({}), mantener); }
         let limite = Instant::now() + ESPERA_TAREA;
@@ -566,10 +586,13 @@ fn atender(estado: &Estado, peticion: &mut Peticion<'_>, mantener: bool) -> bool
         *fijado = Some(origen);
         *tomar(&estado.visto) = Some(Instant::now());
         *tomar(&estado.aviso) = None;
+        *tomar(&estado.excluida) = None;
         drop(fijado);
         tomar(&estado.despacho).en_vuelo.clear();
         estado.hay_tarea.notify_all();
-        return responder(peticion, 200, json!({"ok":true,"parallel":1}), mantener);
+        let mut respuesta = estado_para_extension(estado);
+        respuesta["parallel"] = json!(1);
+        return responder(peticion, 200, respuesta, mantener);
     }
     if tomar(&estado.origen).is_none() { return responder(peticion, 409, json!({"error":"NOT_CONNECTED"}), mantener); }
     let (Some(id), Some(sano)) = (datos.get("id").and_then(Value::as_str), datos.get("ok").and_then(Value::as_bool)) else {
@@ -707,6 +730,9 @@ impl Puente {
             rapido_ext: AtomicBool::new(false),
             search_and_download: AtomicBool::new(false),
             extension: Mutex::new(None),
+            numero: AtomicUsize::new(0),
+            total: AtomicUsize::new(0),
+            excluida: Mutex::new(None),
         });
         // Peticiones de trabajo simultáneas, heartbeats `/ping`, preflights y sockets keep-alive: pool amplio acotado.
         let servidor = Arc::new(servidor);
@@ -792,6 +818,39 @@ impl Puente {
     pub fn avisar_pestana_liberada(&self) {
         *tomar(&self.estado.aviso) = Some("TAB_RELEASED");
         self.estado.hay_tarea.notify_all();
+    }
+
+    /// 17-dic-2026: número de esta conexión en Flow (1 = principal) y total abierto; la extensión lo muestra.
+    pub fn numerar(&self, numero: usize, total: usize) {
+        self.estado.numero.store(numero, Ordering::SeqCst);
+        self.estado.total.store(total, Ordering::SeqCst);
+    }
+
+    pub fn numero(&self) -> usize {
+        self.estado.numero.load(Ordering::SeqCst)
+    }
+
+    /// El lote dejó fuera esta conexión (`Some(motivo)`) o la admitió (`None`).
+    pub fn marcar_excluida(&self, motivo: Option<String>) {
+        *tomar(&self.estado.excluida) = motivo;
+    }
+
+    /// Por qué Flow no cuenta esta conexión, en palabras; `None` si está conectada y admitida.
+    pub fn motivo_no_conectada(&self) -> Option<String> {
+        if self.estado.cerrado.load(Ordering::SeqCst) {
+            return Some("conexión cerrada".into());
+        }
+        if tomar(&self.estado.origen).is_none() {
+            return Some("falta pegar el código en Chrome".into());
+        }
+        if let Some(m) = tomar(&self.estado.excluida).clone() {
+            return Some(format!("excluida del último lote: {m}"));
+        }
+        if self.conectado() {
+            return None;
+        }
+        let hace = tomar(&self.estado.visto).map_or(0, |t| t.elapsed().as_secs());
+        Some(format!("sin contacto de la extensión hace {hace} s"))
     }
 
     pub fn conectado(&self) -> bool {
@@ -1013,6 +1072,17 @@ mod tests {
         assert_eq!(pedir(&p, "POST", "/connect", &origen, &json!({})).0, 200);
         let (st, body) = pedir(&p, "GET", "/ping", &origen, &json!({}));
         assert_eq!((st, body["ok"].as_bool()), (200, Some(true)));
+        // 17-dic-2026: la extensión recibe su número en Flow y si Flow la dejó fuera del lote.
+        p.numerar(5, 6);
+        let (_, body) = pedir(&p, "GET", "/ping", &origen, &json!({}));
+        assert_eq!((body["conexion"].as_u64(), body["total"].as_u64(), body["estado"].as_str()), (Some(5), Some(6), Some("CONECTADA")));
+        p.marcar_excluida(Some("no respondió".into()));
+        let (_, body) = pedir(&p, "GET", "/ping", &origen, &json!({}));
+        assert_eq!((body["estado"].as_str(), body["motivo"].as_str()), (Some("EXCLUIDA"), Some("no respondió")));
+        assert!(p.motivo_no_conectada().is_some_and(|m| m.contains("excluida")));
+        let (_, body) = pedir(&p, "POST", "/connect", &origen, &json!({}));
+        assert_eq!((body["estado"].as_str(), body["conexion"].as_u64()), (Some("CONECTADA"), Some(5)), "reconectar la readmite");
+        assert!(p.motivo_no_conectada().is_none());
     }
 
     #[test]

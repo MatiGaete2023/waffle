@@ -219,6 +219,10 @@ pub struct Preferencias {
     pub leer_historia: bool,
     pub leer_historico: bool,
     pub historia_en_paquete: bool,
+    /// D1 (17-dic-2026): marca de la migración que vuelve a activar «Historia en el paquete» una sola vez en
+    /// preferencias guardadas antes; después se respeta lo que el usuario elija. Falta en el archivo = no migrado.
+    #[serde(default)]
+    pub historia_en_paquete_d1: bool,
     pub meses_atras: u32,
     /// `paquete_consolidado`: el paquete lleva el XLSX «Para CSMP» (D6).
     pub paquete_consolidado: bool,
@@ -242,6 +246,7 @@ impl Default for Preferencias {
             leer_historia: false,
             leer_historico: false,
             historia_en_paquete: true,
+            historia_en_paquete_d1: true,
             meses_atras: 4,
             paquete_consolidado: true,
             historial_lotes: Vec::new(),
@@ -269,6 +274,10 @@ impl Preferencias {
         }
         if !(1..=4).contains(&p.meses_atras) {
             p.meses_atras = 4;
+        }
+        if !p.historia_en_paquete_d1 {
+            p.historia_en_paquete = true;
+            p.historia_en_paquete_d1 = true;
         }
         p
     }
@@ -654,6 +663,13 @@ mod tests {
             let p = Preferencias::cargar(&ruta);
             assert_eq!((p.meses_atras, p.leer_historia, p.historia_en_paquete), (esperado, true, true), "meses {meses}");
         }
+        // D1: un archivo guardado antes con «Historia en el paquete» apagada se reactiva una vez; luego se respeta.
+        std::fs::write(&ruta, "{\"historia_en_paquete\": false}").unwrap();
+        let mut p = Preferencias::cargar(&ruta);
+        assert_eq!((p.historia_en_paquete, p.historia_en_paquete_d1), (true, true));
+        p.historia_en_paquete = false;
+        std::fs::write(&ruta, serde_json::to_vec(&p).unwrap()).unwrap();
+        assert!(!Preferencias::cargar(&ruta).historia_en_paquete, "la elección posterior del usuario se respeta");
         let _ = std::fs::remove_dir_all(&carpeta);
     }
 }

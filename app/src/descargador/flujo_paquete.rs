@@ -804,8 +804,13 @@ fn combinar_diarios(partes: &[Value]) -> Value {
         total[clave] = json!(partes.iter().filter_map(|d| d[clave].as_u64()).sum::<u64>());
     }
     let mut historicos = serde_json::Map::new();
+    let mut historias = serde_json::Map::new();
     let mut faltantes = serde_json::Map::new();
     for d in partes {
+        for (k, v) in d["historias"].as_object().into_iter().flatten() {
+            let n = historias.get(k).and_then(Value::as_u64).unwrap_or(0) + v.as_u64().unwrap_or(0);
+            historias.insert(k.clone(), json!(n));
+        }
         for (k, v) in d["historicos"].as_object().into_iter().flatten() {
             let n = historicos.get(k).and_then(Value::as_u64).unwrap_or(0) + v.as_u64().unwrap_or(0);
             historicos.insert(k.clone(), json!(n));
@@ -824,6 +829,9 @@ fn combinar_diarios(partes: &[Value]) -> Value {
             "reutilizadas": suma("reutilizadas"), "leidas_ahora": suma("leidas_ahora")});
     }
     total["historicos"] = Value::Object(historicos);
+    if !historias.is_empty() {
+        total["historias"] = Value::Object(historias);
+    }
     total["faltantes_por_tribunal"] = Value::Object(faltantes);
     total
 }
@@ -971,6 +979,7 @@ fn bitacoras_repartidas(
                                 let respuesta = previa.and_then(|()| {
                                     super::preferencias::esperar(pausa.pausa(), cancelar);
                                     let inicio = std::time::Instant::now();
+                                    let _cupo = super::historia::permiso_historia(1, cancelar);
                                     let r = con.llamar("history_open", json!({"params": robo.params, "timeout": 60_000}), lote::PLAZO);
                                     pausa.observar(inicio.elapsed(), r.is_ok());
                                     r
@@ -1673,6 +1682,17 @@ fn correr_fases(
         };
         if !texto_historicos.is_empty() {
             resumen_bit.push_str(&format!("; históricos {texto_historicos}"));
+        }
+        // 17-dic-2026: las historias que no se pudieron leer se informan (antes quedaban ocultas tras «COMPLETA»).
+        if let Some(h) = diarios["historias"].as_object().filter(|m| !m.is_empty()) {
+            let partes: Vec<String> = h.iter().map(|(k, v)| format!("'{k}': {}", v.as_u64().unwrap_or(0))).collect();
+            resumen_bit.push_str(&format!("; historias {{{}}}", partes.join(", ")));
+            let fallidas = h.get("FALLIDA").and_then(Value::as_u64).unwrap_or(0);
+            if fallidas > 0 {
+                emitir(Evento::Aviso(format!(
+                    "{fallidas} historia(s) no se pudieron leer, aun después de reintentar. Las reglas que dependen de la historia no se aplican a esas causas; usa «Retomar paquete…» para volver a pedirlas."
+                )));
+            }
         }
         if op.bitacoras {
             anotar(&mut estado, &resumen_bit);
@@ -2554,7 +2574,11 @@ pub(crate) mod pruebas {
             std::sync::LazyLock::new(|| regex::Regex::new(r"\d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2}(-\d{6})?").unwrap());
         static MARCA: std::sync::LazyLock<regex::Regex> =
             std::sync::LazyLock::new(|| regex::Regex::new(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2} ").unwrap());
+        // Diferencia declarada (17-dic-2026): Rust agrega al historial el conteo de historias; Python no lo tiene.
+        static HISTORIAS: std::sync::LazyLock<regex::Regex> =
+            std::sync::LazyLock::new(|| regex::Regex::new(r"; historias \{[^}]*\}").unwrap());
         let texto = MARCA.replace(texto, "");
+        let texto = HISTORIAS.replace_all(&texto, "");
         RELOJ.replace_all(&texto, "<FECHA>").replace('\\', "/")
     }
 
@@ -3850,6 +3874,11 @@ pub(crate) mod pruebas {
         assert!(sesion["lecturas_bitacoras_calendario_historico"]["lecturas"].as_u64().is_some());
         assert_eq!(t["paquete"]["zip"], true);
         assert_eq!(t["paquete"]["tablas"]["registros"]["filas"], 18, "filas de registros del paquete del doble");
+        assert!(t["paquete"]["tablas"].get("informes").is_none(), "«informes» no es tabla del paquete");
+        let por_codigo = t["paquete"]["incidencias_por_codigo"].as_object().unwrap();
+        let por_consulta = t["paquete"]["consultas_por_codigo"].as_object().unwrap();
+        assert_eq!(por_codigo.keys().collect::<Vec<_>>(), por_consulta.keys().collect::<Vec<_>>());
+        assert!(por_codigo.iter().all(|(k, n)| por_consulta[k].as_u64().is_some_and(|q| q >= 1 && q <= n.as_u64().unwrap())));
         assert!(t["linea_de_tiempo"]["fases"].as_array().is_some_and(|f| f.iter().any(|f| f["fase"] == "bitacoras")));
         assert!(t["fase_consultas"]["consultas"].as_u64().is_some_and(|n| n >= 2));
         // Cada parte consultó su listado en su propia pestaña y leyó ahí sus bitácoras.

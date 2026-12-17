@@ -266,6 +266,48 @@ fn json_objeto_python(pares: &[(&str, &str)]) -> String {
 }
 
 /// Historia compartida entre pestañas (3-dic-2026). Una pestaña que ya no tiene partes que leer toma historias
+
+/// 17-dic-2026: tope de historias simultáneas entre todas las pestañas. Con 6 pestañas y concurrencia 4, 11 de 36
+/// historias (de hasta 2 MB) vencieron a los 60 s, todas en las partes que partieron juntas.
+pub(crate) const HISTORIAS_SIMULTANEAS: usize = 2;
+static CUPOS_HISTORIA: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+/// Cupos de historia tomados; se devuelven al soltarlo.
+pub(crate) struct PermisoHistoria(usize);
+
+/// Espera `n` cupos (a lo más el tope) a la vez, así dos esperas parciales no se bloquean entre sí. Si se cancela,
+/// devuelve sin cupos.
+pub(crate) fn permiso_historia(n: usize, cancelar: &std::sync::atomic::AtomicBool) -> PermisoHistoria {
+    let n = n.clamp(1, HISTORIAS_SIMULTANEAS);
+    let (cupos, aviso) = &CUPOS_HISTORIA;
+    let mut usados = cupos.lock().unwrap_or_else(|e| e.into_inner());
+    while *usados + n > HISTORIAS_SIMULTANEAS {
+        if cancelar.load(std::sync::atomic::Ordering::SeqCst) {
+            return PermisoHistoria(0);
+        }
+        usados = aviso.wait_timeout(usados, Duration::from_millis(200)).unwrap_or_else(|e| e.into_inner()).0;
+    }
+    *usados += n;
+    PermisoHistoria(n)
+}
+
+impl Drop for PermisoHistoria {
+    fn drop(&mut self) {
+        if self.0 == 0 {
+            return;
+        }
+        let (cupos, aviso) = &CUPOS_HISTORIA;
+        let mut usados = cupos.lock().unwrap_or_else(|e| e.into_inner());
+        *usados = usados.saturating_sub(self.0);
+        aviso.notify_all();
+    }
+}
+
+/// Fallas de red o de tiempo de la historia: se reintentan una vez, de a una y con más plazo.
+pub(crate) fn historia_transitoria(r: &Result<Value, String>) -> bool {
+    r.as_ref().err().is_some_and(|e| ["HISTORY_TIMEOUT", "HISTORY_NETWORK", "LOCAL_TIMEOUT", "LOCAL_UNREACHABLE"].iter().any(|c| e.contains(c)))
+}
+
 /// **enteras** de la página que otra parte está leyendo, desde el final de su lista: repite la búsqueda de esa página
 /// en su pestaña (la extensión solo abre historias enlazadas en el listado cargado) y pide `history_open`. Nunca se
 /// reparte una misma historia: cada causa la pide una sola pestaña. La parte dueña procesa, coteja y guarda todas
@@ -461,6 +503,22 @@ impl LectorHistoria {
     }
 
     /// Contadores anónimos de las lecturas de historia de esta sesión (telemetría del paquete).
+    /// Historias por estado (`LEIDA`, `FALLIDA`, …), con los reintentos y las recuperadas, para el resumen visible.
+    pub(super) fn conteo_estados(&self) -> Value {
+        let mut m = Map::new();
+        for c in self.estado["causas"].as_object().into_iter().flat_map(|o| o.values()) {
+            let e = c["estado"].as_str().unwrap_or("PENDIENTE").to_string();
+            let n = m.get(&e).and_then(Value::as_u64).unwrap_or(0) + 1;
+            m.insert(e, json!(n));
+        }
+        for k in ["reintentos", "recuperadas"] {
+            if let Some(n) = self.estado[k].as_u64().filter(|n| *n > 0) {
+                m.insert(k.to_uppercase(), json!(n));
+            }
+        }
+        Value::Object(m)
+    }
+
     pub(super) fn estadistica_lecturas(&self) -> Value {
         let mut v = self.control_pausa.estadistica().a_json();
         let mut estados = BTreeMap::<String, u64>::new();
@@ -480,12 +538,15 @@ impl LectorHistoria {
     fn preparar_siguientes(&mut self, conexion: &dyn Conexion, cancelar: &std::sync::atomic::AtomicBool, siguientes: &[String]) {
         if !self.rapido || !self.prefetched.is_empty() || siguientes.is_empty() { return; }
         let restantes = MAX_HISTORIAS_POR_LOTE.saturating_sub(self.estado["lecturas"].as_u64().unwrap_or(0) as usize);
-        let n = siguientes.len().min(self.control_pausa.tope()).min(restantes);
+        let n = siguientes.len().min(self.control_pausa.tope()).min(restantes).min(HISTORIAS_SIMULTANEAS);
         if n == 0 || !preferencias::esperar(self.control_pausa.pausa(), cancelar) { return; }
         let cargas: Vec<_> = siguientes[..n].iter().map(|c| json!({"params": self.parametros(c), "timeout": 60000})).collect();
         self.estado["lecturas"] = json!(self.estado["lecturas"].as_u64().unwrap_or(0) + n as u64);
         let inicio = std::time::Instant::now();
-        let respuestas = preferencias::pedir_grupo(conexion, "history_open", &cargas, lote::PLAZO);
+        let respuestas = {
+            let _cupo = permiso_historia(n, cancelar);
+            preferencias::pedir_grupo(conexion, "history_open", &cargas, lote::PLAZO)
+        };
         self.control_pausa.observar(inicio.elapsed(), respuestas.iter().all(Result::is_ok));
         self.prefetched.extend(siguientes[..n].iter().cloned().zip(respuestas));
     }
@@ -739,13 +800,24 @@ impl LectorHistoria {
         let params = json!({"tribunal": tribunal, "rit": rit_pedido, "causa": causa_id});
         let carpeta = self.carpeta.clone();
         let (meses, desfase) = (self.meses, self.desfase);
-        let respuesta = if let Some(r) = self.prefetched.remove(clave) { r } else {
+        let mut respuesta = if let Some(r) = self.prefetched.remove(clave) { r } else {
             self.estado["lecturas"] = json!(self.estado["lecturas"].as_u64().unwrap_or(0) + 1);
             let inicio = std::time::Instant::now();
+            let _cupo = permiso_historia(1, cancelar);
             let r = conexion.llamar("history_open", json!({"params": params, "timeout": 60000}), lote::PLAZO);
             self.control_pausa.observar(inicio.elapsed(), r.is_ok());
             r
         };
+        // 17-dic-2026: una historia vencida por tiempo o red se pide otra vez, sola y con 90 s.
+        if !es_ajena && historia_transitoria(&respuesta) && !cancelar.load(std::sync::atomic::Ordering::SeqCst) {
+            self.estado["reintentos"] = json!(self.estado["reintentos"].as_u64().unwrap_or(0) + 1);
+            preferencias::esperar(self.control_pausa.pausa(), cancelar);
+            let _cupo = permiso_historia(HISTORIAS_SIMULTANEAS, cancelar);
+            respuesta = conexion.llamar("history_open", json!({"params": params, "timeout": 90000}), lote::PLAZO);
+            if respuesta.is_ok() {
+                self.estado["recuperadas"] = json!(self.estado["recuperadas"].as_u64().unwrap_or(0) + 1);
+            }
+        }
         let sana = respuesta.is_ok();
         let procesar = move || -> Result<Map<String, Value>, String> {
             let respuesta = respuesta?;

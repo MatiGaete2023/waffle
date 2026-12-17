@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "SITFA · Descargador local integral",
-  "version": "2.13.3",
-  "version_name": "2.13.3 integral · íconos",
+  "version": "2.13.4",
+  "version_name": "2.13.4 integral · conexión N",
   "description": "Descarga Seguimiento, litigantes y calendarios desde tu Chrome, sin leer cookies ni contraseñas.",
   "permissions": [
     "activeTab",

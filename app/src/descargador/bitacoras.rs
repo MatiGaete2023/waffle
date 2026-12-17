@@ -629,6 +629,7 @@ pub fn ejecutar_tramo(
         "detalle": detalle,
         "faltantes_por_tribunal": faltantes_por_tribunal(&registros),
         "historicos": conteo_historicos(&registros),
+        "historias": s.historia.as_ref().map_or_else(|| json!({}), super::historia::LectorHistoria::conteo_estados),
         "diagnostico_anonimo": carpeta.join("diagnostico_bitacoras.json").display().to_string(),
     });
     if let Some(r) = reutilizacion {

@@ -133,7 +133,17 @@ impl Piloto {
         }
     }
 
-    pub fn mostrar_conexiones(&mut self, ui: &mut Ui, p: &Pal) {
+    pub fn mostrar_conexiones(&mut self, ui: &mut Ui, p: &Pal, principal: Option<&Arc<Puente>>) {
+        // 17-dic-2026: cada conexión sabe su número (la extensión lo muestra: «Conexión 5 de 6»).
+        let total = 1 + self.adicionales.iter().flatten().count();
+        if let Some(principal) = principal {
+            principal.numerar(1, total);
+        }
+        for (i, extra) in self.adicionales.iter().enumerate() {
+            if let Some(puente) = extra {
+                puente.numerar(i + 2, total);
+            }
+        }
         let actual = self
             .adicionales
             .iter()
@@ -144,7 +154,7 @@ impl Piloto {
             .default_open(self.usar_tres)
             .show(ui, |ui| {
                 ui.checkbox(&mut self.usar_tres, format!("Usar varias pestañas en las descargas (hasta {})", piloto::PESTANAS));
-                ui.label(format!("La pestaña 1 usa la conexión principal. Abre SITFA en hasta {} pestañas más (ideal: una ventana por pestaña) y pega un código distinto en cada una. Extensión Integral {}.", piloto::PESTANAS - 1, flow_rust::descargador::extension::version(flow_rust::descargador::Edicion::Integral)));
+                ui.label(format!("La conexión 1 es la principal. Abre SITFA en hasta {} pestañas más (ideal: una ventana por pestaña) y pega un código distinto en cada una. Extensión Integral {}.", piloto::PESTANAS - 1, flow_rust::descargador::extension::version(flow_rust::descargador::Edicion::Integral)));
                 // U10 (D13): el total efectivo con el límite global; más pestañas no suben la carga sobre SITFA.
                 let n = 1 + actual;
                 let tope = flow_rust::descargador::preferencias::tope_por_pestana(flow_rust::descargador::preferencias::CONCURRENCIA_MAX, n);
@@ -156,12 +166,15 @@ impl Piloto {
                 ui.ctx().request_repaint_after(Duration::from_millis(500));
                 for (i, extra) in self.adicionales.iter_mut().enumerate() {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(format!("Pestaña {}", i + 2));
+                        ui.label(format!("Conexión {}", i + 2));
                         if let Some(puente) = extra {
                             if ui.button(format!("Copiar código {}", i + 2)).clicked() {
                                 ui.ctx().copy_text(puente.codigo_conexion());
                             }
-                            ui.label(if puente.conectado() { "Conectada" } else { "Por conectar" });
+                            match puente.motivo_no_conectada() {
+                                None => { ui.colored_label(p.green, "Conectada"); }
+                                Some(m) => { ui.colored_label(p.amber, format!("No conectada · {m}")); }
+                            }
                             if ui.button(format!("Cerrar conexión {}", i + 2)).clicked() {
                                 puente.cerrar();
                                 *extra = None;
