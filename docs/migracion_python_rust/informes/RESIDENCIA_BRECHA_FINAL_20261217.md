@@ -127,15 +127,11 @@ Cada ítem se puede integrar por separado, salvo las dependencias que se indican
 - **Prueba:** `salida/operativo.rs::pruebas::plan_respeta_decision_2c_y_origen_xls`. Afirma `conservar` = [NNA Migrantes, RESUMEN OB] y `valores` = [n, 1, 1, 0].
 - **Límite (N1):** el guion de Excel no se probó; en Linux no hay Excel. Falta una corrida real en Windows.
 
-## [CONFLICTO_ABIERTO] R-BF-09 frente a la decisión 2.C
+## R-BF-09 frente a la decisión 2.C · resuelto
 
 - N1: `ESTADO.md` registra la decisión **2.C** (03-12): «Envío institucional limpio conserva las tres hojas del Informe». También el informe del Agente B (R-06): «quita … hojas auxiliares previas en Envío Limpio».
 - N1: R-BF-09 conserva además Migrantes, RES-CUPOS y RESUMEN OB, en ambos perfiles. La planilla final tiene 6 hojas.
-- Hay que decidir una de estas opciones:
-  - **(a)** Mantener R-BF-09 y registrar que la decisión del 17-12 reemplaza a 2.C.
-  - **(b)** Limitarlo a Revisión interna: en `salida/mod.rs`, pasar `conservar` vacío en `PerfilEntrega::EnvioLimpio`.
-  - **(c)** Descartar R-BF-09.
-- N2: (a) es lo coherente con «parecerse lo más posible a la final», pero no se aplica sin tu decisión, porque 2.C fue una decisión expresa.
+- **Decisión del usuario (17-12): mantener las hojas extra.** Reemplaza a 2.C en ese punto. Quien integre no debe revertir R-BF-09 apoyándose en 2.C ni en R-06.
 
 ## Cambios de API para otras ramas
 

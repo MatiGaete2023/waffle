@@ -622,6 +622,6 @@ E-R3 · Meta 4: contraste ampliado (`92ab9c1`, CI Windows verde, run 45656558813
 - Enlace por RUT+RIT con cambio de residencia; alias con localidad final; encabezado «COD/ MEJOR NINEZ» como código.
 - W sin exigir autoría (alerta); V NO→SI en REVISAR (golden s8 con nota).
 - I sin enlace; altas con L, S, T, U, V, X, Y por defecto; X en 3 categorías; grafía del catálogo.
-- Envío conserva Migrantes, RES-CUPOS y RESUMEN OB (B2–E2 recalculados).
+- Envío conserva Migrantes, RES-CUPOS y RESUMEN OB (B2–E2 recalculados); el usuario lo confirmó sobre 2.C.
 - Pruebas: `brecha_planilla_final_…`, `categorias_de_curador_…`, `encabezados_de_codigo_…`, reglas de W y V, plan del operativo; `cargo test` y clippy en verde.
 - CI 50080995908 y Residencia 50080991615 en verde (`f820f1f`). Pendiente: medición con el comparador, Q, corte, Migrantes. Sin `.exe`.
