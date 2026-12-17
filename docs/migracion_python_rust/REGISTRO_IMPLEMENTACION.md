@@ -618,3 +618,10 @@ E-R3 · Meta 4: contraste ampliado (`92ab9c1`, CI Windows verde, run 45656558813
 - Pruebas: `probar_app.sh todo` 174 + 190 + 1; textos/umbrales y RUT reales en verde.
 - Residencia: «Control anterior (opcional)» con explicación; mensaje claro si se elige la planilla base.
 - Pendiente: CI, orden de compilación `.exe`, recargar la extensión y acta del usuario.
+
+## 2026-12-17 · Residencia: brecha con la planilla final y pendientes
+
+- Integrado `f820f1f` (R-BF-01 a 09) con análisis, traspaso y `tools/comparar_residencia.py`.
+- Pendientes §6 corte propuesto, §12 candidatos a Migrantes, §13 Y en ESPERA (REVISAR), §14 L en femenino y sexo en L.
+- `BLOQUEADO`: §9 Q (historia residencial) y §15 orden de altas (guion de Excel). Medición: usuario.
+- Pruebas: Residencia completa en verde (`brecha_…` ampliada, nacionalidad y corte); `probar_app.sh todo` 174 + 190 + 1.

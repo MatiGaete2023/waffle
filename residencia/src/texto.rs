@@ -59,6 +59,28 @@ pub fn sin_localidad_final(clave: &str) -> Option<String> {
     })
 }
 
+/// Nacionalidad en el femenino institucional de la planilla («VENEZOLANO» → «VENEZOLANA»). `None` si el texto
+/// es un sexo (FEMENINO, MASCULINO, F, M), que no corresponde a la columna L. Lo vacío queda vacío.
+pub fn nacionalidad_institucional(s: &str) -> Option<String> {
+    let n = normalizar(s);
+    if matches!(n.as_str(), "F" | "M" | "FEMENINO" | "MASCULINO" | "MUJER" | "HOMBRE") {
+        return None;
+    }
+    let t = s.trim().to_uppercase();
+    let letras = t.chars().count();
+    let femenina = if t.is_empty() {
+        String::new()
+    } else if n.ends_with("ES") && letras > 4 {
+        // FRANCÉS → FRANCESA, INGLÉS → INGLESA, JAPONÉS → JAPONESA.
+        format!("{}ESA", t.strip_suffix("ÉS").or_else(|| t.strip_suffix("ES")).unwrap_or(&t))
+    } else if t.ends_with('O') && letras > 3 {
+        format!("{}A", &t[..t.len() - 1])
+    } else {
+        t
+    };
+    Some(femenina)
+}
+
 pub fn tribunal(s: &str) -> String {
     let n = format!(" {} ", normalizar(s)).replace(" STA ", " SANTA ");
     LOCALIDADES

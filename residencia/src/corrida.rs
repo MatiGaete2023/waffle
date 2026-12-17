@@ -693,6 +693,8 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
         }
     }
 
+    // Candidatos a «NNA Migrantes» (análisis §12): L distinta de CHILENA y RUT ausente de esa hoja. Solo alerta.
+    let ruts_migrantes = base.migrantes.as_ref().map(plantilla::ruts_de);
     // 5. Construcción de cada fila final.
     let mut sin_columna_ficha = false;
     let mut contadores: BTreeMap<Estado, u32> = BTreeMap::new();
@@ -1026,6 +1028,17 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
                     }
                 }
             }
+            // Y en ESPERA (17-12, análisis §13): con Q=SI se propone «OB VIGENTE»; queda en REVISAR, no se escribe.
+            if !es_alta && plan.estado == Estado::Espera && tiene(Columna::Justificacion)
+                && normalizar(&actual(&valores, Columna::Orden).texto()) == "SI"
+            {
+                let previa = actual(&valores, Columna::Justificacion);
+                if normalizar(&previa.texto()) != "OB VIGENTE" {
+                    let res = Resultado::revisar(&previa, Valor::Texto("OB VIGENTE".into()), "Y · justificación con orden de búsqueda",
+                        "Q=SI: la planilla institucional justifica la espera con «OB VIGENTE». Confirma y cambia Y si corresponde.");
+                    aplicar(&mut c, &mut valores, &mut cambios, Columna::Justificacion, "Y", res);
+                }
+            }
             // Altas: valores habituales de la planilla institucional para lo que la fuente no trae.
             if es_alta {
                 let q_si = normalizar(&actual(&valores, Columna::Orden).texto()) == "SI";
@@ -1051,7 +1064,12 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
                     puestos.push(format!("{}={defecto}", col.titulo()));
                 }
                 if !puestos.is_empty() {
-                    alerta(&mut c, "VALOR_POR_DEFECTO", format!("Alta de {}: {}.", r.nombre(), puestos.join(", ")), Some(id_final), &referencia);
+                    let vocabulario = if puestos.iter().any(|p| p.starts_with(Columna::Justificacion.titulo())) {
+                        " Y admite FALTA APLICAR NOMENCLATURA, LE REAL u OB VIGENTE."
+                    } else {
+                        ""
+                    };
+                    alerta(&mut c, "VALOR_POR_DEFECTO", format!("Alta de {}: {}.{vocabulario}", r.nombre(), puestos.join(", ")), Some(id_final), &referencia);
                 }
             }
             // Extractos textuales acreditados, señales de bitácora y gestión operativa de la fila.
@@ -1241,10 +1259,17 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
                 .resolver(&residencia)
                 .filter(|r| !r.codigo.is_empty() && catalogo.clave_canonica(&r.nombre) == catalogo.clave_canonica(&residencia))
                 .map(|r| r.nombre.clone());
-            for campo in [Columna::Residencia, Columna::Nombre, Columna::Rut, Columna::Codigo, Columna::Curador] {
+            for campo in [Columna::Residencia, Columna::Nombre, Columna::Rut, Columna::Codigo, Columna::Curador, Columna::Nacionalidad] {
                 let Some(previo) = valores.get(&campo) else { continue };
                 let anterior = previo.texto();
                 let (nuevo, regla, fuente) = match campo {
+                    Columna::Nacionalidad => match texto::nacionalidad_institucional(&anterior) {
+                        Some(n) => (n, "Nacionalidad en el femenino institucional de la planilla", referencia.clone()),
+                        None => {
+                            alerta(&mut c, "NACIONALIDAD_CON_SEXO", format!("{referencia}: NACIONALIDAD dice «{}», que es un sexo. Corrígela a mano.", anterior.trim()), Some(id_final), &referencia);
+                            continue;
+                        }
+                    },
                     Columna::Residencia => {
                         let Some(n) = grafia.clone() else { continue };
                         (n.clone(), "Escribir la residencia como en el catálogo de cupos", format!("RES-CUPOS-M.EDAD-EMB. PEND · {n}"))
@@ -1316,6 +1341,14 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
                 c.cotejos.push(Cotejo { tipo: "SOLO EN INFORME", detalle: format!("{referencia}: no aparece en el listado comparable. No acredita egreso."), origen: id, destino: Some(id_final) });
             } else {
                 c.cotejos.push(Cotejo { tipo: "NO COMPARABLE", detalle: format!("{referencia}: sin listados completos de Espera y Cumplimiento para su tribunal al corte."), origen: id, destino: Some(id_final) });
+            }
+        }
+        if let Some(ruts) = &ruts_migrantes {
+            let nacionalidad = valores.get(&Columna::Nacionalidad).map(|v| normalizar(&v.texto())).unwrap_or_default();
+            let rut = texto::rut_utilizable(&valores.get(&Columna::Rut).map(Valor::texto).unwrap_or_default());
+            let es_nacionalidad = texto::nacionalidad_institucional(&nacionalidad).is_some();
+            if es_nacionalidad && !nacionalidad.is_empty() && nacionalidad != "CHILENA" && !texto::es_marcador(&nacionalidad) && !ruts.contains(&rut) {
+                alerta(&mut c, "MIGRANTE_CANDIDATO", format!("{referencia}: nacionalidad {nacionalidad} y no está en «NNA Migrantes». Revisa si corresponde agregarlo (red familiar y observación van a mano)."), Some(id_final), &referencia);
             }
         }
         if valores.get(&Columna::Orden).is_some_and(|v| normalizar(&v.texto()) == "SI") {
@@ -1543,7 +1576,7 @@ fn normalizar_nacionalidad(r: &Registro) -> String {
     if texto::es_marcador(&nacionalidad) {
         String::new()
     } else {
-        nacionalidad.split('/').next().unwrap_or_default().trim().to_uppercase()
+        texto::nacionalidad_institucional(nacionalidad.split('/').next().unwrap_or_default()).unwrap_or_default()
     }
 }
 

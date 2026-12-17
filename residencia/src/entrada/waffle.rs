@@ -530,6 +530,17 @@ impl Importacion {
     }
 
     /// Fecha del paquete: la captura más reciente declarada por el manifiesto o por sus consultas.
+    /// Corte propuesto (análisis §6): una captura de los primeros 10 días del mes informa el mes anterior y propone su
+    /// último día (03-12 → 30-11). El corte sigue siendo editable.
+    pub fn corte_propuesto(captura: NaiveDate) -> NaiveDate {
+        use chrono::Datelike;
+        if captura.day() <= 10 {
+            captura.with_day(1).and_then(|d| d.pred_opt()).unwrap_or(captura)
+        } else {
+            captura
+        }
+    }
+
     pub fn fecha_paquete(&self) -> Option<FechaPaquete> {
         let dia = |s: &str| s.get(..10)?.parse::<NaiveDate>().ok();
         let mut fechas = BTreeSet::new();

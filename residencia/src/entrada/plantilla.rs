@@ -166,6 +166,8 @@ pub struct Base {
     pub catalogo: Option<Auxiliar>,
     /// Hojas de la planilla institucional que el envío conserva tal como vienen (Migrantes, cupos, RESUMEN OB).
     pub conservadas: Vec<String>,
+    /// Hoja «NNA Migrantes» de la base, si existe (solo lectura: candidatos a revisar).
+    pub migrantes: Option<Auxiliar>,
 }
 
 /// Filas de una hoja con posiciones absolutas desde A1.
@@ -188,13 +190,31 @@ pub fn es_hoja_catalogo(nombre: &str) -> bool {
     normalizar(nombre).contains("CUPOS")
 }
 
+pub fn es_hoja_migrantes(nombre: &str) -> bool {
+    normalizar(nombre).contains("MIGRANTE")
+}
+
+/// RUT utilizables de la columna «RUT» de una hoja auxiliar (encabezado en cualquiera de sus primeras filas).
+pub fn ruts_de(aux: &Auxiliar) -> std::collections::BTreeSet<String> {
+    let encabezado = aux.filas.iter().take(10).enumerate().find_map(|(i, f)| {
+        f.iter().position(|v| normalizar(&v.texto()).split_whitespace().any(|w| w == "RUT")).map(|c| (i, c))
+    });
+    let Some((fila, col)) = encabezado else { return Default::default() };
+    aux.filas[fila + 1..]
+        .iter()
+        .filter_map(|f| f.get(col))
+        .map(|v| crate::texto::rut_utilizable(&v.texto()))
+        .filter(|r| !r.is_empty())
+        .collect()
+}
+
 pub fn es_hoja_resumen_ob(nombre: &str) -> bool {
     normalizar(nombre).starts_with("RESUMEN OB")
 }
 
 /// Hojas de la planilla institucional que viajan sin cambios en el envío.
 pub fn es_hoja_conservada(nombre: &str) -> bool {
-    normalizar(nombre).contains("MIGRANTE") || es_hoja_catalogo(nombre) || es_hoja_resumen_ob(nombre)
+    es_hoja_migrantes(nombre) || es_hoja_catalogo(nombre) || es_hoja_resumen_ob(nombre)
 }
 
 fn leer_hoja(estado: Estado, nombre: &str, filas: &[Vec<Valor>]) -> Result<Hoja, String> {
@@ -267,5 +287,6 @@ pub fn leer(ruta: &Path) -> Result<Base, String> {
     let ordenes = auxiliar(es_hoja_ordenes)?;
     let catalogo = auxiliar(es_hoja_catalogo)?;
     let conservadas = nombres.iter().filter(|n| es_hoja_conservada(n) && !es_hoja_ordenes(n)).cloned().collect();
-    Ok(Base { ruta: ruta.into(), hojas, ordenes, catalogo, conservadas })
+    let migrantes = auxiliar(es_hoja_migrantes)?;
+    Ok(Base { ruta: ruta.into(), hojas, ordenes, catalogo, conservadas, migrantes })
 }

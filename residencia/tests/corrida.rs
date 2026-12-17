@@ -1018,15 +1018,23 @@ fn brecha_planilla_final_enlace_residencia_curador_w_i_y_altas() {
     let fila = |nombre: &'static str, rut: &'static str, rit: &'static str, res: &'static str, curador: &'static str| {
         vec![nombre, rut, rit, "JF CONCEPCION", res, "", "OCA", "CONCEPCION", "CHILENA", "01-12-2010", "14", curador, "NO", "NO", "28-10-2026", "NO", "N/A", "NO"]
     };
+    // 17-12 (pendientes §12–§14): L en femenino, L con un sexo, candidatos a Migrantes e Y en ESPERA con Q=SI.
+    let con_l = |mut f: Vec<&'static str>, l: &'static str| { f[8] = l; f };
+    let mut enc_esp = enc.clone();
+    enc_esp.push("JUSTIFICACIÓN ESPERA");
+    let mut espera = fila("Persona Ficticia Espera", "66666666-7", "X-6-2099", "RTA - Boreal", "NO POSEE");
+    espera[12] = "SI";
+    espera.push("LE REAL");
     libro(&ruta_base, &[
         ("CUMPLIMIENTO", vec![
             enc.clone(),
-            fila("Persona Ficticia Comuna", "11111111-2", "X-1-2099", "RVA - Aurora Central", "PROGRAMA MI ABOGADO"),
+            con_l(fila("Persona Ficticia Comuna", "11111111-2", "X-1-2099", "RVA - Aurora Central", "PROGRAMA MI ABOGADO"), "PERUANO"),
             fila("Persona Ficticia Traslado", "22222222-3", "X-2-2099", "RTA - Boreal", "PROGRAMA MI ABOGADO"),
-            fila("Persona Ficticia Sin Enlace", "33333333-4", "X-3-2099", "RTA - Boreal", "PROGRAMA MI ABOGADO"),
-            fila("Persona Ficticia Grafia", "44444444-5", "X-4-2099", "REM - Ayelen", "(12345678-9)ABOGADA FICTICIA"),
+            con_l(fila("Persona Ficticia Sin Enlace", "33333333-4", "X-3-2099", "RTA - Boreal", "PROGRAMA MI ABOGADO"), "FEMENINO"),
+            con_l(fila("Persona Ficticia Grafia", "44444444-5", "X-4-2099", "REM - Ayelen", "(12345678-9)ABOGADA FICTICIA"), "VENEZOLANO"),
         ]),
-        ("ESPERA", vec![enc.clone()]),
+        ("ESPERA", vec![enc_esp.clone(), espera]),
+        ("NNA Migrantes", vec![vec!["NOMBRE NNA", "RUT NNA", "RED FAMILIAR"], vec!["Persona Ficticia Grafia", "44444444-5", ""]]),
         ("RES-CUPOS-M.EDAD-EMB. PEND", vec![
             vec!["NOMBRE RESIDENCIA", "CÓDIGO MEJOR NIÑEZ", "TIPO RESIDENCIA"],
             vec!["RVA - Aurora Central", "000101", "OCA"],
@@ -1054,6 +1062,10 @@ fn brecha_planilla_final_enlace_residencia_curador_w_i_y_altas() {
         mk_reg("X-9-2099", "c-9", "ing-9", "Persona Ficticia Sin Enlace", "33333333-4", "RTA - Boreal", ""),
         mk_reg("X-4-2099", "c-4", "ing-4", "Persona Ficticia Grafia", "44444444-5", "REM - Ayelén", ""),
         mk_reg("X-5-2099", "c-5", "ing-5", "Persona Ficticia Alta", "55555555-6", "RTA - Austral", ""),
+        mk_reg("X-6-2099", "c-6", "ing-6", "Persona Ficticia Espera", "66666666-7", "RTA - Boreal", "")
+            .into_iter()
+            .map(|v| match v.as_str() { "q-cump" => "q-esp".into(), "Cumplimiento" => "Espera".into(), "CUMPLIMIENTO" => "ESPERA".into(), _ => v })
+            .collect(),
     ];
     let bitacoras = vec![
         // Sin origen ni autoría comprobados: igual cuenta como la revisión del mes.
@@ -1067,7 +1079,7 @@ fn brecha_planilla_final_enlace_residencia_curador_w_i_y_altas() {
     });
     let consultas = vec![
         listado("Cumplimiento", "COMPLETA"),
-        listado("Espera", "VACIA_COMPROBADA"),
+        listado("Espera", "COMPLETA"),
         serde_json::json!({"query_id":"diary-1","source_system":"RUS","screen":"bitacoras","tab":"BITACORAS","court_code":"49","court_name":tribunal,"modality_code":"","coverage":"COMPLETA","captured_at":capturada,"filters_json":r#"{"remote_identity":{"source_system":"RUS","court_code":"49","cause_id":"c-1","ingreso_id":"ing-1"}}"#,"expected_pages":"1","saved_pages":"1","period_from":"","period_to":"","time_zone":"America/Santiago","history_complete":"false","institutional_verified":"false","error":""}),
     ];
     let zip = dir.join("brecha.zip");
@@ -1078,7 +1090,7 @@ fn brecha_planilla_final_enlace_residencia_curador_w_i_y_altas() {
     let fila_de = |nombre: &str| c.filas.iter().find(|f| f.valores[&Columna::Nombre].texto() == nombre).unwrap_or_else(|| panic!("{nombre}: {:#?}", c.alertas));
     let enlazadas = |nombre: &str| c.cotejos.iter().any(|x| x.tipo == "EXACTO" && x.detalle.contains(nombre));
 
-    assert_eq!(c.filas.len(), 5, "4 de la base y 1 alta");
+    assert_eq!(c.filas.len(), 6, "5 de la base y 1 alta");
     assert!(!c.alertas.iter().any(|a| a.codigo == "RESIDENCIA_SIN_EQUIVALENCIA"), "{:#?}", c.alertas);
     // Comuna al final del nombre de la derivación.
     let comuna = fila_de("Persona Ficticia Comuna");
@@ -1122,6 +1134,32 @@ fn brecha_planilla_final_enlace_residencia_curador_w_i_y_altas() {
         "{:#?}",
         c.alertas
     );
+    // §14: L en el femenino institucional; un sexo en L se alerta y no se toca.
+    assert_eq!(comuna.valores[&Columna::Nacionalidad].texto(), "PERUANA");
+    assert_eq!(grafia.valores[&Columna::Nacionalidad].texto(), "VENEZOLANA");
+    assert_eq!(sin_enlace.valores[&Columna::Nacionalidad].texto(), "FEMENINO");
+    let codigos = |codigo: &str| c.alertas.iter().filter(|a| a.codigo == codigo).map(|a| a.referencia.clone()).collect::<Vec<_>>();
+    assert_eq!(codigos("NACIONALIDAD_CON_SEXO").len(), 1, "{:#?}", c.alertas);
+    // §12: PERUANA fuera de «NNA Migrantes» es candidata; VENEZOLANA ya está (por RUT) y CHILENA no cuenta.
+    let candidatos = codigos("MIGRANTE_CANDIDATO");
+    assert_eq!(candidatos.len(), 1, "{candidatos:?}");
+    assert!(candidatos[0].contains("Comuna"), "{candidatos:?}");
+    // §13: Y en ESPERA con Q=SI queda propuesta como OB VIGENTE (REVISAR), sin escribirse.
+    let espera = fila_de("Persona Ficticia Espera");
+    assert_eq!(espera.valores[&Columna::Justificacion].texto(), "LE REAL");
+    assert!(c.decisiones.iter().any(|d| d.campo == "Y" && d.resultado.propuesto.texto() == "OB VIGENTE"), "{:#?}", c.decisiones.iter().map(|d| &d.campo).collect::<Vec<_>>());
+}
+
+#[test]
+fn nacionalidad_en_el_femenino_institucional() {
+    use flow_residencia::texto::nacionalidad_institucional as l;
+    for (entrada, esperado) in [
+        ("VENEZOLANO", Some("VENEZOLANA")), ("Peruano", Some("PERUANA")), ("CHILENA", Some("CHILENA")),
+        ("Francés", Some("FRANCESA")), ("HAITIANA", Some("HAITIANA")), ("", Some("")),
+        ("FEMENINO", None), ("M", None),
+    ] {
+        assert_eq!(l(entrada).as_deref(), esperado, "{entrada}");
+    }
 }
 
 #[test]
@@ -1146,4 +1184,14 @@ fn encabezados_de_codigo_de_la_planilla_institucional() {
         assert_eq!(Columna::reconocer(encabezado), Some(Columna::Codigo), "{encabezado}");
     }
     assert_eq!(Columna::reconocer("TIPO RESIDENCIA"), Some(Columna::TipoResidencia));
+}
+
+#[test]
+fn corte_propuesto_es_el_ultimo_dia_del_mes_informado() {
+    use flow_residencia::entrada::waffle::Importacion;
+    let d = |s: &str| s.parse::<chrono::NaiveDate>().unwrap();
+    assert_eq!(Importacion::corte_propuesto(d("2026-12-03")), d("2026-11-30"));
+    assert_eq!(Importacion::corte_propuesto(d("2026-03-10")), d("2026-02-28"));
+    assert_eq!(Importacion::corte_propuesto(d("2026-11-30")), d("2026-11-30"));
+    assert_eq!(Importacion::corte_propuesto(d("2026-11-11")), d("2026-11-11"));
 }

@@ -9,6 +9,12 @@ Rama `claude/upbeat-dijkstra-qgavz7` (desde `6251569`). Pruebas locales en verde
 - **Decisiones D1–D3.** D1: «Historia en el paquete» se reactiva una vez en preferencias antiguas. D2: en `diagnostico_cobertura` la bitácora con solo ventana verificada cuenta como completa (`bitacoras_cobertura_efectiva`); el paquete conserva `coverage` PARCIAL porque lo usan el motor y Trabajo. D3: la telemetría cuenta consultas por código; el paquete conserva una incidencia por registro (contrato Python; la UI ya agrupa).
 - Meta 4 agrupa avisos repetidos. «EN EL MES» no cambia: es texto del oráculo Python. Telemetría sin la tabla inexistente «informes».
 - Diferencia declarada: el historial del proceso agrega «; historias {…}» (el comparador Python lo omite).
+- **Residencia · brecha con la final.** Integrado R-BF-01 a R-BF-09 desde `f820f1f` (traspaso en `informes/RESIDENCIA_BRECHA_FINAL_20261217.md`; hojas extra del envío por decisión del usuario, reemplaza 2.C en ese punto). Pendientes del análisis:
+  - §6: el corte se propone en el último día del mes informado cuando la captura es de los días 1–10; sigue editable.
+  - §12: alerta `MIGRANTE_CANDIDATO` (L distinta de CHILENA y RUT fuera de «NNA Migrantes»).
+  - §13: Y en ESPERA con Q=SI queda propuesta «OB VIGENTE» (REVISAR); la alerta de altas cita el vocabulario de Y.
+  - §14: L en femenino institucional (VENEZOLANO → VENEZOLANA); un sexo en L da `NACIONALIDAD_CON_SEXO` y no se toca. Los «()» vacíos ya los retiraba `sin_parentesis`.
+  - **`BLOQUEADO`:** §9 Q (falta `historia_tramites` de causas residenciales en el Descargador) y §15 orden de altas (las filas conservadas mantienen su número de fila; insertar altas en el bloque exige mover filas en el guion de Excel, no verificable en Linux). Medición con `tools/comparar_residencia.py`: usuario.
 - **Residencia.** «Control Residencia anterior» no es nuevo (existe desde `7874950`) y es opcional. El rótulo ahora lo dice. Si en esa casilla se elige la planilla base, el mensaje explica qué archivo espera y que basta «Quitar».
 - **Pendiente del usuario:** recargar la Integral 2.13.4, orden de compilación y acta.
 

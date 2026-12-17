@@ -174,7 +174,8 @@ impl ResidenciaVista {
         match resultado.and_then(|r| r) {
             Ok(Resultado::Insumos(insumos)) => {
                 if let Some(fecha) = insumos.importacion.fecha_paquete() {
-                    self.corte = fecha.corte.format("%d-%m-%Y").to_string();
+                    let propuesto = flow_residencia::entrada::waffle::Importacion::corte_propuesto(fecha.corte);
+                    self.corte = propuesto.format("%d-%m-%Y").to_string();
                 }
                 self.insumos = Some(insumos);
             }
@@ -336,6 +337,19 @@ impl ResidenciaVista {
             {
                 self.confirmado = false;
                 self.invalidar_revision();
+            }
+            if let Some(fecha) = insumos.importacion.fecha_paquete() {
+                let propuesto = flow_residencia::entrada::waffle::Importacion::corte_propuesto(fecha.corte);
+                if propuesto != fecha.corte {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Propuesto: último día del mes informado (captura del {}).",
+                            fecha.corte.format("%d-%m-%Y")
+                        ))
+                        .small()
+                        .color(p.muted),
+                    );
+                }
             }
             if ui
                 .checkbox(&mut self.confirmado, "Confirmo el corte")
