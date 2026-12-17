@@ -446,9 +446,11 @@ pub fn boton_tam(ui: &mut Ui, p: &Pal, ico: Icono, texto: &str, estilo: Estilo, 
     let lado = 16.0;
     let pad = ui.spacing().button_padding;
     let habilitado = ui.is_enabled();
+    // Sin `.strong()`: fijaría el color al diseñar el texto y taparía la tinta blanca del botón lleno.
+    let tam_texto = ui.style().text_styles.get(&egui::TextStyle::Button).map_or(13.0, |f| f.size);
     let rt = match estilo {
         Estilo::Secundario => RichText::new(texto),
-        _ => RichText::new(texto).strong(),
+        _ => RichText::new(texto).font(fuerte(ui, tam_texto)),
     };
     let galley = egui::WidgetText::from(rt).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
     let alto = (galley.size().y.max(lado) + 2.0 * pad.y).max(ui.spacing().interact_size.y);

@@ -17,6 +17,7 @@ use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Vista {
+    Inicio,
     Trabajo,
     Correos,
     Resoluciones,
@@ -499,7 +500,7 @@ impl App {
         let hoy = chrono::Local::now().date_naive();
         let mut app = App {
             cfg,
-            vista: Vista::Trabajo,
+            vista: Vista::Inicio,
             work: None,
             corte_txt: hoy.format("%d/%m/%Y").to_string(),
             corte_valido: hoy,
@@ -1052,6 +1053,7 @@ impl App {
                 self.abrir(PathBuf::from(ruta));
                 assert!(self.work.as_ref().is_some_and(|w| w.paquete.is_some()), "No abrió el ZIP ficticio de contexto.");
             }
+            "inicio" => self.vista = Vista::Inicio,
             "contactos" => self.vista = Vista::Contactos,
             "anonimizador" => self.vista = Vista::Anonimizador,
             "descargador" => {
@@ -1417,6 +1419,7 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::symmetric(18, 12)))
             .show(ctx, |ui| match self.vista {
+                Vista::Inicio => self.v_inicio(ui, &p),
                 Vista::Trabajo => self.v_trabajo(ui, &p),
                 Vista::Correos => self.v_correos(ui, &p),
                 Vista::Resoluciones => self.v_resoluciones(ui, &p),
@@ -1719,124 +1722,313 @@ impl App {
         }
     }
 
+    /// Lo que el riel necesita de la sesión (conteos en caché por revisión).
+    fn hechos(&mut self) -> crate::riel::Hechos {
+        if let Some(w) = self.work.as_ref() {
+            if self.view_cache.rev_conteos != self.revision {
+                self.view_cache.conteos = w.conteos();
+                self.view_cache.rev_conteos = self.revision;
+            }
+        }
+        let hay = self.work.is_some();
+        let c = &self.view_cache.conteos;
+        let n = |e: Estado| if hay { c.get(e.label()).copied().unwrap_or(0) } else { 0 };
+        crate::riel::Hechos {
+            descarga_activa: self.descargador.activo_barra().is_some(),
+            hay_trabajo: hay,
+            por_revisar: n(Estado::Propuesta) + n(Estado::Atencion),
+            revisadas: n(Estado::Revisada),
+            borradores: self.borradores.len(),
+            borradores_guardados: self.borradores.iter().filter(|b| b.guardado.is_some()).count(),
+            proyectos: self.proyectos.len(),
+            productos: self.productos.len(),
+        }
+    }
+
+    /// Riel de jornada: marca DP2, «Ir rápido», las cinco estaciones cosidas por el hilo, informes del mes,
+    /// resguardo y preferencias. Reemplaza el menú lateral de 10 ítems.
     fn nav(&mut self, ctx: &egui::Context, p: &Pal) {
         let mut abrir_paleta = false;
+        let mut ir: Option<Vista> = None;
+        let hechos = self.hechos();
+        let est = crate::riel::estaciones(&hechos, self.vista);
+        let hasta = crate::riel::hilo_hasta(&est);
         egui::SidePanel::left("nav")
-            .exact_width(206.0)
+            .exact_width(252.0)
             .resizable(false)
             .frame(
                 egui::Frame::new()
                     .fill(p.nav)
                     .stroke(egui::Stroke::new(1.0_f32, p.border))
-                    .inner_margin(egui::Margin::symmetric(12, 14)),
+                    .inner_margin(egui::Margin::symmetric(14, 14)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::hover());
-                    ui.painter().rect_filled(rect, 9.0, p.primary_bg);
-                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "F", egui::FontId::proportional(18.0), Color32::WHITE);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.label(RichText::new("Flow").size(17.5).strong().color(p.text));
-                        ui.label(RichText::new("Studio · CSMP").size(11.0).color(p.muted));
-                    });
-                });
+                let marca = ui
+                    .horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::hover());
+                        pintar_dp2(ui.painter(), rect);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.label(RichText::new("Flow").font(theme::display(ui, 20.0)).color(p.text));
+                            ui.label(RichText::new("Cuaderno de jornada · CSMP").size(11.0).color(p.muted));
+                        });
+                    })
+                    .response;
+                if ui.interact(marca.rect, egui::Id::new("marca_inicio"), egui::Sense::click()).on_hover_text("Inicio").clicked() {
+                    ir = Some(Vista::Inicio);
+                }
                 ui.add_space(10.0);
-                let cmd_btn = egui::Button::new(
-                    RichText::new("Ir rápido…     Ctrl+K").size(12.0).color(p.muted),
-                )
-                .fill(p.card)
-                .stroke(egui::Stroke::new(1.0_f32, p.border))
-                .corner_radius(7);
-                if ui.add_sized([ui.available_width(), 28.0], cmd_btn).clicked() {
+                if theme::boton_tam(ui, p, Icono::Buscar, "Ir rápido…   Ctrl+K", theme::Estilo::Secundario, Some(ui.available_width()))
+                    .on_hover_text("Vistas, acciones y causas por RIT o nombre")
+                    .clicked()
+                {
                     abrir_paleta = true;
                 }
-                ui.add_space(10.0);
-                for (v, icon, label) in VISTAS {
-                    if let Some(etapa) = match v {
-                        Vista::Descargador => Some("CAPTURA"),
-                        Vista::Trabajo => Some("GESTIÓN CSMP"),
-                        Vista::Anonimizador => Some("HERRAMIENTAS"),
-                        _ => None,
-                    } {
-                        ui.add_space(8.0);
-                        ui.label(RichText::new(etapa).size(10.5).color(p.muted).strong());
-                        ui.add_space(2.0);
+                ui.add_space(12.0);
+                seccion_riel(ui, p, "TU JORNADA");
+                ui.add_space(2.0);
+                // El hilo va bajo los nodos: se dibuja antes, con las posiciones que tendrán las filas.
+                const ALTO: f32 = 50.0;
+                let gap = ui.spacing().item_spacing.y;
+                let x_nodo = ui.min_rect().left() + 22.0;
+                let y0 = ui.cursor().top() + ALTO / 2.0;
+                let centro = |i: usize| egui::pos2(x_nodo, y0 + i as f32 * (ALTO + gap));
+                for i in 0..4 {
+                    let (a, b) = (centro(i), centro(i + 1));
+                    if i < hasta {
+                        ui.painter().line_segment([a, b], egui::Stroke::new(2.2_f32, p.hilo));
+                    } else {
+                        ui.painter().extend(egui::Shape::dashed_line(&[a, b], egui::Stroke::new(1.4_f32, p.border.gamma_multiply(1.6)), 3.0, 3.0));
                     }
-                    let activo = self.vista == v;
-                    let fill = if activo { p.nav_active_bg } else { Color32::TRANSPARENT };
-                    let txt_color = if activo { p.nav_active_text } else { p.nav_text };
-                    let badge = match v {
-                        Vista::Correos if !self.borradores.is_empty() => format!("{}", self.borradores.len()),
-                        Vista::Resoluciones if !self.proyectos.is_empty() => format!("{}", self.proyectos.len()),
-                        Vista::Resultados if !self.productos.is_empty() => format!("{}", self.productos.len()),
-                        _ => String::new(),
-                    };
-                    let mut frame = egui::Frame::new()
-                        .fill(fill)
-                        .corner_radius(8)
-                        .inner_margin(egui::Margin::symmetric(10, 6));
-                    if activo {
-                        frame = frame
-                            .stroke(egui::Stroke::new(1.0_f32, p.border))
-                            .shadow(egui::Shadow {
-                                offset: [0, 1],
-                                blur: 4,
-                                spread: 0,
-                                color: Color32::from_black_alpha(if p.dark { 40 } else { 14 }),
-                            });
+                }
+                for (i, e) in est.iter().enumerate() {
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ALTO), egui::Sense::click());
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, e.verbo));
+                    let actual = e.estado == crate::riel::EstadoEstacion::Actual;
+                    let pintor = ui.painter();
+                    if actual {
+                        pintor.rect(rect, 10.0, p.card, egui::Stroke::new(1.0_f32, p.border), egui::StrokeKind::Inside);
+                    } else if resp.hovered() {
+                        pintor.rect_filled(rect, 10.0, if p.dark { Color32::from_white_alpha(10) } else { Color32::from_black_alpha(9) });
                     }
-                    let r = frame.show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            crate::iconos::icono(ui, icon, 17.0, txt_color);
-                            ui.label(RichText::new(label).size(13.5).color(txt_color).strong());
-                            if !badge.is_empty() {
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    egui::Frame::new()
-                                        .fill(if activo { p.accent_soft } else { p.border.gamma_multiply(0.6) })
-                                        .corner_radius(8)
-                                        .inner_margin(egui::Margin::symmetric(6, 1))
-                                        .show(ui, |ui| {
-                                            ui.label(RichText::new(badge).size(11.0).color(if activo { p.accent } else { p.text }).strong());
-                                        });
-                                });
-                            }
-                        });
-                    });
-                    if activo {
-                        // Barra de acento Fluent de 3 px al borde izquierdo del ítem activo.
-                        let bar = egui::Rect::from_min_max(
-                            egui::pos2(r.response.rect.left() + 1.5, r.response.rect.top() + 6.0),
-                            egui::pos2(r.response.rect.left() + 4.5, r.response.rect.bottom() - 6.0),
-                        );
-                        ui.painter().rect_filled(bar, 2.0, p.accent);
+                    let c = egui::pos2(x_nodo, rect.center().y);
+                    debug_assert!((c.y - centro(i).y).abs() < 0.5);
+                    match e.estado {
+                        crate::riel::EstadoEstacion::Hecha => {
+                            pintor.circle_filled(c, 13.0, p.accent);
+                            crate::iconos::pintar(pintor, egui::Rect::from_center_size(c, egui::vec2(15.0, 15.0)), Icono::Visto, if p.dark { p.nav } else { Color32::WHITE }, 2.2);
+                        }
+                        crate::riel::EstadoEstacion::Actual => {
+                            pintor.circle_filled(c, 13.0, p.hilo);
+                            pintor.text(c, egui::Align2::CENTER_CENTER, e.n.to_string(), egui::FontId::monospace(12.0), if p.dark { Color32::from_rgb(26, 19, 6) } else { Color32::WHITE });
+                        }
+                        crate::riel::EstadoEstacion::Pendiente => {
+                            pintor.circle_filled(c, 13.0, p.nav);
+                            pintor.circle_stroke(c, 12.5, egui::Stroke::new(1.4_f32, p.border.gamma_multiply(1.6)));
+                            pintor.text(c, egui::Align2::CENTER_CENTER, e.n.to_string(), egui::FontId::monospace(11.5), p.muted);
+                        }
                     }
-                    let resp = ui.interact(r.response.rect, egui::Id::new(("nav", label)), egui::Sense::click());
-                    if resp.hovered() && !activo {
-                        ui.painter().rect_filled(
-                            r.response.rect,
-                            8.0,
-                            if p.dark { Color32::from_white_alpha(12) } else { Color32::from_black_alpha(10) },
-                        );
+                    let x = rect.left() + 44.0;
+                    let tinta = if actual { p.text } else { p.nav_text };
+                    pintor.text(egui::pos2(x, rect.top() + 9.0), egui::Align2::LEFT_TOP, e.verbo, theme::fuerte(ui, 13.8), tinta);
+                    pintor.text(egui::pos2(x, rect.top() + 28.0), egui::Align2::LEFT_TOP, e.sub, egui::FontId::proportional(11.3), p.muted);
+                    if !e.pendiente.is_empty() {
+                        let color = if actual { if p.dark { p.hilo } else { p.amber } } else { p.muted };
+                        pintor.text(egui::pos2(rect.right() - 8.0, rect.top() + 11.0), egui::Align2::RIGHT_TOP, &e.pendiente, egui::FontId::monospace(10.5), color);
                     }
-                    if resp.clicked() && self.guardar_pendiente() { self.vista = v; }
-                    ui.add_space(2.0);
+                    if resp.on_hover_text(format!("{} · Ctrl+{}", e.sub, e.n)).clicked() {
+                        ir = Some(e.vista);
+                    }
+                }
+                ui.add_space(12.0);
+                seccion_riel(ui, p, "INFORMES DEL MES");
+                for (v, ico, label, atajo) in [(Vista::Meta4, Icono::Meta4, "Meta 4", "Ctrl+6"), (Vista::Residencia, Icono::Residencia, "Residencia", "Ctrl+7")] {
+                    if item_riel(ui, p, ico, label, atajo, self.vista == v).clicked() {
+                        ir = Some(v);
+                    }
+                }
+                ui.add_space(8.0);
+                seccion_riel(ui, p, "RESGUARDO");
+                if item_riel(ui, p, Icono::Anonimizador, "Anonimizador", "Ctrl+K", self.vista == Vista::Anonimizador).clicked() {
+                    ir = Some(Vista::Anonimizador);
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                    theme::shield_badge(ui, p.green, Icono::Escudo, "Solo lectura · CC fijo", p.dark);
+                    theme::shield_badge(ui, p.green, Icono::Escudo, "Modo seguro · Solo lectura · CC fijo", p.dark);
                     ui.add_space(6.0);
                     let (ico, t) = if self.cfg.tema_oscuro { (Icono::Sol, "Tema claro") } else { (Icono::Luna, "Tema oscuro") };
                     if theme::boton_tam(ui, p, ico, t, theme::Estilo::Secundario, Some(ui.available_width())).clicked() {
                         self.cfg.tema_oscuro = !self.cfg.tema_oscuro;
                         self.guardar_cfg();
                     }
+                    ui.add_space(4.0);
+                    for (v, ico, label, atajo) in [(Vista::Ajustes, Icono::Ajustes, "Ajustes", "Ctrl+9"), (Vista::Contactos, Icono::Contactos, "Contactos", "Ctrl+8")] {
+                        if item_riel(ui, p, ico, label, atajo, self.vista == v).clicked() {
+                            ir = Some(v);
+                        }
+                    }
                 });
             });
+        if let Some(v) = ir {
+            if self.guardar_pendiente() {
+                self.vista = v;
+            }
+        }
         if abrir_paleta {
             self.paleta_abierta = true;
             self.paleta_query.clear();
             self.paleta_sel = 0;
+        }
+    }
+
+    /// Inicio: en tres segundos, qué hay pendiente hoy y por dónde seguir.
+    fn v_inicio(&mut self, ui: &mut egui::Ui, p: &Pal) {
+        use chrono::{Datelike, Timelike};
+        let h = self.hechos();
+        let est = crate::riel::estaciones(&h, Vista::Inicio);
+        let ahora = chrono::Local::now();
+        let saludo = match ahora.hour() {
+            5..=11 => "Buenos días",
+            12..=19 => "Buenas tardes",
+            _ => "Buenas noches",
+        };
+        const DIAS: [&str; 7] = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"];
+        const MESES: [&str; 12] = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+        let fecha = format!("{} {} de {}", DIAS[ahora.weekday().num_days_from_monday() as usize], ahora.day(), MESES[ahora.month0() as usize]);
+        let mut ir: Option<Vista> = None;
+        egui::ScrollArea::vertical().id_salt("inicio").auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_max_width(ui.available_width().min(1180.0));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let ancho_texto = (ui.available_width() - 330.0).max(420.0);
+                ui.vertical(|ui| {
+                    ui.set_width(ancho_texto);
+                    ui.label(RichText::new(fecha.to_uppercase()).monospace().size(11.0).color(if p.dark { p.hilo } else { p.amber }));
+                    ui.label(RichText::new(saludo).font(theme::display(ui, 34.0)).color(p.text));
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(crate::riel::resumen(&h)).size(15.0).color(p.muted));
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if !h.hay_trabajo {
+                            if theme::boton(ui, p, Icono::Abrir, "Abrir Excel o ZIP…", theme::Estilo::Primario).clicked() {
+                                self.abrir_dialogo();
+                            }
+                            if theme::boton(ui, p, Icono::Descargar, "Descargar un paquete", theme::Estilo::Secundario).clicked() {
+                                ir = Some(Vista::Descargador);
+                            }
+                        } else {
+                            let sig = est.iter().find(|e| e.estado == crate::riel::EstadoEstacion::Actual).map(|e| (e.vista, e.verbo)).unwrap_or((Vista::Trabajo, "Revisar"));
+                            if theme::boton(ui, p, Icono::Siguiente, &format!("Seguir: {}", sig.1), theme::Estilo::Primario).clicked() {
+                                ir = Some(sig.0);
+                            }
+                            if theme::boton(ui, p, Icono::Abrir, "Abrir otro archivo…", theme::Estilo::Secundario).clicked() {
+                                self.abrir_dialogo();
+                            }
+                        }
+                    });
+                });
+                crate::arte::mostrar(ui, p, crate::arte::Arte::Portada, 300.0);
+            });
+            ui.add_space(18.0);
+            theme::seccion(ui, p, "Tu jornada");
+            ui.add_space(4.0);
+            ui.columns(5, |cols| {
+                for (i, e) in est.iter().enumerate() {
+                    let ui = &mut cols[i];
+                    let actual = e.estado == crate::riel::EstadoEstacion::Actual;
+                    let hecha = e.estado == crate::riel::EstadoEstacion::Hecha;
+                    let marco = theme::card(p).stroke(egui::Stroke::new(if actual { 1.6_f32 } else { 1.0_f32 }, if actual { p.hilo } else { p.border }));
+                    let r = marco
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.set_min_height(112.0);
+                            ui.horizontal(|ui| {
+                                crate::iconos::icono(ui, e.icono, 24.0, if hecha { p.accent } else if actual { if p.dark { p.hilo } else { p.amber } } else { p.muted });
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if hecha {
+                                        crate::iconos::icono(ui, Icono::Visto, 16.0, p.accent);
+                                    } else {
+                                        theme::keycap(ui, p, &format!("Ctrl+{}", e.n));
+                                    }
+                                });
+                            });
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(format!("{} · {}", e.n, e.verbo)).font(theme::fuerte(ui, 15.0)).color(p.text));
+                            ui.label(RichText::new(e.sub).size(12.0).color(p.muted));
+                            ui.add_space(4.0);
+                            let pend = if e.pendiente.is_empty() { if hecha { "hecho".to_string() } else { "sin pendientes".into() } } else { e.pendiente.clone() };
+                            ui.label(RichText::new(pend).monospace().size(11.5).color(if actual { if p.dark { p.hilo } else { p.amber } } else { p.muted }));
+                        })
+                        .response;
+                    let r = ui.interact(r.rect, egui::Id::new(("inicio_estacion", i)), egui::Sense::click());
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Ir a {}", e.verbo)));
+                    if r.clicked() {
+                        ir = Some(e.vista);
+                    }
+                }
+            });
+            ui.add_space(18.0);
+            ui.columns(2, |cols| {
+                {
+                    let ui = &mut cols[0];
+                    theme::seccion(ui, p, "Informes del mes y resguardo");
+                    ui.add_space(4.0);
+                    for (v, ico, t, d) in [
+                        (Vista::Meta4, Icono::Meta4, "Meta 4", "Informe mensual de metas desde los paquetes del Descargador."),
+                        (Vista::Residencia, Icono::Residencia, "Residencia", "Control mensual en tres pasos: importar, revisar y exportar."),
+                        (Vista::Anonimizador, Icono::Anonimizador, "Anonimizador", "Copias ficticias verificables, con el original intacto."),
+                    ] {
+                        let r = theme::card_subtle(p)
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    crate::iconos::icono(ui, ico, 22.0, p.accent);
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 1.0;
+                                        ui.label(RichText::new(t).font(theme::fuerte(ui, 14.0)).color(p.text));
+                                        ui.label(RichText::new(d).size(12.0).color(p.muted));
+                                    });
+                                });
+                            })
+                            .response;
+                        if ui.interact(r.rect, egui::Id::new(("inicio_informe", t)), egui::Sense::click()).clicked() {
+                            ir = Some(v);
+                        }
+                        ui.add_space(4.0);
+                    }
+                }
+                {
+                    let ui = &mut cols[1];
+                    theme::seccion(ui, p, "Modo seguro");
+                    ui.add_space(4.0);
+                    theme::card(p).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        for (ico, t) in [
+                            (Icono::Candado, "RUS y SATURNO quedan en solo lectura: Flow no escribe en ellos."),
+                            (Icono::Comunicar, "Outlook solo guarda borradores, con CC fijo ucc_concepcion@pjud.cl."),
+                            (Icono::Escudo, "Los datos no salen del equipo; las sesiones duran 60 días."),
+                            (Icono::Ojo, "Flow propone y explica; tú revisas y decides."),
+                        ] {
+                            theme::etiqueta(ui, ico, t, p.text, 13.0);
+                        }
+                    });
+                    ui.add_space(10.0);
+                    if !h.hay_trabajo {
+                        ui.label(RichText::new("¿Solo quieres probar? Usa un libro de ejemplo con datos ficticios:").color(p.muted).size(12.5));
+                        ui.horizontal_wrapped(|ui| {
+                            for m in Mode::ALL {
+                                if ui.button(format!("Ejemplo {}", m.label())).clicked() {
+                                    self.cargar_ejemplo(m);
+                                }
+                            }
+                        });
+                    }
+                }
+            });
+        });
+        if let Some(v) = ir {
+            if self.guardar_pendiente() {
+                self.vista = v;
+            }
         }
     }
 
@@ -4968,6 +5160,41 @@ impl App {
 
 use crate::productos::plantilla_usa;
 
+/// Marca DP2: cuadrado verde redondeado con la «F» y la onda blanca (mismo dibujo que el ícono del .exe).
+fn pintar_dp2(pintor: &egui::Painter, rect: egui::Rect) {
+    let k = rect.width() / 128.0;
+    let a = |x: f32, y: f32| egui::pos2(rect.left() + x * k, rect.top() + y * k);
+    let r = |x0: f32, y0: f32, x1: f32, y1: f32| egui::Rect::from_min_max(a(x0, y0), a(x1, y1));
+    pintor.rect_filled(r(4.0, 4.0, 124.0, 124.0), 26.0 * k, Color32::from_rgb(0x00, 0x6B, 0x4F));
+    for b in [r(38.0, 28.0, 56.0, 100.0), r(38.0, 28.0, 88.0, 44.0), r(56.0, 58.0, 84.0, 73.0)] {
+        pintor.rect_filled(b, 0.0, Color32::WHITE);
+    }
+    let onda = [a(70.0, 92.0), a(76.0, 83.0), a(81.0, 83.0), a(86.0, 89.0), a(91.0, 95.0), a(96.0, 95.0), a(101.0, 86.0)];
+    pintor.add(egui::Shape::line(onda.to_vec(), egui::Stroke::new(7.0 * k, Color32::WHITE)));
+}
+
+fn seccion_riel(ui: &mut egui::Ui, p: &Pal, t: &str) {
+    ui.label(RichText::new(t).monospace().size(10.5).color(p.muted));
+}
+
+/// Ítem secundario del riel (informes, resguardo, preferencias) con su atajo.
+fn item_riel(ui: &mut egui::Ui, p: &Pal, ico: Icono, label: &str, atajo: &str, activo: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    let pintor = ui.painter();
+    if activo {
+        pintor.rect(rect, 8.0, p.card, egui::Stroke::new(1.0_f32, p.border), egui::StrokeKind::Inside);
+        pintor.rect_filled(egui::Rect::from_min_max(rect.left_top() + egui::vec2(1.5, 7.0), rect.left_bottom() + egui::vec2(4.0, -7.0)), 2.0, p.accent);
+    } else if resp.hovered() {
+        pintor.rect_filled(rect, 8.0, if p.dark { Color32::from_white_alpha(10) } else { Color32::from_black_alpha(9) });
+    }
+    let tinta = if activo { p.nav_active_text } else { p.nav_text };
+    crate::iconos::pintar(pintor, egui::Rect::from_center_size(egui::pos2(rect.left() + 22.0, rect.center().y), egui::vec2(18.0, 18.0)), ico, tinta, 1.6);
+    pintor.text(egui::pos2(rect.left() + 44.0, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.5), tinta);
+    pintor.text(egui::pos2(rect.right() - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, atajo, egui::FontId::monospace(10.0), p.muted);
+    resp.on_hover_text(atajo)
+}
+
 fn texto_json(v: &serde_json::Value) -> String {
     v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())
 }
@@ -5700,6 +5927,33 @@ mod pruebas_interfaz {
         harness.run();
         assert_eq!(harness.state().vista, Vista::Descargador);
         assert!(!harness.state().paleta_abierta);
+    }
+
+    #[test]
+    fn ui_riel_cuenta_pendientes_y_navega() {
+        let (_candado, _perfil) = crate::prueba_entorno::perfil_aislado();
+        let mut app = App::new(None);
+        assert_eq!(app.vista, Vista::Inicio, "Flow abre en Inicio");
+        app.cargar_ejemplo(Mode::Cumplimiento);
+        let h = app.hechos();
+        assert!(h.hay_trabajo && h.por_revisar > 0, "el ejemplo deja casos por revisar: {}", h.por_revisar);
+        app.vista = Vista::Inicio;
+        let mut harness = interfaz(app);
+        harness.run();
+        let pendiente = format!("{} por revisar", h.por_revisar);
+        assert!(harness.query_all_by_label(&pendiente).count() >= 1, "Inicio muestra «{pendiente}»");
+        assert_eq!(harness.query_all_by_label_contains("Ir a ").filter(|n| ["Descargar", "Revisar", "Comunicar", "Resolver", "Cerrar"].iter().any(|v| n.label().as_deref() == Some(&format!("Ir a {v}")))).count(), 5);
+        harness.get_by_label("Comunicar").click();
+        harness.run();
+        assert_eq!(harness.state().vista, Vista::Correos);
+        harness.state_mut().vista = Vista::Inicio;
+        harness.run();
+        harness.get_by_label("Ir a Resolver").click();
+        harness.run();
+        assert_eq!(harness.state().vista, Vista::Resoluciones);
+        harness.press_key_modifiers(egui::Modifiers::COMMAND, egui::Key::Num1);
+        harness.run();
+        assert_eq!(harness.state().vista, Vista::Descargador, "Ctrl+1 sigue el orden del riel");
     }
 
     #[test]
