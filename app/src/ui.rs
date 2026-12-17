@@ -2383,9 +2383,9 @@ impl App {
         let mut abrir_revision = false;
         let mut actualizar_excel = false;
         let mut otro_excel = false;
+        theme::cabecera(ui, p, Some((2, "Revisar")), &format!("Trabajo · {}", modo.label()), "");
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("Trabajo · {}", modo.label())).size(20.0).strong().color(p.text));
-            ui.label(RichText::new(format!("{ms} ms{}", cruce.map(|c| format!(" · cruce «{c}»")).unwrap_or_default())).color(p.muted).size(12.0));
+            ui.label(RichText::new(format!("{total} filas · análisis en {ms} ms{}", cruce.map(|c| format!(" · cruce «{c}»")).unwrap_or_default())).color(p.muted).size(12.0));
             if let Some(ref est) = estado {
                 theme::shield_badge(ui, p.accent, Icono::Paquete, &format!("Paquete CSMP · {est}"), dark);
                 if ui.button("Revisión de bitácoras…").clicked() {
@@ -2513,29 +2513,65 @@ impl App {
         }
         ui.add_space(4.0);
         let revisables = total.saturating_sub(n_excluido);
-        let fraccion = if revisables == 0 { 0.0 } else { n_revisada as f32 / revisables as f32 };
         let mut nuevo_filtro: Option<Option<Estado>> = None;
+        let filtro_actual = self.filtro_estado;
+        let estados = [
+            (Estado::Revisada, n_revisada, p.green),
+            (Estado::Propuesta, n_propuesta, p.accent),
+            (Estado::Atencion, n_revisar, p.amber),
+            (Estado::SinObservacion, n_sin_obs, p.muted),
+            (Estado::Excluido, n_excluido, p.gray),
+        ];
+        let tramos: Vec<(&str, usize, egui::Color32, bool)> = estados.iter().map(|(e, n, c)| (e.rotulo(), *n, *c, filtro_actual == Some(*e))).collect();
+        if let Some(i) = theme::barra_estados(ui, p, &tramos) {
+            let e = estados[i].0;
+            nuevo_filtro = Some(if filtro_actual == Some(e) { None } else { Some(e) });
+        }
+        ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
-            let filtro_actual = self.filtro_estado;
-            for (label, n, color, est) in [
-                ("Registros", total, p.text, None),
-                ("Propuestas", n_propuesta, p.accent, Some(Estado::Propuesta)),
-                ("Para revisar", n_revisar, p.amber, Some(Estado::Atencion)),
-                ("Revisadas", n_revisada, p.green, Some(Estado::Revisada)),
-                ("Excluidos", n_excluido, p.gray, Some(Estado::Excluido)),
-                ("Sin observación", n_sin_obs, p.muted, Some(Estado::SinObservacion)),
-            ] {
-                let activo = filtro_actual == est;
-                if theme::kpi_pill(ui, p, label, n, color, activo).clicked() {
-                    nuevo_filtro = Some(if activo { None } else { est });
+            ui.spacing_mut().item_spacing.x = 2.0;
+            if theme::leyenda_estado(ui, p, "Todos", total, p.text, filtro_actual.is_none()).clicked() {
+                nuevo_filtro = Some(None);
+            }
+            for (e, n, c) in estados {
+                let activo = filtro_actual == Some(e);
+                if theme::leyenda_estado(ui, p, e.rotulo(), n, c, activo).clicked() {
+                    nuevo_filtro = Some(if activo { None } else { Some(e) });
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(format!("Revisión {n_revisada}/{revisables}")).size(12.0).strong().color(if n_revisada == revisables && revisables > 0 { p.green } else { p.muted }));
+                ui.label(RichText::new(format!("Visadas {n_revisada} de {revisables}")).font(theme::fuerte(ui, 12.5)).color(if n_revisada == revisables && revisables > 0 { p.green } else { p.muted }));
             });
         });
-        ui.add_space(2.0);
-        ui.add(egui::ProgressBar::new(fraccion).desired_height(5.0).fill(p.green));
+        ui.add_space(4.0);
+        let siguiente: Option<(&str, String, &str, Option<Estado>)> = if n_revisar > 0 {
+            Some(("decide las filas que piden tu criterio", format!("{n_revisar} filas sin observación automática segura: Flow explica por qué en cada una."), "Ver la primera", Some(Estado::Atencion)))
+        } else if n_propuesta > 0 {
+            Some(("visa las propuestas", format!("{n_propuesta} observaciones propuestas por las reglas esperan tu lectura."), "Ver la primera", Some(Estado::Propuesta)))
+        } else if revisables > 0 {
+            Some(("pasa a Comunicar", "Toda la revisión está visada: revisa los borradores de correo.".to_string(), "Ir a Correos", None))
+        } else {
+            None
+        };
+        if let Some((que, detalle, accion, filtro)) = siguiente {
+            if theme::siguiente_paso(ui, p, Icono::Siguiente, que, &detalle, accion) {
+                match filtro {
+                    Some(e) => {
+                        nuevo_filtro = Some(Some(e));
+                        let primera = self.work.as_ref().and_then(|w| w.registros.iter().position(|r| r.estado() == e));
+                        if let Some(i) = primera {
+                            self.sel = Some(i);
+                            self.desplazar_sel = true;
+                        }
+                    }
+                    None => {
+                        if self.guardar_pendiente() {
+                            self.vista = Vista::Correos;
+                        }
+                    }
+                }
+            }
+        }
         if let Some(f) = nuevo_filtro {
             self.filtro_estado = f;
         }
@@ -2743,18 +2779,18 @@ impl App {
                             cambio = true;
                         }
                     });
-                    row.col(|ui| theme::chip(ui, estado.label(), App::color_estado(p, estado), dark));
+                    row.col(|ui| theme::chip(ui, estado.rotulo(), App::color_estado(p, estado), dark));
                     row.col(|ui| {
                         ui.label(RichText::new(rit).monospace().size(12.5));
                     });
                     row.col(|ui| {
-                        ui.label(nombre);
+                        ui.label(RichText::new(nombre).font(theme::denso(ui, 13.5)));
                     });
                     row.col(|ui| {
-                        ui.label(RichText::new(prog).color(p.muted));
+                        ui.label(RichText::new(prog).font(theme::denso(ui, 13.0)).color(p.muted));
                     });
                     row.col(|ui| {
-                        ui.label(RichText::new(tribunal).size(12.5));
+                        ui.label(RichText::new(tribunal).font(theme::denso(ui, 12.5)));
                     });
                     row.col(|ui| {
                         ui.label(metric);
@@ -2766,7 +2802,7 @@ impl App {
                         if n_acc > 0 {
                             theme::etiqueta(ui, Icono::Comunicar, &n_acc.to_string(), p.accent, 12.0).on_hover_text("Genera correos o proyectos");
                         }
-                        let lbl = ui.label(RichText::new(obs).size(12.5));
+                        let lbl = ui.label(RichText::new(obs).font(theme::denso(ui, 12.5)));
                         if !obs_full.is_empty() {
                             lbl.on_hover_text(obs_full);
                         }
@@ -2845,7 +2881,7 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     let e = w.registros[i].estado();
-                    theme::chip(ui, e.label(), App::color_estado(p, e), dark);
+                    theme::chip(ui, e.rotulo(), App::color_estado(p, e), dark);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(RichText::new(format!("Fila {}", w.registros[i].fila_excel)).color(p.muted).size(11.5));
                     });
@@ -5954,6 +5990,31 @@ mod pruebas_interfaz {
         harness.press_key_modifiers(egui::Modifiers::COMMAND, egui::Key::Num1);
         harness.run();
         assert_eq!(harness.state().vista, Vista::Descargador, "Ctrl+1 sigue el orden del riel");
+    }
+
+    #[test]
+    fn ui_trabajo_leyenda_filtra_y_siguiente_paso_lleva_a_la_primera() {
+        let (_candado, _perfil) = crate::prueba_entorno::perfil_aislado();
+        let mut app = App::new(None);
+        app.cargar_ejemplo(Mode::Cumplimiento);
+        let conteos = app.work.as_ref().unwrap().conteos();
+        let n_criterio = *conteos.get(Estado::Atencion.label()).unwrap_or(&0);
+        assert!(n_criterio > 0, "el ejemplo trae filas que piden criterio");
+        let primera = app.work.as_ref().unwrap().registros.iter().position(|r| r.estado() == Estado::Atencion);
+        let mut harness = interfaz(app);
+        harness.run();
+        assert_eq!(harness.query_all_by_label("PASO 2 DE 5 · REVISAR").count(), 1);
+        harness.get_by_role_and_label(egui::accesskit::Role::Button, Estado::Atencion.rotulo()).click();
+        harness.run();
+        assert_eq!(harness.state().filtro_estado, Some(Estado::Atencion));
+        assert_eq!(harness.state_mut().filtrados().len(), n_criterio, "la leyenda deja solo las filas de su estado");
+        harness.get_by_role_and_label(egui::accesskit::Role::Button, "Todos").click();
+        harness.run();
+        assert_eq!(harness.state().filtro_estado, None);
+        harness.get_by_label("Ver la primera").click();
+        harness.run();
+        assert_eq!(harness.state().filtro_estado, Some(Estado::Atencion));
+        assert_eq!(harness.state().sel, primera);
     }
 
     #[test]

@@ -357,40 +357,70 @@ pub fn status_pill(ui: &mut Ui, dot_color: Color32, text: &str, p: &Pal, dark: b
         });
 }
 
-/// Píldora KPI interactiva en línea para filtros compactos de Trabajo (reemplaza tarjetas altas).
-pub fn kpi_pill(
-    ui: &mut Ui,
-    p: &Pal,
-    label: &str,
-    count: usize,
-    color: Color32,
-    active: bool,
-) -> egui::Response {
-    let fill = if active {
-        if p.dark { color.gamma_multiply(0.26) } else { color.gamma_multiply(0.13) }
-    } else {
-        p.card
-    };
-    let stroke = if active {
-        Stroke::new(1.5_f32, color)
-    } else {
-        Stroke::new(1.0_f32, p.border)
-    };
+/// Ítem de la leyenda de estados: punto de color, conteo y rótulo; pulsable para filtrar. Su rótulo accesible
+/// es `rotulo`.
+pub fn leyenda_estado(ui: &mut Ui, p: &Pal, rotulo: &str, n: usize, color: Color32, activo: bool) -> egui::Response {
+    let fill = if activo { fondo_chip(color, p.dark) } else { Color32::TRANSPARENT };
+    let stroke = if activo { Stroke::new(1.2_f32, color) } else { Stroke::new(1.0_f32, Color32::TRANSPARENT) };
     let resp = Frame::new()
         .fill(fill)
         .stroke(stroke)
-        .corner_radius(CornerRadius::same(15))
-        .inner_margin(Margin::symmetric(11, 5))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(8, 3))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
-                ui.label(RichText::new("●").size(8.5).color(color));
-                ui.label(RichText::new(count.to_string()).size(13.5).strong().color(if active { color } else { p.text }));
-                ui.label(RichText::new(label).size(12.5).color(if active { p.text } else { p.muted }));
+                let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                ui.painter().circle_filled(r.center(), 4.0, color);
+                ui.label(RichText::new(n.to_string()).font(fuerte(ui, 13.5)).color(p.text));
+                ui.label(RichText::new(rotulo).size(12.5).color(if activo { p.text } else { p.muted }));
             });
         })
         .response;
-    ui.interact(resp.rect, egui::Id::new(("kpi_pill", label)), egui::Sense::click())
+    let r = ui.interact(resp.rect, egui::Id::new(("leyenda_estado", rotulo)), egui::Sense::click());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, rotulo));
+    if r.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    r
+}
+
+/// Barra segmentada: un tramo por estado, proporcional a su conteo. Cada tramo filtra al pulsarlo; devuelve el
+/// índice pulsado. Los tramos en cero no se dibujan.
+pub fn barra_estados(ui: &mut Ui, p: &Pal, tramos: &[(&str, usize, Color32, bool)]) -> Option<usize> {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 10.0), egui::Sense::hover());
+    let pintor = ui.painter().clone();
+    pintor.rect_filled(rect, CornerRadius::same(5), p.border.gamma_multiply(0.6));
+    let suma: usize = tramos.iter().map(|t| t.1).sum();
+    if suma == 0 {
+        return None;
+    }
+    let primero = tramos.iter().position(|t| t.1 > 0);
+    let ultimo = tramos.iter().rposition(|t| t.1 > 0);
+    let hay_activo = tramos.iter().any(|t| t.3);
+    let mut x = rect.left();
+    let mut pulsado = None;
+    for (i, (rotulo, n, color, activo)) in tramos.iter().enumerate() {
+        if *n == 0 {
+            continue;
+        }
+        let w = rect.width() * *n as f32 / suma as f32;
+        let r = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(w, rect.height()));
+        x += w;
+        let resp = ui.interact(r, egui::Id::new(("barra_estados", i)), egui::Sense::click()).on_hover_text(format!("{n} · {rotulo}"));
+        let izq = if Some(i) == primero { 5 } else { 0 };
+        let der = if Some(i) == ultimo { 5 } else { 0 };
+        let radio = CornerRadius { nw: izq, sw: izq, ne: der, se: der };
+        let c = if hay_activo && !activo && !resp.hovered() { color.gamma_multiply(0.35) } else { *color };
+        pintor.rect_filled(r, radio, c);
+        if Some(i) != ultimo {
+            pintor.vline(r.right(), r.y_range(), Stroke::new(1.5_f32, p.bg));
+        }
+        if resp.clicked() {
+            pulsado = Some(i);
+        }
+    }
+    pulsado
 }
 
 pub fn segmented_tab<V: PartialEq>(ui: &mut Ui, current: &mut V, value: V, label: &str, p: &Pal) -> egui::Response {

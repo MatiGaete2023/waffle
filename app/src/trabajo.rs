@@ -140,6 +140,15 @@ impl Estado {
             Estado::SinObservacion => "Sin observación",
         }
     }
+
+    /// Rótulo de los chips y la leyenda. `label()` sigue siendo la clave de `conteos()` y de las exportaciones.
+    pub fn rotulo(self) -> &'static str {
+        match self {
+            Estado::Atencion => "Tu criterio",
+            Estado::Revisada => "Visada",
+            otro => otro.label(),
+        }
+    }
 }
 
 /// Lo editable de una fila antes de una edición masiva o una anulación de origen (`record_edits.undo`).
