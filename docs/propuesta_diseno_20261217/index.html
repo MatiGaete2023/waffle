@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flow · Propuesta de rediseño: del formulario al trámite</title>
+<meta name="claude:search" content="Informe de propuesta de rediseño visual y didáctico para Flow, una aplicación de escritorio de gestión de nóminas. Compara capturas reales antes y después con un deslizador, presenta paleta, tipografía, maquetas de pantallas nuevas y un plan por fases. Estilo violeta y dorado con barra lateral oscura de pasos cosidos.">
+<style>
+@font-face{font-family:Archivo;src:url(fonts/Archivo-latin.woff2) format("woff2");font-weight:100 900;font-stretch:62% 125%;font-display:swap}
+@font-face{font-family:JBM;src:url(fonts/JetBrainsMono-latin.woff2) format("woff2");font-weight:100 800;font-display:swap}
+:root{color-scheme:light;
+  --papel:#F3F2F7;--hoja:#fff;--borde:#E3E0EC;--tinta:#1D1A2B;--grafito:#5E5A70;
+  --violeta:#5A32C0;--lila:#ECE6FB;--noche:#1A1530;--noche-txt:#D9D3EE;--hilo:#E8B64C;
+  --visado:#0B7A52;--visado-s:#E2F3EC;--plazo:#9A5B00;--plazo-s:#FBF0DC;--reparo:#B3261E;--reparo-s:#FBE7E5;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:24px}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+body{margin:0;font-family:Archivo,system-ui,sans-serif;font-size:17px;line-height:1.55;color:var(--tinta);background:var(--papel)}
+a{color:var(--violeta)}
+:focus-visible{outline:3px solid var(--hilo);outline-offset:2px}
+code,.mono{font-family:JBM,ui-monospace,monospace;font-size:.84em}
+code{background:#EAE7F2;border-radius:4px;padding:1px 5px}
+img{max-width:100%;display:block}
+
+/* Riel del informe: el mismo hilo que se propone para Flow */
+.marco{display:grid;grid-template-columns:260px minmax(0,1fr)}
+.riel{position:sticky;top:0;height:100vh;background:var(--noche);color:var(--noche-txt);padding:30px 22px;display:flex;flex-direction:column}
+.riel .marca{font-stretch:125%;font-weight:800;font-size:26px;color:#fff;letter-spacing:-.01em}
+.riel .marca span{font-size:12px;color:var(--hilo);font-stretch:100%;font-weight:600;margin-left:6px;letter-spacing:.06em}
+.riel .lema{font-size:13px;opacity:.7;margin:2px 0 28px}
+.riel ol{list-style:none;margin:0;padding:0;counter-reset:e}
+.riel li{position:relative;padding:0 0 18px 40px;counter-increment:e}
+.riel li::before{content:counter(e);position:absolute;left:0;top:0;width:26px;height:26px;border-radius:50%;border:1.5px solid rgba(217,211,238,.45);display:grid;place-items:center;font-size:11px;font-stretch:125%;font-weight:800}
+.riel li::after{content:"";position:absolute;left:12px;top:30px;bottom:2px;border-left:2px dashed rgba(232,182,76,.45)}
+.riel li:last-child::after{display:none}
+.riel li.visto::before{background:var(--hilo);border-color:var(--hilo);color:var(--noche)}
+.riel li.visto::after{border-left-style:solid;border-color:var(--hilo)}
+.riel a{color:var(--noche-txt);text-decoration:none;font-weight:600;font-size:15px;display:block;line-height:26px}
+.riel a:hover{color:#fff}
+.riel small{display:block;font-size:12px;opacity:.6;line-height:1.3}
+.riel .pie{margin-top:auto;font-size:12px;opacity:.6;line-height:1.5}
+
+main{padding:0 56px 80px;max-width:1240px;min-width:0}
+.firma pre{overflow-x:auto;max-width:100%}
+section{padding-top:64px}
+.kick{font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--violeta);font-weight:700}
+h1{font-stretch:125%;font-weight:800;letter-spacing:-.02em;font-size:clamp(40px,6vw,76px);line-height:.98;margin:10px 0 18px}
+h2{font-stretch:125%;font-weight:800;letter-spacing:-.015em;font-size:clamp(28px,3.4vw,40px);line-height:1.05;margin:8px 0 14px}
+h3{font-size:19px;margin:0 0 6px;font-weight:700}
+.lead{font-size:21px;line-height:1.5;max-width:860px;color:#38344A}
+.muted{color:var(--grafito)}
+p{max-width:820px}
+
+/* Comparador antes/después */
+.comp{position:relative;border-radius:14px;overflow:hidden;border:1px solid var(--borde);background:#fff;box-shadow:0 18px 50px -24px rgba(26,21,48,.45);aspect-ratio:1440/900}
+.comp img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.comp .despues{clip-path:inset(0 0 0 var(--x,50%))}
+.comp .linea{position:absolute;top:0;bottom:0;left:var(--x,50%);width:3px;margin-left:-1.5px;background:var(--hilo);pointer-events:none}
+.comp .linea::after{content:"⟷";position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:42px;height:42px;border-radius:50%;background:var(--hilo);color:var(--noche);display:grid;place-items:center;font-weight:800;font-size:18px}
+.comp input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:ew-resize;margin:0}
+.comp input:focus-visible+.linea{box-shadow:0 0 0 4px rgba(232,182,76,.4)}
+.comp .et{position:absolute;top:12px;padding:4px 10px;border-radius:20px;font-size:12px;font-weight:700;pointer-events:none}
+.comp .et.a{left:12px;background:rgba(29,26,43,.82);color:#fff}
+.comp .et.d{right:12px;background:var(--violeta);color:#fff}
+figcaption{font-size:14px;color:var(--grafito);margin-top:10px;max-width:900px}
+
+/* Resumen epistemológico */
+.niveles{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:22px}
+.nivel{background:var(--hoja);border:1px solid var(--borde);border-radius:14px;padding:18px 20px}
+.nivel b.n{font-family:JBM,monospace;font-size:12px;padding:2px 8px;border-radius:12px;display:inline-block;margin-bottom:8px}
+.n1 b.n{background:var(--visado-s);color:var(--visado)}.n2 b.n{background:var(--plazo-s);color:var(--plazo)}.n3 b.n{background:var(--lila);color:var(--violeta)}
+.nivel ul{margin:0;padding-left:18px;font-size:15px}.nivel li{margin-bottom:6px}
+
+/* Diagnóstico */
+.dos{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:18px 0}
+.dos figure,.galeria figure{margin:0}
+.dos img,.galeria img,.maq img{border-radius:10px;border:1px solid var(--borde)}
+.hallazgos{display:grid;grid-template-columns:repeat(2,1fr);gap:12px 28px;margin-top:20px;padding:0;list-style:none}
+.hallazgos li{border-top:2px solid var(--tinta);padding-top:10px}
+.hallazgos b{display:block;font-size:17px}
+.hallazgos span{font-size:15px;color:var(--grafito)}
+
+/* Sistema */
+.paleta{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:18px 0}
+.sw{border-radius:12px;overflow:hidden;border:1px solid var(--borde);background:var(--hoja)}
+.sw i{display:block;height:72px}
+.sw div{padding:10px 12px;font-size:13.5px;line-height:1.35}
+.sw b{display:block;font-size:15px}
+.tipos{display:grid;grid-template-columns:1.3fr 1fr;gap:16px;margin-top:10px}
+.esp{background:var(--hoja);border:1px solid var(--borde);border-radius:14px;padding:20px 22px}
+.esp .x{font-stretch:125%;font-weight:800;font-size:46px;line-height:1;letter-spacing:-.02em}
+.esp .c{font-stretch:87.5%;font-size:17px}
+.esp .rol{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--grafito);margin:14px 0 4px;font-weight:600}
+.esp .rol:first-child{margin-top:0}
+
+/* Firma explicada */
+.firma{display:grid;grid-template-columns:300px 1fr;gap:28px;align-items:start;background:var(--noche);color:var(--noche-txt);border-radius:18px;padding:28px;margin-top:20px}
+.firma pre{margin:0;font-family:JBM,monospace;font-size:13px;line-height:1.5;color:var(--noche-txt)}
+.firma pre .h{color:var(--hilo)}
+.firma h3{color:#fff}
+.firma p{color:var(--noche-txt)}
+
+/* Galería egui */
+.galeria{display:grid;grid-template-columns:repeat(2,1fr);gap:18px;margin-top:18px}
+.galeria .ancha{grid-column:1/-1}
+.cambios{columns:2;column-gap:32px;font-size:15px;padding-left:18px}
+.cambios li{margin-bottom:6px;break-inside:avoid}
+
+/* Maquetas */
+.maq{display:grid;grid-template-columns:minmax(0,1.9fr) minmax(0,1fr);gap:24px;align-items:start;margin-top:34px}
+.maq .txt h3{font-stretch:112%;font-size:22px}
+.maq .txt ul{padding-left:18px;font-size:15.5px;margin:8px 0 0}
+.maq .txt li{margin-bottom:7px}
+.tag{display:inline-block;font-size:12px;font-weight:700;border-radius:20px;padding:2px 10px;margin-bottom:8px}
+.t-real{background:var(--visado-s);color:var(--visado)}.t-maq{background:var(--lila);color:var(--violeta)}
+
+/* Piezas didácticas */
+.piezas{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-top:18px}
+.pz{background:var(--hoja);border:1px solid var(--borde);border-radius:14px;padding:14px 15px;display:flex;flex-direction:column}
+.pz p{flex:1}
+.pz h3{font-size:16.5px}
+.pz p{font-size:14.5px;color:var(--grafito);margin:0}
+.pz .de{font-size:12.5px;margin-top:8px;color:var(--violeta);font-weight:600}
+
+/* Plan */
+.fases{list-style:none;padding:0;margin:18px 0 0}
+.fases li{display:grid;grid-template-columns:150px 1fr 140px;gap:18px;padding:16px 0;border-top:1px solid var(--borde);align-items:start}
+.fases b.f{font-stretch:125%;font-weight:800;font-size:18px}
+.fases .esf{font-size:14px;text-align:right}
+.fases .esf b{display:block;font-size:16px}
+.fases p{margin:0;font-size:15.5px}
+.fases .arch{font-size:13px;color:var(--grafito);margin-top:4px}
+.riesgos{margin-top:22px;background:var(--plazo-s);border-radius:14px;padding:16px 20px;font-size:15.5px}
+.riesgos ul{margin:6px 0 0;padding-left:18px}
+
+.checks{list-style:none;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:8px 24px;font-size:15.5px}
+.checks li::before{content:"✓";color:var(--visado);font-weight:800;margin-right:8px}
+.decide{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:16px}
+.decide div{background:var(--hoja);border:2px solid var(--violeta);border-radius:14px;padding:16px 18px;font-size:15.5px}
+.decide b{display:block;font-stretch:112%;font-size:17px;margin-bottom:4px}
+footer.pie{margin-top:60px;padding-top:18px;border-top:1px solid var(--borde);font-size:13.5px;color:var(--grafito)}
+
+@media (max-width:1100px){
+  .marco{grid-template-columns:1fr}
+  .riel{position:static;height:auto;padding:20px}
+  .riel ol{display:none}.riel .pie{display:none}.riel .lema{margin-bottom:0}
+  main{padding:0 20px 60px}
+  .niveles,.dos,.galeria,.maq,.piezas,.decide,.tipos,.firma{grid-template-columns:1fr}
+  .paleta,.piezas{grid-template-columns:repeat(2,1fr)}
+  .hallazgos,.checks{grid-template-columns:1fr}
+  .cambios{columns:1}
+  .fases li{grid-template-columns:1fr}.fases .esf{text-align:left}
+}
+</style>
+</head>
+<body>
+<div class="marco">
+<nav class="riel" aria-label="Secciones del informe">
+  <div class="marca">Flow<span>CSMP</span></div>
+  <div class="lema">Propuesta de rediseño · 17-dic-2026</div>
+  <ol>
+    <li><a href="#tesis">La tesis</a><small>Antes y después, en vivo</small></li>
+    <li><a href="#diagnostico">Diagnóstico</a><small>Qué falla hoy</small></li>
+    <li><a href="#concepto">Concepto</a><small>El riel cosido</small></li>
+    <li><a href="#fase1">Fase 1 · real</a><small>Prototipo en egui</small></li>
+    <li><a href="#fase2">Fase 2 · didáctica</a><small>Cuatro pantallas nuevas</small></li>
+    <li><a href="#piezas">Piezas didácticas</a><small>El catálogo</small></li>
+    <li><a href="#plan">Plan y riesgos</a><small>Cómo llegar</small></li>
+    <li><a href="#decidir">Para decidir</a><small>Tres preguntas</small></li>
+  </ol>
+  <div class="pie">Todas las imágenes usan el ejemplo ficticio de Flow. Ningún dato real.</div>
+</nav>
+
+<main>
+<!-- ═════════ TESIS ═════════ -->
+<section id="tesis" style="padding-top:56px">
+  <div class="kick">Propuesta de diseño · Flow CSMP</div>
+  <h1>Del formulario<br>al trámite.</h1>
+  <p class="lead">Flow ya hace bien el trabajo; la interfaz no lo cuenta. Esta propuesta ordena la aplicación según el trámite real (descargar, revisar, comunicar, resolver, informar), explica en palabras por qué cada fila dice lo que dice y deja a la vista las garantías que hoy están en letra chica.</p>
+  <figure style="margin:30px 0 0">
+    <div class="comp" style="--x:50%">
+      <img src="img/antes-trabajo.webp" alt="Vista Trabajo actual: barra lateral azul marino, seis tarjetas de conteo iguales y tabla.">
+      <img class="despues" src="img/egui-trabajo.webp" alt="Vista Trabajo con la propuesta: riel violeta con cinco pasos cosidos por un hilo dorado, barra de avance segmentada y aviso de siguiente paso.">
+      <input type="range" min="0" max="100" value="50" aria-label="Deslizar para comparar la vista Trabajo actual con la propuesta">
+      <div class="linea"></div>
+      <span class="et a">Hoy</span><span class="et d">Propuesta · Fase 1</span>
+    </div>
+    <figcaption>Arrastra la línea dorada (o usa las flechas del teclado). <b>Las dos son capturas reales del ejecutable <code>flow_rust</code></b> compilado del commit <code>d2c245e</code>, con el ejemplo ficticio «Espera» de 18 filas. A la derecha, el mismo programa con el parche de Fase 1 aplicado.</figcaption>
+  </figure>
+
+  <div class="niveles">
+    <div class="nivel n1"><b class="n">N1 · Hechos</b><ul>
+      <li>Capturé 6 vistas del binario actual y 6 del prototipo, en Linux con Xvfb.</li>
+      <li>El prototipo de Fase 1 compila y corre: +217/−74 líneas en <code>theme.rs</code>, <code>ui.rs</code> y <code>main.rs</code>. No toca reglas, motor ni textos.</li>
+      <li>13 de 14 pares de color cumplen AA (≥ 4,5:1). El gris de «Excluido» sobre su fondo da 3,37:1: corregido abajo.</li>
+      <li>El azul actual <code>#2563EB</code> es exactamente el <code>blue-600</code> de Tailwind: el color por omisión de miles de aplicaciones.</li>
+    </ul></div>
+    <div class="nivel n2"><b class="n">N2 · Inferencias</b><ul>
+      <li>El riel responde «¿qué hago ahora?» sin abrir la ayuda. <em>Supuesto:</em> el orden de las cinco estaciones es el del trabajo diario. Hay que confirmarlo contigo.</li>
+      <li>Archivo SemiCondensed en tablas reduce los truncados («Sofía Ejemplo …»). <em>Verificable:</em> contar celdas con «…» antes y después.</li>
+    </ul></div>
+    <div class="nivel n3"><b class="n">N3 · Especulación</b><ul>
+      <li>El recorrido con ejemplo ficticio acortaría la formación de personal nuevo. Sin datos.</li>
+      <li>El «tiempo estimado» del Descargador exige mediciones reales; el «≈ 6 min» de la maqueta es ilustrativo.</li>
+    </ul></div>
+  </div>
+</section>
+
+<!-- ═════════ DIAGNÓSTICO ═════════ -->
+<section id="diagnostico">
+  <div class="kick">1 · Diagnóstico</div>
+  <h2>Funciona, pero no orienta.</h2>
+  <p>Las capturas actuales muestran una aplicación ordenada y completa. El problema no es de capacidad: es de jerarquía. Todo pesa lo mismo y nada dice qué viene después.</p>
+  <div class="dos">
+    <figure><a href="img/antes-correos.webp"><img src="img/antes-correos.webp" alt="Vista Correos actual con seis borradores marcados Falta destinatario." loading="lazy"></a><figcaption>Correos hoy: seis avisos «Falta destinatario» en ámbar chico, sin un botón para resolverlos.</figcaption></figure>
+    <figure><a href="img/antes-descargador.webp"><img src="img/antes-descargador.webp" alt="Vista Descargador actual: formulario largo con listas desplegables e instrucciones en texto." loading="lazy"></a><figcaption>Descargador hoy: un formulario largo; las instrucciones viven en párrafos de 12 px.</figcaption></figure>
+  </div>
+  <ul class="hallazgos">
+    <li><b>Todo pesa lo mismo</b><span>Seis tarjetas de conteo idénticas: «0 Revisadas» compite con «18 Registros».</span></li>
+    <li><b>Informa el avance, no la acción</b><span>«Revisión: 0/15» dice cuánto falta, no qué fila tomar ni por qué.</span></li>
+    <li><b>Las reglas se explican en código</b><span>El inspector muestra <code>ESPERA.E04_RESOLUCION_RECIENTE</code>: exacto para quien programa, opaco para quien revisa.</span></li>
+    <li><b>Bloqueos sin salida</b><span>Un borrador sin destinatario no se puede guardar, pero la pantalla no ofrece cómo completarlo.</span></li>
+    <li><b>Garantías escondidas</b><span>«No envía correos ni escribe en RUS» aparece en 11 px gris al pie del menú. Es la promesa central de la herramienta.</span></li>
+    <li><b>Texto truncado</b><span>Con 1440 px de ancho, nombres y programas se cortan («PRM Fictici…»).</span></li>
+    <li><b>Identidad genérica</b><span>Azul Tailwind sobre azul marino: se confunde con cualquier panel de administración.</span></li>
+    <li><b>Menú por herramienta, no por tarea</b><span>Ya existe «1. Captura / 2. Gestión CSMP», pero no muestra estado: no sabes qué paso terminaste.</span></li>
+  </ul>
+</section>
+
+<!-- ═════════ CONCEPTO ═════════ -->
+<section id="concepto">
+  <div class="kick">2 · Concepto</div>
+  <h2>El riel cosido.</h2>
+  <p>Un expediente se cose: el hilo une las fojas y les da orden. El trabajo CSMP tiene un orden igual de firme, y la propuesta lo convierte en el eje de la aplicación. La barra lateral deja de ser un menú y pasa a ser un <b>riel de cinco estaciones</b> unidas por un hilo dorado. Cada estación muestra lo que queda pendiente; cuando una termina, su tramo de hilo se llena.</p>
+
+  <div class="firma">
+<pre><span class="h">●</span> 1 Descargar      ✓
+<span class="h">│</span>   Desde SITFA
+<span class="h">│</span>
+<span class="h">●</span> 2 Revisar   13 por revisar
+<span class="h">┆</span>   Nómina y observaciones
+<span class="h">┆</span>
+○ 3 Comunicar  2 bloqueados
+<span class="h">┆</span>   Borradores de correo
+○ 4 Resolver
+<span class="h">┆</span>   Proyectos Word
+○ 5 Informar
+    Resultados · Meta 4
+──────────────
+HERRAMIENTAS (fuera del riel)
+┌ GARANTÍAS ─────────┐
+│ Solo lee RUS y SAT. │
+│ Correos en borrador │
+│ CC fijo a la UCC    │
+└─────────────────────┘</pre>
+    <div>
+      <h3>Por qué es la firma</h3>
+      <p>Es el único elemento audaz del sistema, y no es decorativo: responde tres preguntas en todo momento. <b>Dónde estoy</b> (estación dorada), <b>qué falta</b> (conteo junto al verbo) y <b>qué ya cerré</b> (hilo lleno y visto verde).</p>
+      <p>La numeración es legítima porque el contenido es una secuencia real. Contactos, Anonimizador y Ajustes quedan fuera porque no son pasos. Meta 4 pasa a «Informar», junto a Resultados, porque produce un informe a partir de lotes ya descargados.</p>
+      <p>Las garantías salen del pie gris y pasan a un recuadro con borde dorado, siempre visible. Son la razón por la que el personal puede confiar en la herramienta.</p>
+    </div>
+  </div>
+
+  <h3 style="margin-top:34px">Paleta</h3>
+  <p class="muted" style="margin-top:0">El violeta toma como referencia la tinta de timbre de las oficinas públicas; el dorado, el hilo del expediente. Ninguno imita la identidad de una institución.</p>
+  <div class="paleta">
+    <div class="sw"><i style="background:#1A1530"></i><div><b>Noche</b><span class="mono">#1A1530</span><br>Fondo del riel</div></div>
+    <div class="sw"><i style="background:#5A32C0"></i><div><b>Violeta tinta</b><span class="mono">#5A32C0</span><br>Acción principal · 7,9:1</div></div>
+    <div class="sw"><i style="background:#E8B64C"></i><div><b>Hilo</b><span class="mono">#E8B64C</span><br>Solo el riel · 9,4:1 sobre noche</div></div>
+    <div class="sw"><i style="background:#F3F2F7"></i><div><b>Papel</b><span class="mono">#F3F2F7</span><br>Fondo de trabajo</div></div>
+    <div class="sw"><i style="background:#1D1A2B"></i><div><b>Tinta</b><span class="mono">#1D1A2B</span><br>Texto · 15,3:1</div></div>
+    <div class="sw"><i style="background:#0B7A52"></i><div><b>Visado</b><span class="mono">#0B7A52</span><br>Revisada, listo · 5,4:1</div></div>
+    <div class="sw"><i style="background:#9A5B00"></i><div><b>Plazo</b><span class="mono">#9A5B00</span><br>Tu criterio, bloqueos · 5,4:1</div></div>
+    <div class="sw"><i style="background:#B3261E"></i><div><b>Reparo</b><span class="mono">#B3261E</span><br>Errores · 6,5:1</div></div>
+  </div>
+  <p class="muted" style="font-size:14.5px">Corrección pendiente (N1): el texto gris <code>#827E92</code> del chip «Excluido» sobre <code>#EEEDF2</code> da 3,37:1. Usar <code>#5E5A70</code> (grafito), que sube a ≈ 5,3:1. La prueba <code>pruebas_contraste::cinco_pares_aa_sin_redondear</code> de <code>theme.rs</code> sigue aplicando a los colores que ya revisa.</p>
+
+  <h3 style="margin-top:28px">Tipografía</h3>
+  <div class="tipos">
+    <div class="esp">
+      <div class="rol">Títulos · Archivo Expanded 800</div>
+      <div class="x">Revisar · Espera</div>
+      <div class="rol">Cuerpo · Archivo 400 / 600</div>
+      <div>Isidora PIE: Medida revisada. Ingreso efectivo el 2 de diciembre de 2026.</div>
+      <div class="rol">Tablas · Archivo SemiCondensed</div>
+      <div class="c">Florencia Ejemplo Nueve · FAE Ficticio Sur · TOMÉ · 14 días</div>
+      <div class="rol">RIT, RUT y códigos · JetBrains Mono</div>
+      <div class="mono" style="font-size:16px">X-102-2099 · 22.222.222-2 · ESPERA.E02</div>
+    </div>
+    <div class="esp">
+      <h3>Una familia, tres anchos</h3>
+      <p style="font-size:15.5px">Archivo es de Omnibus-Type (Argentina), con licencia OFL. Su eje de ancho resuelve dos problemas con una sola familia: la versión expandida da carácter a los títulos y la semicondensada hace caber más texto en las tablas sin bajar el tamaño.</p>
+      <p style="font-size:15.5px;margin-bottom:0"><b>Restricción de egui (N1):</b> egui no interpola fuentes variables. El prototipo usa cuatro instancias estáticas TTF (≈ 110 KB cada una), que en la versión final van incrustadas en el <code>.exe</code> con <code>include_bytes!</code>.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ═════════ FASE 1 ═════════ -->
+<section id="fase1">
+  <div class="kick">3 · Fase 1 · Prototipo real</div>
+  <h2>Ya corre en Flow.</h2>
+  <p>Para no entregar solo dibujos, apliqué el tema, el riel y la nueva cabecera de Trabajo sobre el código actual de <code>app/</code>, compilé y capturé con el modo <code>--screenshot</code> que ya usa la CI. Después revertí el código: la propuesta no modifica la aplicación. El parche queda en <a href="prototipo_riel_fase1.patch"><code>prototipo_riel_fase1.patch</code></a>.</p>
+
+  <figure style="margin:22px 0 0">
+    <div class="comp" style="--x:50%">
+      <img src="img/antes-correos.webp" alt="Vista Correos actual." loading="lazy">
+      <img class="despues" src="img/egui-correos.webp" alt="Vista Correos con el riel: el paso 3 Comunicar aparece activo con 6 borradores." loading="lazy">
+      <input type="range" min="0" max="100" value="50" aria-label="Deslizar para comparar la vista Correos actual con la propuesta">
+      <div class="linea"></div>
+      <span class="et a">Hoy</span><span class="et d">Fase 1</span>
+    </div>
+    <figcaption>Correos: el riel marca «Descargar» terminado (hay nómina abierta), «Revisar» con 15 pendientes y «Comunicar» activo con 6 borradores. Captura real.</figcaption>
+  </figure>
+
+  <div class="galeria">
+    <figure><a href="img/egui-trabajo-oscuro.webp"><img src="img/egui-trabajo-oscuro.webp" alt="Vista Trabajo en tema oscuro con el riel y la barra segmentada." loading="lazy"></a><figcaption><span class="tag t-real">Captura real</span> Tema oscuro: el violeta sube a <code>#A58BFF</code> para texto y el hilo conserva su dorado.</figcaption></figure>
+    <figure><a href="img/egui-resoluciones.webp"><img src="img/egui-resoluciones.webp" alt="Vista Resoluciones con el paso 4 Resolver activo y 3 proyectos." loading="lazy"></a><figcaption><span class="tag t-real">Captura real</span> Resoluciones: estación 4 con «3 proyectos». El título usa Archivo Expanded.</figcaption></figure>
+    <figure class="ancha"><a href="img/egui-descargador.webp"><img src="img/egui-descargador.webp" alt="Vista Descargador con el paso 1 activo." loading="lazy"></a><figcaption><span class="tag t-real">Captura real</span> Descargador con el nuevo tema. La estructura del formulario no cambia en Fase 1; su rediseño es la maqueta M4.</figcaption></figure>
+  </div>
+
+  <h3 style="margin-top:26px">Qué cambia en el código</h3>
+  <ul class="cambios">
+    <li><code>theme.rs</code>: paleta nueva en <code>Pal</code> más el campo <code>hilo</code>; <code>instalar_fuentes()</code> con familias <code>display</code>, <code>fuerte</code> y <code>denso</code>.</li>
+    <li><code>theme::titulo</code> usa Archivo Expanded: todas las vistas que ya lo llaman heredan el cambio.</li>
+    <li><code>ui.rs::nav</code>: riel de cinco estaciones con nodos dibujados, puntadas del hilo y conteos (<em>por revisar</em>, <em>borradores</em>, <em>proyectos</em>).</li>
+    <li><code>ui.rs::v_trabajo</code>: «Paso 2 de 5», barra segmentada por estado y aviso «Siguiente paso» que filtra las filas que necesitan criterio.</li>
+    <li><code>main.rs</code>: una línea que instala las fuentes al crear la ventana (si se instalan en el primer cuadro, egui falla porque la familia aún no existe).</li>
+    <li>Pendientes del prototipo: espaciado del recuadro de garantías, ruta absoluta de las fuentes (pasa a <code>include_bytes!</code>) y el glifo ✓, que Archivo no trae y que ya hoy se ve como □ en Linux. En Windows no está verificado.</li>
+  </ul>
+</section>
+
+<!-- ═════════ FASE 2 ═════════ -->
+<section id="fase2">
+  <div class="kick">4 · Fase 2 · Maquetas didácticas</div>
+  <h2>Cuatro pantallas que enseñan.</h2>
+  <p>Estas pantallas cambian estructura, no solo estilo, así que las dibujé como maquetas de alta fidelidad: HTML con el mismo sistema, datos ficticios y renderizado a imagen con Chromium. Son la meta, no una promesa de que egui las reproduzca píxel a píxel.</p>
+
+  <div class="maq">
+    <a href="img/m2-por-que.webp"><img src="img/m2-por-que.webp" alt="Maqueta de Revisar: inspector que explica por qué no hay propuesta y ofrece tres opciones." loading="lazy"></a>
+    <div class="txt"><span class="tag t-maq">Maqueta M2</span><h3>«¿Por qué esta observación?»</h3>
+      <ul>
+        <li>Cuando las reglas no deciden, el inspector lo explica en una frase: <em>dos datos se contradicen</em>, y subraya cuáles.</li>
+        <li>En vez de un cuadro de texto vacío, ofrece <b>tres opciones</b> con su consecuencia escrita («la fila sale de la lista de espera»).</li>
+        <li>«Cómo se armará el texto» muestra la observación final, con cada dato trazado a su fuente.</li>
+        <li>El código de la regla sigue visible, pero como etiqueta secundaria junto a su nombre en castellano.</li>
+        <li>Un solo vocabulario: el chip de la tabla y el del panel dicen <b>«Tu criterio»</b>.</li>
+      </ul></div>
+  </div>
+
+  <div class="maq">
+    <a href="img/m3-correos.webp"><img src="img/m3-correos.webp" alt="Maqueta de Comunicar: aviso de 2 borradores sin destinatario con botón para completarlos y sugerencias de correo." loading="lazy"></a>
+    <div class="txt"><span class="tag t-maq">Maqueta M3</span><h3>Bloqueos con salida</h3>
+      <ul>
+        <li>El bloqueo se cuenta una vez y arriba: «2 de 6 borradores no tienen a quién enviarse», con el botón que lo resuelve.</li>
+        <li>El campo vacío sugiere los correos conocidos del programa; lo elegido se guarda en Contactos.</li>
+        <li>El CC aparece con candado y la etiqueta «fijo · no se puede quitar».</li>
+        <li>El botón dice lo que hace, «Guardar en Borradores», y al lado: <b>no se envía</b>.</li>
+      </ul></div>
+  </div>
+
+  <div class="maq">
+    <a href="img/m4-descargador.webp"><img src="img/m4-descargador.webp" alt="Maqueta de Descargar: tres pasos, preguntas en lenguaje llano y panel Lo que vas a obtener." loading="lazy"></a>
+    <div class="txt"><span class="tag t-maq">Maqueta M4</span><h3>Descargar en tres pasos</h3>
+      <ul>
+        <li>El formulario se vuelve preguntas: «¿De qué tribunales?», «¿Qué pestañas de SITFA?», con una línea de ayuda solo donde hace falta.</li>
+        <li>«Lo que vas a obtener» calcula las consultas (2 × 2 × 1 = 4) y muestra la carpeta que se va a crear antes de pulsar nada.</li>
+        <li>Recuerda que existe «Retomar», justo donde da miedo empezar un lote largo.</li>
+        <li>El tiempo estimado requiere datos de lotes reales (N3).</li>
+      </ul></div>
+  </div>
+
+  <div class="maq">
+    <a href="img/m1-primer-uso.webp"><img src="img/m1-primer-uso.webp" alt="Maqueta de primer uso: tres formas de empezar y una franja que explica los cinco pasos." loading="lazy"></a>
+    <div class="txt"><span class="tag t-maq">Maqueta M1</span><h3>Primer uso</h3>
+      <ul>
+        <li>La pantalla vacía invita a actuar: abrir una nómina, descargar desde SITFA o <b>probar con el ejemplo ficticio</b> que Flow ya trae.</li>
+        <li>Una franja explica los cinco pasos y qué entrega cada uno.</li>
+        <li>«Lo que Flow nunca hace» en cuatro etiquetas: no escribe en RUS ni SATURNO, no envía correos, no guarda la clave y no saca datos del computador.</li>
+      </ul></div>
+  </div>
+</section>
+
+<!-- ═════════ PIEZAS ═════════ -->
+<section id="piezas">
+  <div class="kick">5 · Piezas didácticas</div>
+  <h2>Diez piezas, cada una con un trabajo.</h2>
+  <div class="piezas">
+    <div class="pz"><h3>Riel del trámite</h3><p>Dónde estoy, qué falta y qué cerré, siempre visible.</p><div class="de">Fase 1 · real</div></div>
+    <div class="pz"><h3>Siguiente paso</h3><p>Una sola acción concreta por vista, con un botón que la ejecuta.</p><div class="de">Fase 1 (Trabajo) · 2a (resto)</div></div>
+    <div class="pz"><h3>Avance segmentado</h3><p>Una barra por estado con leyenda en palabras, en vez de seis tarjetas iguales.</p><div class="de">Fase 1 · real</div></div>
+    <div class="pz"><h3>Por qué, en castellano</h3><p>Cada regla con nombre legible; el código queda como etiqueta secundaria.</p><div class="de">Fase 2b · M2</div></div>
+    <div class="pz"><h3>Opciones con consecuencia</h3><p>Cuando la regla no decide, opciones que dicen qué va a pasar con la fila.</p><div class="de">Fase 2b · M2</div></div>
+    <div class="pz"><h3>Texto trazable</h3><p>En la observación se subraya cada dato que vino de RUS o de SITFA.</p><div class="de">Fase 2b · M2</div></div>
+    <div class="pz"><h3>Bloqueos con salida</h3><p>Todo aviso que bloquea trae el botón que lo resuelve.</p><div class="de">Fase 2a · M3</div></div>
+    <div class="pz"><h3>Garantías visibles</h3><p>Solo lectura, solo borradores y CC fijo en el riel y en cada acción que podría alarmar.</p><div class="de">Fase 1 · real</div></div>
+    <div class="pz"><h3>Vista previa del resultado</h3><p>Antes de descargar, la carpeta y el número de consultas que se van a generar.</p><div class="de">Fase 2c · M4</div></div>
+    <div class="pz"><h3>Recorrido con ejemplo</h3><p>Los 18 registros ficticios incluidos, recorridos paso a paso.</p><div class="de">Fase 2d · M1</div></div>
+  </div>
+</section>
+
+<!-- ═════════ PLAN ═════════ -->
+<section id="plan">
+  <div class="kick">6 · Plan y riesgos</div>
+  <h2>Cómo llegar sin romper nada.</h2>
+  <p>Cada fase se entrega como reemplazo del <code>.exe</code> desde <code>%LOCALAPPDATA%\FlowRust\actualizaciones</code>, sin reinstalar. Ninguna toca la extensión de Chrome ni <code>src/nurus/personal/motor/</code>, <code>textos_base.json</code> o los umbrales.</p>
+  <ol class="fases">
+    <li><b class="f">Fase 1</b><div><p>Tema, fuentes incrustadas, riel, cabecera de Trabajo y recuadro de garantías. Base: el parche de este informe.</p><div class="arch"><code>theme.rs</code> · <code>ui.rs::nav</code> · <code>ui.rs::v_trabajo</code> · <code>main.rs</code> · <code>assets/fonts/</code></div></div><div class="esf"><b>1 sesión</b>N2 · el prototipo ya corre</div></li>
+    <li><b class="f">Fase 2a</b><div><p>«Siguiente paso» en Correos, Resoluciones y Resultados. Bloqueo de destinatarios con sugerencias desde Contactos.</p><div class="arch"><code>ui.rs::v_correos</code> · <code>ui.rs::v_resoluciones</code> · contactos</div></div><div class="esf"><b>1–2 sesiones</b>N2</div></li>
+    <li><b class="f">Fase 2b</b><div><p>Capa explicativa: nombre en castellano por regla, opciones con consecuencia y texto trazable. Es solo explicación: las reglas y los textos base no cambian.</p><div class="arch">inspector de <code>ui.rs</code> · tabla nueva <code>regla → explicación</code> tomada de Flow Python</div></div><div class="esf"><b>2–3 sesiones</b>N2 · la más valiosa</div></li>
+    <li><b class="f">Fase 2c</b><div><p>Descargador guiado en tres pasos con vista previa del lote.</p><div class="arch"><code>descargador_ui.rs</code> y <code>descargador_ui/</code> · archivos del agente C</div></div><div class="esf"><b>2–3 sesiones</b>N2 · coordinar con C</div></li>
+    <li><b class="f">Fase 2d</b><div><p>Pantalla de primer uso y recorrido con el ejemplo ficticio.</p><div class="arch"><code>ui.rs::vacio</code> · <code>demo.rs</code> · <code>ayuda.rs</code></div></div><div class="esf"><b>1 sesión</b>N2</div></li>
+  </ol>
+  <div class="riesgos"><b>Riesgos</b>
+    <ul>
+      <li><b>Glifos:</b> Archivo no trae ✓, ⚠ ni los íconos de la interfaz. egui recurre a sus fuentes de respaldo y algunos salen como □ (ya pasa hoy en Linux). Solución: dibujar los íconos de estado con el pintor de egui, como hace el prototipo en el riel.</li>
+      <li><b>Peso:</b> cuatro TTF ≈ 445 KB más en el ejecutable. Se reemplaza igual que hoy, sin reinstalar.</li>
+      <li><b>Paralelismo:</b> el Descargador pertenece al agente C. La Fase 2c se propone a través de su informe, sin tocar sus archivos desde otra letra.</li>
+      <li><b>Pruebas:</b> la interfaz la valida el usuario. Solo cambia la prueba de contraste si se agregan colores a la lista que revisa.</li>
+    </ul>
+  </div>
+
+  <h3 style="margin-top:30px">Restricciones revisadas</h3>
+  <ul class="checks">
+    <li>Sin escritura en RUS ni SATURNO: el riel lo declara y nada lo cambia.</li>
+    <li>Outlook solo borradores: el botón dice «Guardar en Borradores» y «no se envía».</li>
+    <li>CC fijo <code>ucc_concepcion@pjud.cl</code>, con candado en la maqueta.</li>
+    <li>Solo datos ficticios: ejemplo incluido en Flow y correos <code>@example.invalid</code>.</li>
+    <li>Sin capturas de SITFA ni archivos reales.</li>
+    <li>Reglas, umbrales y textos base intactos: la Fase 2b solo agrega explicación.</li>
+  </ul>
+</section>
+
+<!-- ═════════ DECIDIR ═════════ -->
+<section id="decidir">
+  <div class="kick">7 · Para decidir</div>
+  <h2>Tres preguntas para ti.</h2>
+  <div class="decide">
+    <div><b>¿Violeta y dorado?</b>Si te convence, avanzo con Fase 1. Si no, el riel funciona igual con otra paleta: solo cambian los valores de <code>Pal</code>.</div>
+    <div><b>¿El orden del riel es el tuyo?</b>Descargar → Revisar → Comunicar → Resolver → Informar, con Meta 4 dentro de «Informar».</div>
+    <div><b>¿Dónde se implementa?</b>En la rama de migración, como encargo con su entrada en <code>ESTADO.md</code>, o primero como agente en una rama propia.</div>
+  </div>
+  <footer class="pie">
+    Método: <code>cargo build --features eframe/x11</code> sobre <code>d2c245e</code>; capturas con <code>flow_rust --screenshot</code> bajo Xvfb a 1440×900. Maquetas: HTML renderizado con Chromium (Playwright) a 2×. Fuentes: Archivo y JetBrains Mono (OFL), desde Google Fonts. Contrastes calculados con la fórmula WCAG 2.x, la misma de <code>theme.rs</code>.<br>
+    Archivos: <code>index.html</code> · <code>img/</code> (13 imágenes) · <code>fonts/</code> · <code>prototipo_riel_fase1.patch</code>.
+  </footer>
+</section>
+</main>
+</div>
+<script>
+document.querySelectorAll('.comp').forEach(function (c) {
+  var r = c.querySelector('input');
+  function pon() { c.style.setProperty('--x', r.value + '%'); }
+  r.addEventListener('input', pon); pon();
+});
+var enlaces = Array.prototype.slice.call(document.querySelectorAll('.riel li'));
+var secciones = enlaces.map(function (li) { return document.querySelector(li.querySelector('a').getAttribute('href')); });
+function marcar() {
+  var y = window.scrollY + window.innerHeight * 0.35;
+  secciones.forEach(function (s, i) { enlaces[i].classList.toggle('visto', s.offsetTop <= y); });
+}
+window.addEventListener('scroll', marcar, { passive: true }); marcar();
+</script>
+</body>
+</html>

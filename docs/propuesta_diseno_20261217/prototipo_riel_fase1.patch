@@ -1,0 +1,384 @@
+diff --git a/app/src/main.rs b/app/src/main.rs
+index 702ea0f..abfea7e 100644
+--- a/app/src/main.rs
++++ b/app/src/main.rs
+@@ -145,6 +145,7 @@ fn main() -> eframe::Result<()> {
+         "Flow",
+         options,
+         Box::new(move |_cc| {
++            theme::instalar_fuentes(&_cc.egui_ctx);
+             let mut app = ui::App::new(screenshot);
+             if let Some(p) = abrir {
+                 app.abrir_externo(p);
+diff --git a/app/src/theme.rs b/app/src/theme.rs
+index b7452f8..56228b4 100644
+--- a/app/src/theme.rs
++++ b/app/src/theme.rs
+@@ -21,52 +21,87 @@ pub struct Pal {
+     pub gray: Color32,
+     pub nav: Color32,
+     pub nav_text: Color32,
++    pub hilo: Color32,
+ }
+ 
+ pub fn pal(dark: bool) -> Pal {
+     if dark {
+         Pal {
+-            bg: Color32::from_rgb(17, 20, 27),
+-            panel: Color32::from_rgb(24, 28, 37),
+-            card: Color32::from_rgb(30, 35, 46),
+-            border: Color32::from_rgb(48, 55, 70),
+-            text: Color32::from_rgb(230, 234, 242),
+-            muted: Color32::from_rgb(150, 160, 178),
+-            accent: Color32::from_rgb(96, 145, 255),
+-            accent_soft: Color32::from_rgb(36, 50, 84),
+-            primary_bg: Color32::from_rgb(37, 99, 235),
++            bg: Color32::from_rgb(19, 17, 28),
++            panel: Color32::from_rgb(26, 23, 38),
++            card: Color32::from_rgb(33, 29, 48),
++            border: Color32::from_rgb(53, 48, 72),
++            text: Color32::from_rgb(236, 233, 245),
++            muted: Color32::from_rgb(164, 159, 184),
++            accent: Color32::from_rgb(165, 139, 255),
++            accent_soft: Color32::from_rgb(46, 38, 80),
++            primary_bg: Color32::from_rgb(106, 67, 214),
+             danger_bg: Color32::from_rgb(185, 28, 28),
+             reviewed_bg: Color32::from_rgb(16, 122, 74),
+-            green: Color32::from_rgb(70, 190, 130),
+-            amber: Color32::from_rgb(235, 170, 60),
+-            red: Color32::from_rgb(248, 113, 113),
+-            gray: Color32::from_rgb(120, 128, 142),
+-            nav: Color32::from_rgb(13, 16, 22),
+-            nav_text: Color32::from_rgb(200, 207, 220),
++            green: Color32::from_rgb(79, 192, 141),
++            amber: Color32::from_rgb(229, 174, 78),
++            red: Color32::from_rgb(242, 139, 130),
++            gray: Color32::from_rgb(125, 120, 144),
++            nav: Color32::from_rgb(14, 12, 22),
++            nav_text: Color32::from_rgb(208, 202, 230),
++            hilo: Color32::from_rgb(232, 182, 76),
+         }
+     } else {
+         Pal {
+-            bg: Color32::from_rgb(244, 246, 250),
++            bg: Color32::from_rgb(243, 242, 247),
+             panel: Color32::from_rgb(255, 255, 255),
+             card: Color32::from_rgb(255, 255, 255),
+-            border: Color32::from_rgb(225, 229, 238),
+-            text: Color32::from_rgb(28, 33, 45),
+-            muted: Color32::from_rgb(92, 101, 117),
+-            accent: Color32::from_rgb(37, 99, 235),
+-            accent_soft: Color32::from_rgb(226, 236, 254),
+-            primary_bg: Color32::from_rgb(37, 99, 235),
+-            danger_bg: Color32::from_rgb(185, 28, 28),
+-            reviewed_bg: Color32::from_rgb(15, 118, 70),
+-            green: Color32::from_rgb(15, 118, 70),
+-            amber: Color32::from_rgb(161, 98, 7),
+-            red: Color32::from_rgb(198, 40, 40),
+-            gray: Color32::from_rgb(130, 138, 152),
+-            nav: Color32::from_rgb(22, 30, 48),
+-            nav_text: Color32::from_rgb(205, 213, 230),
++            border: Color32::from_rgb(227, 224, 236),
++            text: Color32::from_rgb(29, 26, 43),
++            muted: Color32::from_rgb(94, 90, 112),
++            accent: Color32::from_rgb(90, 50, 192),
++            accent_soft: Color32::from_rgb(236, 230, 251),
++            primary_bg: Color32::from_rgb(90, 50, 192),
++            danger_bg: Color32::from_rgb(179, 38, 30),
++            reviewed_bg: Color32::from_rgb(11, 122, 82),
++            green: Color32::from_rgb(11, 122, 82),
++            amber: Color32::from_rgb(154, 91, 0),
++            red: Color32::from_rgb(179, 38, 30),
++            gray: Color32::from_rgb(130, 126, 146),
++            nav: Color32::from_rgb(26, 21, 48),
++            nav_text: Color32::from_rgb(217, 211, 238),
++            hilo: Color32::from_rgb(232, 182, 76),
+         }
+     }
+ }
+ 
++const F: &str = "/tmp/claude-0/s/469334501651/scratchpad/fonts/";
++
++/// Archivo (Omnibus-Type, OFL) en tres anchos: Expanded para títulos, normal para el cuerpo y SemiCondensed para tablas.
++pub fn instalar_fuentes(ctx: &egui::Context) {
++    use egui::{FontData, FontDefinitions, FontFamily};
++    use std::sync::Arc;
++    let mut f = FontDefinitions::default();
++    let cargar = |n: &str| Arc::new(FontData::from_owned(std::fs::read(format!("{F}{n}")).unwrap_or_default()));
++    f.font_data.insert("archivo".into(), cargar("Archivo-Regular.ttf"));
++    f.font_data.insert("archivo_sb".into(), cargar("Archivo-SemiBold.ttf"));
++    f.font_data.insert("archivo_exp".into(), cargar("Archivo-ExpandedExtraBold.ttf"));
++    f.font_data.insert("archivo_cond".into(), cargar("Archivo-SemiCondensed.ttf"));
++    f.font_data.insert("mono".into(), cargar("JetBrainsMono-Medium.ttf"));
++    let respaldo = f.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
++    f.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "archivo".into());
++    f.families.get_mut(&FontFamily::Monospace).unwrap().insert(0, "mono".into());
++    for (nombre, fuente) in [("display", "archivo_exp"), ("fuerte", "archivo_sb"), ("denso", "archivo_cond")] {
++        let mut v = vec![fuente.to_string()];
++        v.extend(respaldo.iter().cloned());
++        f.families.insert(FontFamily::Name(nombre.into()), v);
++    }
++    ctx.set_fonts(f);
++}
++
++pub fn display(size: f32) -> egui::FontId {
++    egui::FontId::new(size, egui::FontFamily::Name("display".into()))
++}
++
++pub fn fuerte(size: f32) -> egui::FontId {
++    egui::FontId::new(size, egui::FontFamily::Name("fuerte".into()))
++}
++
+ pub fn aplicar(ctx: &egui::Context, dark: bool) {
+     let p = pal(dark);
+     let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+@@ -169,7 +204,7 @@ pub fn segmented_tab<V: PartialEq>(ui: &mut Ui, current: &mut V, value: V, label
+ }
+ 
+ pub fn titulo(ui: &mut Ui, p: &Pal, t: &str, sub: &str) {
+-    ui.label(RichText::new(t).size(22.0).strong().color(p.text));
++    ui.label(RichText::new(t).font(display(23.0)).color(p.text));
+     if !sub.is_empty() {
+         ui.label(RichText::new(sub).size(13.0).color(p.muted));
+     }
+diff --git a/app/src/ui.rs b/app/src/ui.rs
+index ca6a572..3eeebb5 100644
+--- a/app/src/ui.rs
++++ b/app/src/ui.rs
+@@ -1351,62 +1351,131 @@ impl App {
+     }
+ 
+     fn nav(&mut self, ctx: &egui::Context, p: &Pal) {
++        // Riel del trámite: cinco estaciones cosidas por un hilo, en el orden real del trabajo CSMP.
++        let estaciones: [(&str, &str, &[(Vista, &str)]); 5] = [
++            ("1", "Descargar", &[(Vista::Descargador, "Desde SITFA")]),
++            ("2", "Revisar", &[(Vista::Trabajo, "Nómina y observaciones")]),
++            ("3", "Comunicar", &[(Vista::Correos, "Borradores de correo")]),
++            ("4", "Resolver", &[(Vista::Resoluciones, "Proyectos Word")]),
++            ("5", "Informar", &[(Vista::Resultados, "Resultados"), (Vista::Meta4, "Meta 4")]),
++        ];
++        let pendientes_rev = self.work.as_ref().map(|w| {
++            let c = w.conteos();
++            c.get("Propuesta").copied().unwrap_or(0) + c.get("Revisar").copied().unwrap_or(0)
++        });
+         egui::SidePanel::left("nav")
+-            .exact_width(196.0)
++            .exact_width(224.0)
+             .resizable(false)
+-            .frame(egui::Frame::new().fill(p.nav).inner_margin(egui::Margin::symmetric(12, 16)))
++            .frame(egui::Frame::new().fill(p.nav).inner_margin(egui::Margin { left: 14, right: 12, top: 18, bottom: 14 }))
+             .show(ctx, |ui| {
+                 ui.horizontal(|ui| {
+-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::hover());
+-                    ui.painter().rect_filled(rect, 8.0, p.accent);
+-                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "F", egui::FontId::proportional(18.0), Color32::WHITE);
+-                    ui.vertical(|ui| {
+-                        ui.label(RichText::new("Flow").size(18.0).strong().color(Color32::WHITE));
+-                        ui.label(RichText::new("Asistente CSMP").size(11.5).color(p.nav_text.gamma_multiply(0.7)));
+-                    });
++                    ui.label(RichText::new("Flow").font(theme::display(22.0)).color(Color32::WHITE));
++                    ui.label(RichText::new("CSMP").size(11.0).color(p.hilo));
+                 });
+-                ui.add_space(18.0);
+-                for (v, icon, label) in VISTAS {
+-                    if let Some(etapa) = match v { Vista::Descargador => Some("1. Captura"), Vista::Trabajo => Some("2. Gestión CSMP"), Vista::Anonimizador => Some("3. Herramientas"), _ => None } {
+-                        ui.add_space(7.0);
+-                        ui.label(RichText::new(etapa).size(12.0).color(p.nav_text).strong());
++                ui.label(RichText::new("El trámite, paso a paso").size(11.5).color(p.nav_text.gamma_multiply(0.7)));
++                ui.add_space(16.0);
++                let mut centros: Vec<(egui::Pos2, bool)> = Vec::new();
++                for (num, verbo, vistas) in estaciones {
++                    let en_estacion = vistas.iter().any(|(v, _)| *v == self.vista);
++                    let hecho = match vistas[0].0 {
++                        Vista::Descargador => self.work.is_some(),
++                        Vista::Trabajo => pendientes_rev == Some(0),
++                        Vista::Correos => !self.borradores.is_empty() && false,
++                        _ => false,
++                    };
++                    let fila = ui.horizontal(|ui| {
++                        let (r, _) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
++                        let c = r.center();
++                        if en_estacion {
++                            ui.painter().circle_filled(c, 13.0, p.hilo);
++                            ui.painter().text(c, egui::Align2::CENTER_CENTER, num, theme::display(12.0), p.nav);
++                        } else if hecho {
++                            ui.painter().circle_filled(c, 13.0, p.green.gamma_multiply(0.9));
++                            ui.painter().line(vec![c + egui::vec2(-5.0, 0.0), c + egui::vec2(-1.5, 4.0), c + egui::vec2(5.5, -4.0)], egui::Stroke::new(2.2_f32, Color32::WHITE));
++                        } else {
++                            ui.painter().circle_stroke(c, 12.0, egui::Stroke::new(1.5_f32, p.nav_text.gamma_multiply(0.45)));
++                            ui.painter().text(c, egui::Align2::CENTER_CENTER, num, theme::display(11.0), p.nav_text.gamma_multiply(0.8));
++                        }
++                        centros.push((c, hecho));
++                        ui.add_space(4.0);
++                        ui.label(RichText::new(verbo).font(theme::fuerte(15.5)).color(if en_estacion { Color32::WHITE } else { p.nav_text }));
++                        let badge = match vistas[0].0 {
++                            Vista::Trabajo => pendientes_rev.filter(|n| *n > 0).map(|n| format!("{n} por revisar")),
++                            Vista::Correos if !self.borradores.is_empty() => Some(format!("{} borradores", self.borradores.len())),
++                            Vista::Resoluciones if !self.proyectos.is_empty() => Some(format!("{} proyectos", self.proyectos.len())),
++                            _ => None,
++                        };
++                        if let Some(b) = badge {
++                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
++                                ui.label(RichText::new(b).size(10.5).color(p.hilo));
++                            });
++                        }
++                    });
++                    let _ = fila;
++                    for (v, sub) in vistas {
++                        let activo = self.vista == *v;
++                        let r = egui::Frame::new()
++                            .fill(if activo { p.primary_bg } else { Color32::TRANSPARENT })
++                            .corner_radius(7)
++                            .inner_margin(egui::Margin { left: 10, right: 8, top: 4, bottom: 4 })
++                            .outer_margin(egui::Margin { left: 34, right: 0, top: 1, bottom: 1 })
++                            .show(ui, |ui| {
++                                ui.set_width(ui.available_width());
++                                ui.label(RichText::new(*sub).size(12.5).color(if activo { Color32::WHITE } else { p.nav_text.gamma_multiply(0.78) }));
++                            });
++                        let resp = ui.interact(r.response.rect, egui::Id::new(("nav", *sub)), egui::Sense::click());
++                        if resp.hovered() && !activo {
++                            ui.painter().rect_stroke(r.response.rect.shrink(1.0), 7.0, egui::Stroke::new(1.0_f32, p.nav_text.gamma_multiply(0.25)), egui::StrokeKind::Inside);
++                        }
++                        if resp.clicked() && self.guardar_pendiente() { self.vista = *v; }
++                    }
++                    ui.add_space(12.0);
++                }
++                // El hilo: puntadas entre estaciones; el tramo ya recorrido va lleno.
++                for par in centros.windows(2) {
++                    let (a, b) = (par[0].0, par[1].0);
++                    let (mut y, fin) = (a.y + 16.0, b.y - 16.0);
++                    let color = if par[0].1 { p.hilo } else { p.hilo.gamma_multiply(0.45) };
++                    while y < fin {
++                        let y2 = (y + 6.0).min(fin);
++                        ui.painter().line_segment([egui::pos2(a.x, y), egui::pos2(a.x, y2)], egui::Stroke::new(2.0_f32, color));
++                        y += 10.0;
+                     }
++                }
++                ui.add_space(6.0);
++                ui.label(RichText::new("HERRAMIENTAS").size(10.5).color(p.nav_text.gamma_multiply(0.55)));
++                ui.add_space(2.0);
++                for (v, label) in [(Vista::Contactos, "Contactos"), (Vista::Anonimizador, "Anonimizador"), (Vista::Ajustes, "Ajustes y ayuda")] {
+                     let activo = self.vista == v;
+-                    let fill = if activo { p.primary_bg } else { Color32::TRANSPARENT };
+-                    let txt_color = if activo { Color32::WHITE } else { p.nav_text };
+-                    let badge = match v {
+-                        Vista::Correos if !self.borradores.is_empty() => format!("{}", self.borradores.len()),
+-                        Vista::Resoluciones if !self.proyectos.is_empty() => format!("{}", self.proyectos.len()),
+-                        Vista::Resultados if !self.productos.is_empty() => format!("{}", self.productos.len()),
+-                        _ => String::new(),
+-                    };
+-                    let r = egui::Frame::new().fill(fill).corner_radius(8).inner_margin(egui::Margin::symmetric(10, 7)).show(ui, |ui| {
+-                        ui.set_width(ui.available_width());
+-                        ui.horizontal(|ui| {
+-                            ui.label(RichText::new(icon).size(15.0).color(txt_color));
+-                            ui.label(RichText::new(label).size(14.0).color(txt_color));
+-                            if !badge.is_empty() {
+-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+-                                    ui.label(RichText::new(badge).size(11.5).color(if activo { Color32::WHITE } else { p.accent }).strong());
+-                                });
+-                            }
++                    let r = egui::Frame::new()
++                        .fill(if activo { p.primary_bg } else { Color32::TRANSPARENT })
++                        .corner_radius(7)
++                        .inner_margin(egui::Margin::symmetric(10, 4))
++                        .show(ui, |ui| {
++                            ui.set_width(ui.available_width());
++                            ui.label(RichText::new(label).size(12.5).color(if activo { Color32::WHITE } else { p.nav_text.gamma_multiply(0.78) }));
+                         });
+-                    });
+                     let resp = ui.interact(r.response.rect, egui::Id::new(("nav", label)), egui::Sense::click());
+-                    if resp.hovered() && !activo {
+-                        ui.painter().rect_stroke(r.response.rect, 8.0, egui::Stroke::new(1.0_f32, p.nav_text.gamma_multiply(0.25)), egui::StrokeKind::Inside);
+-                    }
+                     if resp.clicked() && self.guardar_pendiente() { self.vista = v; }
+-                    ui.add_space(2.0);
+                 }
+                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+-                    ui.label(RichText::new("No envía correos ni escribe en RUS.\nSolo borradores, con CC fijo.").size(11.0).color(p.nav_text.gamma_multiply(0.55)));
+-                    ui.add_space(6.0);
+                     let t = if self.cfg.tema_oscuro { "☀  Tema claro" } else { "🌙  Tema oscuro" };
+-                    if ui.add(egui::Button::new(RichText::new(t).color(p.nav_text)).fill(Color32::TRANSPARENT)).clicked() {
++                    if ui.add(egui::Button::new(RichText::new(t).size(12.0).color(p.nav_text)).fill(Color32::TRANSPARENT)).clicked() {
+                         self.cfg.tema_oscuro = !self.cfg.tema_oscuro;
+                         self.guardar_cfg();
+                     }
++                    ui.add_space(8.0);
++                    // Garantías: se apilan de abajo hacia arriba y luego se enmarcan.
++                    let mut caja: Option<egui::Rect> = None;
++                    ui.add_space(8.0);
++                    for g in ["CC fijo a la UCC", "Correos solo en borrador", "Solo lee RUS y SATURNO"] {
++                        let r = ui.horizontal(|ui| { ui.add_space(10.0); ui.label(RichText::new(format!("•  {g}")).size(11.5).color(p.nav_text)); }).response.rect;
++                        caja = Some(caja.map_or(r, |c| c.union(r)));
++                    }
++                    let r = ui.horizontal(|ui| { ui.add_space(10.0); ui.label(RichText::new("GARANTÍAS").size(10.0).color(p.hilo)); }).response.rect;
++                    let caja = caja.map_or(r, |c| c.union(r)).expand2(egui::vec2(0.0, 7.0));
++                    let caja = egui::Rect::from_min_max(egui::pos2(caja.left(), caja.top()), egui::pos2(ui.max_rect().right(), caja.bottom()));
++                    ui.painter().rect_stroke(caja, 8.0, egui::Stroke::new(1.0_f32, p.hilo.gamma_multiply(0.5)), egui::StrokeKind::Inside);
+                 });
+             });
+     }
+@@ -1726,7 +1795,8 @@ impl App {
+         let n_excluido = *self.view_cache.conteos.get("Excluido").unwrap_or(&0);
+         let n_sin_obs = *self.view_cache.conteos.get("Sin observación").unwrap_or(&0);
+         ui.horizontal(|ui| {
+-            ui.label(RichText::new(format!("Trabajo · {}", modo.label())).size(20.0).strong());
++            ui.label(RichText::new("PASO 2 DE 5").size(11.0).color(p.accent));
++            ui.label(RichText::new(format!("Revisar · {}", modo.label())).font(theme::display(22.0)).color(p.text));
+             ui.label(RichText::new(format!("análisis en {ms} ms{}", cruce.map(|c| format!(" · cruce con «{c}»")).unwrap_or_default())).color(p.muted).size(12.5));
+         });
+         let estado = self.work.as_ref().unwrap().paquete.as_ref()
+@@ -1816,7 +1886,7 @@ impl App {
+                 }
+                 let r = fr.show(ui, |ui| {
+                     ui.set_min_width(94.0);
+-                    ui.label(RichText::new(n.to_string()).size(19.0).strong().color(color));
++                    ui.label(RichText::new(n.to_string()).font(theme::display(19.0)).color(color));
+                     ui.label(RichText::new(label).size(12.0).color(p.muted));
+                 });
+                 if ui.interact(r.response.rect, egui::Id::new(("card", label)), egui::Sense::click()).clicked() {
+@@ -1832,7 +1902,44 @@ impl App {
+         });
+         let revisables = total.saturating_sub(n_excluido);
+         let fraccion = if revisables == 0 { 0.0 } else { n_revisada as f32 / revisables as f32 };
+-        ui.add(egui::ProgressBar::new(fraccion).desired_height(16.0).text(format!("Revisión: {n_revisada}/{revisables} (sin excluidas)")));
++        {
++            // Avance segmentado: cada estado ocupa su parte del total; lo revisado crece desde la izquierda.
++            let ancho = ui.available_width();
++            let (r, _) = ui.allocate_exact_size(egui::vec2(ancho, 12.0), egui::Sense::hover());
++            ui.painter().rect_filled(r, 6.0, p.border);
++            let mut x = r.left();
++            for (n, c) in [(n_revisada, p.green), (n_propuesta, p.accent), (n_revisar, p.amber), (n_sin_obs, p.gray), (n_excluido, p.border)] {
++                if total == 0 || n == 0 { continue; }
++                let w = ancho * n as f32 / total as f32;
++                ui.painter().rect_filled(egui::Rect::from_min_size(egui::pos2(x, r.top()), egui::vec2(w - 2.0, 12.0)), 6.0, c);
++                x += w;
++            }
++            let _ = fraccion;
++            ui.horizontal(|ui| {
++                ui.label(RichText::new(format!("{n_revisada} de {revisables} revisadas")).font(theme::fuerte(13.0)).color(p.text));
++                ui.label(RichText::new("· las excluidas no cuentan").size(12.0).color(p.muted));
++            });
++            ui.add_space(4.0);
++            if n_revisar > 0 {
++                let r = egui::Frame::new()
++                    .fill(p.accent_soft)
++                    .stroke(egui::Stroke::new(1.0_f32, p.accent.gamma_multiply(0.35)))
++                    .corner_radius(10)
++                    .inner_margin(egui::Margin::symmetric(14, 10))
++                    .show(ui, |ui| {
++                        ui.set_width(ui.available_width());
++                        ui.horizontal(|ui| {
++                            ui.label(RichText::new("SIGUIENTE PASO").size(10.5).color(p.accent));
++                            ui.label(RichText::new(format!("{n_revisar} filas necesitan tu criterio antes de comunicar.")).font(theme::fuerte(14.0)).color(p.text));
++                            ui.label(RichText::new("Las reglas no alcanzan a decidir: revisa el motivo en el panel derecho.").size(12.5).color(p.muted));
++                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| theme::primary(ui, p, "Ver la primera  →").clicked()).inner
++                        }).inner
++                    });
++                if r.inner {
++                    nuevo_filtro = Some(Some(Estado::Atencion));
++                }
++            }
++        }
+         if let Some(f) = nuevo_filtro {
+             self.filtro_estado = f;
+         }
