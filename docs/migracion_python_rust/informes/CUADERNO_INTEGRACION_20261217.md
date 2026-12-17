@@ -11,7 +11,9 @@
   - `5d750b8` Cuaderno PR 4: Trabajo como paso 2 del riel
   - `accbc84` Cuaderno PR 5: Correos y Resoluciones como pasos 3 y 4
   - `1243657` Cuaderno PR 6: Descargar y Cerrar ilustrados, informes del mes y Reducir movimiento
-  - el commit que agrega este informe: «Cuaderno: informe de integración de los PR 2 a 6»
+  - `be48f61` Cuaderno: informe de integración de los PR 2 a 6
+  - `85d35f5` Cuaderno: CI en Windows y crate residencia con los íconos compartidos
+  - el commit que cierra este informe con los runs de CI («Cuaderno: informe de integración con CI y huella del .exe»)
 
 ---
 
@@ -60,7 +62,23 @@ Pruebas nuevas:
 
 Revisión visual bajo Xvfb con `--screenshot` y datos ficticios, en claro y en oscuro. Vistas: Inicio, Trabajo (Cumplimiento e Informes), Correos, Resoluciones, Descargador, Resultados, Meta 4, Residencia y Anonimizador. No hay capturas en el repositorio.
 
-La CI corre sobre esta rama. El `.exe` de entrega se compila por orden expresa del usuario (`workflow_dispatch`, `entrega=true`). Sin validar: el render en Windows y el uso real.
+CI sobre `85d35f5`, todo en verde:
+
+- push, Flow Rust local: run `50177892336`
+- push, Informe de Residencia: run `50177892346`
+- entrega (`workflow_dispatch`, `entrega=true`, por orden expresa del usuario): run `50177888712`, secuencia 45
+
+Los runs sobre `5664f1f` y `be48f61` fallaron por dos causas, que corrige `85d35f5`:
+
+- En Windows, `sin_glifos_de_texto` leía CRLF y no cortaba en el módulo de pruebas (`util.rs:658`).
+- El crate `residencia` incluye `theme.rs` y no tenía `iconos`.
+
+Artefacto `Flow_Rust_Windows_exe`:
+
+- `SHA256.txt`: `c19b450b6fe4af5e85bdb09e2309e0e3bb3ddd993233f0cdded7d0b4547f6684  flow_rust.exe`
+- commit `85d35f5`, canal `estudio/integracion-cuaderno-20261217`, modalidad `release`.
+
+Falta validar el render en Windows y el uso real; ambos corresponden al usuario.
 
 ## 3. Texto propuesto para el coordinador
 
