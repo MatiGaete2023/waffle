@@ -537,3 +537,11 @@ E-R3 · Meta 4: contraste ampliado (`92ab9c1`, CI Windows verde, run 45656558813
 - Cambio: turno por plantilla en búsqueda→Excel y un reintento; códigos de error con `motivo`; versión de extensión por rango (2.12.0); Lite admite la Integral; «Solo documentos Lite», «Leer bitácoras» y «Reutilizar bitácoras» (6–48 h, revierte «lecturas frescas»); D2–D5.
 - Pruebas locales: `probar_app.sh todo` 151 + 166 + 4; `flow-meta4` y `flow-anonimo` en verde; verificadores aplicables en verde.
 - Pendiente: confirmar la CI; A7.3 `BLOQUEADO` hasta probar la captura en Chrome; `quick-xml` 0.42 fuera; SITFA real. Informe: `informes/CIERRE_DESCARGADOR_20261201.md`.
+
+## 2026-12-17 · Residencia: brecha entre el informe y la planilla final de noviembre
+
+- Insumos: informe y control del 01-12 (prototipo `0.1.0`) y la planilla final hecha a mano; autorización puntual del usuario. No se versiona ningún dato real.
+- Hecho: 357 NNA pareados; acuerdo del 95,2 %; W 151, R 56, V 32, Q 30, I 29. Hay 14 filas sobrantes, todas «NO COMPARABLE», y 7 faltantes por alias de residencia o identidad insuficiente.
+- Causas: 64 de los 71 cotejos ambiguos son 6 variantes de nombre (el código actual cubre 5); W exige autoría del Centro (57 REVISAR); `comparable()` falla con 34/34 listados completos; Q no se consultó en el paquete (sin historia).
+- Entregables: `informes/ANALISIS_RESIDENCIA_VS_FINAL_20261217.md` (15 cambios priorizados) y `tools/comparar_residencia.py`.
+- Pendiente: medición P0-1 con el ejecutable actual; decisiones del usuario sobre W y V.

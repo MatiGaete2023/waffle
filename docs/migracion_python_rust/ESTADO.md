@@ -6,6 +6,10 @@ Actualizado: 1 de diciembre de 2026. Las **Tandas 1 y 2** (`E-P0-C1`, `E-P0-B1`,
 - Rama única: `estudio/paridad-python-rust-20261119`.
 - Estados: **Sí** (existe y tiene contraste con Python), **Parcial** (falta lo que se indica), **No** (ausente). Ninguno significa «aceptado»: eso solo lo declara el usuario en un acta.
 
+## Residencia · brecha con la planilla final de noviembre (17-dic-2026)
+
+**Análisis; sin cambios de código en Residencia.** [Informe](informes/ANALISIS_RESIDENCIA_VS_FINAL_20261217.md) y comparador `tools/comparar_residencia.py` (solo agregados). Acuerdo de celdas del 95,2 %; el 38 % de las diferencias está en W. Causa principal: 89 cotejos ambiguos por variantes de nombre de residencia y 18 filas «NO COMPARABLE» con listados completos. Próximo paso del usuario (P0-1): re-correr el paquete del 01-12 con el ejecutable actual y medir. Siguen abiertas las decisiones del usuario sobre W (autoría) y V (siglas).
+
 ## Descargador · multipestaña, Lite y bitácoras (01-dic-2026)
 
 **Publicado; pendiente confirmar la CI y completar la prueba en SITFA real** (ningún punto pasa a `HECHO` sin CI en verde). Extensión Integral **2.12.0**: «Instalar extensión…» y «Recargar» en Chrome. Detalle, desviaciones y lista de comprobación en el [informe de cierre](informes/CIERRE_DESCARGADOR_20261201.md).
