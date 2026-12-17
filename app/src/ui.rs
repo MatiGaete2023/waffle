@@ -3288,12 +3288,14 @@ impl App {
     fn v_correos(&mut self, ui: &mut egui::Ui, p: &Pal) {
         self.actualizar_obsoletos();
         let obsoletos_b = self.obsoletos.1.clone();
+        theme::cabecera(ui, p, Some((3, "Comunicar")), "Correos", "Borradores listos para revisar: en Borradores de Outlook o como .eml sin enviar. Nunca se envían.");
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Correos").size(22.0).strong().color(p.text));
             theme::shield_badge(ui, p.green, Icono::Candado, "Solo borradores · CC fijo ucc_concepcion@pjud.cl", p.dark);
         });
-        ui.label(RichText::new("Borradores listos para revisar: en Borradores de Outlook o como .eml sin enviar. Nunca se envían.").size(12.8).color(p.muted));
         ui.add_space(4.0);
+        if self.work.is_none() && self.borradores.is_empty() && theme::siguiente_paso(ui, p, Icono::Abrir, "abre el archivo del día", "Los borradores por lote salen de las filas de Trabajo. Un correo suelto o desde plantilla no necesita archivo.", "Abrir un archivo…") {
+            self.abrir_dialogo();
+        }
         self.correo_manual(ui, p);
         self.correo_desde_plantilla(ui, p);
         let mut accion: Option<&'static str> = None;
@@ -3394,7 +3396,12 @@ impl App {
                 }
             });
             if !self.modalidades.iter().any(|x| *x) {
-                ui.label(RichText::new("Marca al menos una modalidad para preparar borradores.").color(p.amber));
+                ui.horizontal_wrapped(|ui| {
+                    theme::etiqueta(ui, Icono::Alerta, "Marca al menos una modalidad para preparar borradores.", p.amber, 12.5);
+                    if theme::boton(ui, p, Icono::Visto, "Marcar todas las modalidades", theme::Estilo::Secundario).clicked() {
+                        self.modalidades.iter_mut().for_each(|m| *m = true);
+                    }
+                });
             }
         });
         if guardar_destino {
@@ -3501,7 +3508,7 @@ impl App {
                             ui.label(RichText::new("Para").color(p.muted));
                             if ui.add(egui::TextEdit::singleline(&mut b.para).id_source(("para", j)).desired_width(f32::INFINITY).hint_text("correo@example.invalid; otro@example.invalid")).changed() { b.para_automatico = None; correo_editado = true; }
                             ui.end_row();
-                            ui.label(RichText::new("CC").color(p.muted));
+                            theme::etiqueta(ui, Icono::Candado, "CC", p.muted, 12.5).on_hover_text(format!("{CC_OBLIGATORIO} va siempre en copia: Flow lo agrega al guardar y no se puede quitar."));
                             correo_editado |= ui.add(egui::TextEdit::singleline(&mut b.cc).id_source(("cc", j)).desired_width(f32::INFINITY)).changed();
                             ui.end_row();
                             ui.label(RichText::new("Asunto").color(p.muted));
@@ -3902,7 +3909,10 @@ impl App {
     fn v_resoluciones(&mut self, ui: &mut egui::Ui, p: &Pal) {
         self.actualizar_obsoletos();
         let obsoletos_p = self.obsoletos.2.clone();
-        theme::titulo(ui, p, "Resoluciones", "Un proyecto por tribunal, RIT y tipo con todas las personas de la causa. Lo que falte queda como [COMPLETAR …] en el documento.");
+        theme::cabecera(ui, p, Some((4, "Resolver")), "Resoluciones", "Un proyecto por tribunal, RIT y tipo con todas las personas de la causa. Lo que falte queda como [COMPLETAR …] en el documento.");
+        if self.work.is_none() && self.proyectos.is_empty() && theme::siguiente_paso(ui, p, Icono::Abrir, "abre el archivo del día", "Los proyectos salen de las filas de Trabajo. Un documento suelto se arma abajo sin archivo.", "Abrir un archivo…") {
+            self.abrir_dialogo();
+        }
         self.word_manual(ui, p);
         if self.producto_job.is_some() { return; }
         let mut preparar = false;
@@ -6015,6 +6025,22 @@ mod pruebas_interfaz {
         harness.run();
         assert_eq!(harness.state().filtro_estado, Some(Estado::Atencion));
         assert_eq!(harness.state().sel, primera);
+    }
+
+    #[test]
+    fn ui_correos_sin_modalidades_ofrece_salida() {
+        let (_candado, _perfil) = crate::prueba_entorno::perfil_aislado();
+        let mut app = App::new(None);
+        app.cargar_ejemplo(Mode::Espera);
+        app.modalidades.iter_mut().for_each(|m| *m = false);
+        app.vista = Vista::Correos;
+        let mut harness = interfaz(app);
+        harness.run();
+        assert_eq!(harness.query_all_by_label("PASO 3 DE 5 · COMUNICAR").count(), 1);
+        harness.get_by_label("Marcar todas las modalidades").click();
+        harness.run();
+        assert_eq!(harness.state().modalidades.iter().filter(|m| **m).count(), MODALIDADES.len());
+        assert!(harness.query_by_label("Marcar todas las modalidades").is_none(), "el aviso desaparece al salir del bloqueo");
     }
 
     #[test]
