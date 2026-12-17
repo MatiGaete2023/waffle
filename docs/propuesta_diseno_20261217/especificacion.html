@@ -84,7 +84,7 @@ details pre{margin-bottom:4px}
 .galeria .ancha{grid-column:1/-1}
 figcaption{font-size:13.5px;color:var(--grafito);margin-top:6px}
 .tag{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:700;border-radius:20px;padding:1px 9px;margin-right:4px}
-.t-real{background:var(--visado-s);color:var(--visado)}.t-maq{background:var(--lila);color:var(--violeta)}.t-dec{background:var(--plazo-s);color:var(--plazo)}
+.t-real{background:var(--visado-s);color:var(--visado)}.t-maq{background:var(--lila);color:var(--violeta)}.t-dec{background:var(--visado-s);color:var(--visado)}
 .arq{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:14px 0}
 .mod{background:var(--hoja);border:1px solid var(--borde);border-radius:12px;padding:12px 14px;font-size:13.5px}
 .mod b{display:flex;align-items:center;gap:6px;font-family:JBM,monospace;font-size:13px;margin-bottom:4px}
@@ -113,7 +113,7 @@ figcaption{font-size:13.5px;color:var(--grafito);margin-top:6px}
 .pasos>li{counter-increment:p;position:relative;padding-left:42px;margin-bottom:14px}
 .pasos>li::before{content:counter(p);position:absolute;left:0;top:0;width:28px;height:28px;border-radius:50%;background:var(--violeta);color:#fff;display:grid;place-items:center;font-weight:800;font-stretch:125%;font-size:13px}
 .dec{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-.dec div{background:var(--hoja);border:2px solid var(--plazo);border-radius:12px;padding:12px 14px;font-size:14.5px}
+.dec div{background:var(--hoja);border:2px solid var(--visado);border-radius:12px;padding:12px 14px;font-size:14.5px}
 .dec b{display:block;font-size:15px;margin-bottom:2px}
 footer{margin-top:50px;padding-top:16px;border-top:1px solid var(--borde);font-size:13px;color:var(--grafito)}
 @media (max-width:1100px){
@@ -167,7 +167,7 @@ footer{margin-top:50px;padding-top:16px;border-top:1px solid var(--borde);font-s
 
   <h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.50 12.00 L19.50 12.00"/><path d="M14.00 6.50 L19.50 12.00 L14.00 17.50"/></svg> Cómo leer este documento</h3>
   <ul>
-    <li><b>Para revisar:</b> secciones 1 (reglas), 2 (resultado final), 3 (arquitectura) y 14 (decisiones abiertas).</li>
+    <li><b>Para revisar:</b> secciones 1 (reglas), 2 (resultado final), 3 (arquitectura) y 14 (decisiones del usuario y riesgos).</li>
     <li><b>Para implementar:</b> secciones 11 (encargos) y 12 (guía), con 4 a 8 como referencia y 13 para cerrar cada encargo.</li>
     <li>Cada afirmación lleva su nivel: <span class="n n1">N1</span> hecho verificado aquí, <span class="n n2">N2</span> inferencia con supuesto explícito y <span class="n n3">N3</span> especulación.</li>
     <li>Los números de línea se refieren a <code>d2c245e</code>. Después de aplicar un parche, ubica el código por el nombre de la función.</li>
@@ -264,7 +264,7 @@ App::frame ─▶ nav(ctx, p)<br>
     <tr><td>Familias con nombre a través de <code>familia(ui, …)</code>, con respaldo proporcional.</td><td>Con el prototipo v2, 5 pruebas de interfaz entraron en pánico (<code>FontFamily::Name("display") is not bound</code>) porque sus arneses no instalan fuentes. La función revisa <code>ui.fonts(|f| f.families())</code> y, si falta, usa la proporcional. <code>aplicar()</code> también instala las fuentes si no están.</td><td><span class="n n1">N1</span></td></tr>
     <tr><td>Estado del riel en una función pura.</td><td>Se prueba sin interfaz (5 pruebas unitarias) y la interfaz solo pinta.</td><td><span class="n n1">N1</span></td></tr>
     <tr><td>Un solo nodo accesible por entrada del riel.</td><td>Las entradas se pintan con el pintor y declaran <code>WidgetInfo::labeled(Button, …)</code>. Así <code>egui_kittest</code> encuentra «Borradores de correo» una sola vez y puede pulsarlo.</td><td><span class="n n1">N1</span></td></tr>
-    <tr><td><code>VISTAS</code> reordenado al orden del riel.</td><td>Ctrl+1…9 queda alineado con el número de estación. Cambia el hábito actual: decisión D3.</td><td><span class="n n1">N1</span> · <span class="tag t-dec">decisión</span></td></tr>
+    <tr><td><code>VISTAS</code> reordenado al orden del riel.</td><td>Ctrl+1…9 queda alineado con el número de estación. Cambia el hábito actual; el usuario lo eligió (D3).</td><td><span class="n n1">N1</span> · <span class="tag t-dec">D3 decidida</span></td></tr>
     <tr><td>Conteos del riel desde la caché de <code>view_cache</code>.</td><td>El prototipo v2 llamaba <code>conteos()</code> en cada cuadro (O(n)). La referencia reusa la caché por <code>revision</code>.</td><td><span class="n n1">N1</span></td></tr>
   </table></div>
 </section>
@@ -869,7 +869,7 @@ mod tests {
       <h4>Cambios</h4><ul>
         <li><b>R2 (referencia):</b> cabecera «Paso 2 de 5 · Revisar · Espera»; tarjetas con ícono; barra segmentada; «Siguiente paso» si hay filas en Tu criterio (filtra <code>Estado::Atencion</code>); chips con ícono.</li>
         <li><b>R3:</b> tabla en <code>denso</code>; botones de la barra masiva con <code>boton</code>.</li>
-        <li><b>R4:</b> rótulos de estado (decisión D4).</li>
+        <li><b>R4:</b> rótulos de estado: «Tu criterio» y «Visada» (D4).</li>
         <li><b>R6:</b> en el detalle, «¿Por qué?» en castellano, opciones con consecuencia y texto trazable (M2).</li>
       </ul></div><div>
       <h4>Aceptación</h4><ul class="criterios">
@@ -929,7 +929,7 @@ mod tests {
   <div class="vista"><h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.00 7.00 L3.00 18.50 L4.50 20.00 L19.50 20.00 L21.00 18.50 L21.00 9.50 L19.50 8.00 L11.50 8.00 L9.50 5.50 L4.50 5.50 L3.00 7.00"/></svg> Primer uso (sin nómina abierta)</h3>
     <div class="meta"><span><b>Archivo:</b> <code>ui.rs::vacio</code> (1649)</span><span><b>Dueño:</b> coordinador</span><span><b>Encargo:</b> R9</span></div>
     <ul>
-      <li>Ilustración de la bandeja (PNG incrustado, decisión D5), título «Empieza tu jornada», tres acciones: «Abrir Excel o ZIP», «Descargar desde SITFA» (solo navega a la vista; no inicia nada) y «Probar con el ejemplo ficticio».</li>
+      <li>Ilustración de la bandeja (PNG incrustado, D5), título «Empieza tu jornada», tres acciones: «Abrir Excel o ZIP», «Descargar desde SITFA» (solo navega a la vista; no inicia nada) y «Probar con el ejemplo ficticio».</li>
       <li>Franja con las 5 estaciones y lo que entrega cada una; «Lo que Flow nunca hace» en 4 etiquetas.</li>
       <li class="criterios">Aceptación: prueba de interfaz sin trabajo abierto que encuentra los tres botones; «Probar con el ejemplo ficticio» abre el ejemplo Espera (13 propuestas y 2 para tu criterio).</li>
     </ul>
@@ -954,8 +954,8 @@ mod tests {
   <p>Solo rótulos de interfaz. <span class="n n1">N1</span> Cada texto de «Hoy» está verificado en <code>d2c245e</code>. Las observaciones y los textos de reglas no se tocan.</p>
   <div class="tabla"><table>
     <tr><th>Lugar</th><th>Hoy</th><th>Propuesta</th></tr>
-    <tr><td><code>trabajo.rs:116</code> (vía <code>Estado::rotulo()</code> nuevo)</td><td>Revisar</td><td>Tu criterio <span class="tag t-dec">D4</span></td></tr>
-    <tr><td><code>trabajo.rs:117</code> (ídem)</td><td>Revisada</td><td>Visada <span class="tag t-dec">D4</span></td></tr>
+    <tr><td><code>trabajo.rs:116</code> (vía <code>Estado::rotulo()</code> nuevo)</td><td>Revisar</td><td>Tu criterio <span class="tag t-dec">D4 decidida</span></td></tr>
+    <tr><td><code>trabajo.rs:117</code> (ídem)</td><td>Revisada</td><td>Visada <span class="tag t-dec">D4 decidida</span></td></tr>
     <tr><td><code>ui.rs:2673</code>, <code>:2715</code></td><td>⚠ Falta destinatario</td><td>¿A quién va?</td></tr>
     <tr><td><code>ui.rs:1835</code></td><td>Revisión: {n}/{m} (sin excluidas)</td><td>{n} de {m} revisadas · las excluidas no cuentan <span class="tag t-real">en referencia</span></td></tr>
     <tr><td><code>ui.rs:1403</code></td><td>No envía correos ni escribe en RUS. Solo borradores, con CC fijo.</td><td>Recuadro GARANTÍAS con 3 líneas <span class="tag t-real">en referencia</span></td></tr>
@@ -1028,7 +1028,7 @@ DISPLAY=:77 LIBGL_ALWAYS_SOFTWARE=1 app/target/debug/flow_rust --screenshot /tmp
   <ul>
     <li>Las líneas del recuadro de garantías quedan algo separadas (se pinta de abajo hacia arriba dentro de <code>bottom_up</code>). Se ajusta en R3.</li>
     <li>La barra de estado inferior todavía muestra □ (glifo sin fuente). Se resuelve en R1.</li>
-    <li>El chip de la tabla sigue diciendo «Revisar» y «Revisada» hasta R4 y D4.</li>
+    <li>El chip de la tabla sigue diciendo «Revisar» y «Revisada» hasta R4 (D4: «Tu criterio» y «Visada»).</li>
     <li><code>theme::denso</code> y <code>Estilo::Peligro</code> llevan <code>#[allow(dead_code)]</code> hasta R3.</li>
   </ul>
 </section>
@@ -1060,14 +1060,15 @@ DISPLAY=:77 LIBGL_ALWAYS_SOFTWARE=1 app/target/debug/flow_rust --screenshot /tmp
 <!-- ═════════ 14 DECISIONES ═════════ -->
 <section id="decisiones">
   <div class="kick"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 4.00 L12.00 19.50"/><path d="M8.00 20.00 L16.00 20.00"/><path d="M4.50 6.50 L19.50 6.50"/><path d="M4.50 6.50 L2.30 12.30"/><path d="M4.50 6.50 L6.70 12.30"/><path d="M6.80 12.30 L6.75 12.78 L6.60 13.24 L6.36 13.65 L6.04 14.01 L5.65 14.29 L5.21 14.49 L4.74 14.59 L4.26 14.59 L3.79 14.49 L3.35 14.29 L2.96 14.01 L2.64 13.65 L2.40 13.24 L2.25 12.78 L2.20 12.30"/><path d="M2.20 12.30 L6.80 12.30"/><path d="M19.50 6.50 L17.30 12.30"/><path d="M19.50 6.50 L21.70 12.30"/><path d="M21.80 12.30 L21.75 12.78 L21.60 13.24 L21.36 13.65 L21.04 14.01 L20.65 14.29 L20.21 14.49 L19.74 14.59 L19.26 14.59 L18.79 14.49 L18.35 14.29 L17.96 14.01 L17.64 13.65 L17.40 13.24 L17.25 12.78 L17.20 12.30"/><path d="M17.20 12.30 L21.80 12.30"/></svg> 14 · Decisiones y riesgos</div>
-  <h2>Lo que decide el usuario antes de empezar.</h2>
+  <h2>Seis decisiones, ya tomadas por el usuario.</h2>
+  <div class="aviso ok"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="2.4"/><path d="M10.40 7.20 L10.40 11.00"/><path d="M13.60 7.20 L13.60 11.00"/><rect x="4.5" y="11" width="15" height="4.5" rx="1.4"/><path d="M4.50 19.50 L19.50 19.50"/></svg><div><b>Decididas el 17-dic-2026</b> por el usuario, en la revisión de esta especificación. Las seis siguen la recomendación. Esto fija el diseño a implementar; no es un acta de uso real ni marca nada como aceptado.</div></div>
   <div class="dec">
-    <div><b>D1 · Paleta</b>Violeta tinta y hilo dorado. Si se rechaza, solo cambian los valores de <code>Pal</code> y las pruebas de contraste fijan el mínimo.</div>
-    <div><b>D2 · Orden del riel</b>Descargar → Revisar → Comunicar → Resolver → Informar, con Meta 4 dentro de Informar.</div>
-    <div><b>D3 · Atajos</b>Ctrl+1…9 pasan al orden del riel (hoy Ctrl+1 = Descargador, Ctrl+2 = Meta 4, Ctrl+3 = Trabajo…). La referencia ya lo hace; revertirlo cuesta una línea y una prueba.</div>
-    <div><b>D4 · Rótulos de estado</b>«Revisar» → «Tu criterio», «Revisada» → «Visada». Solo en la interfaz; <code>label()</code> no cambia.</div>
-    <div><b>D5 · Ilustraciones</b>PNG generado desde el SVG e incrustado (se decodifica con <code>image</code>, que ya es dependencia), o dibujo con el pintor. Recomendación: PNG, porque llevan texto.</div>
-    <div><b>D6 · Animaciones</b>Momentos de ≤ 0,7 s con «Reducir movimiento» en Ajustes, o sin animaciones.</div>
+    <div><b>D1 · Paleta → violeta tinta + hilo dorado</b>Se adopta la paleta del parche de referencia (<code>#5A32C0</code>, <code>#E8B64C</code>). Las pruebas de contraste fijan el mínimo AA.</div>
+    <div><b>D2 · Orden del riel → cinco estaciones</b>Descargar → Revisar → Comunicar → Resolver → Informar. Meta 4 va dentro de Informar, junto a Resultados.</div>
+    <div><b>D3 · Atajos → orden del riel</b>Ctrl+1 Descargador, Ctrl+2 Trabajo, Ctrl+3 Correos, Ctrl+4 Resoluciones, Ctrl+5 Resultados, Ctrl+6 Meta 4, Ctrl+7 Contactos, Ctrl+8 Anonimizador, Ctrl+9 Ajustes. Ya está en la referencia y lo fija <code>el_orden_de_los_atajos_sigue_al_riel</code>.</div>
+    <div><b>D4 · Rótulos → «Tu criterio» y «Visada»</b>Solo en la interfaz, con <code>Estado::rotulo()</code> nuevo. <code>label()</code> no cambia porque es clave de conteos.</div>
+    <div><b>D5 · Ilustraciones → PNG incrustado</b>Se generan desde el SVG de <code>fuentes/ilustraciones.py</code>, se incrustan con <code>include_bytes!</code> y se decodifican con <code>image</code>, que ya es dependencia.</div>
+    <div><b>D6 · Animaciones → sí, con «Reducir movimiento»</b>Momentos de 0,7 s como máximo. La opción en Ajustes los deja en su valor final.</div>
   </div>
   <h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 3.80 L21.20 19.60 L2.80 19.60 L12.00 3.80"/><path d="M12.00 9.60 L12.00 14.00"/><circle cx="12" cy="16.8" r="0.35"/></svg> Riesgos</h3>
   <div class="tabla"><table>
