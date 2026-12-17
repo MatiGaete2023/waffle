@@ -68,7 +68,7 @@ Actualizado: 4 de diciembre de 2026. Este archivo es la única fuente del estado
 
 [Informe](informes/ANALISIS_RESIDENCIA_VS_FINAL_20261217.md) y comparador `tools/comparar_residencia.py` (solo agregados). Acuerdo de celdas del 95,2 %; el 38 % de las diferencias está en W. Causa principal: 89 cotejos ambiguos por variantes de nombre de residencia y 18 filas «NO COMPARABLE» con listados completos.
 
-**Cambios aplicados por decisión del usuario (§6 del informe).** Rama `claude/kind-dijkstra-dxwq3s`; `ABIERTO` hasta la CI.
+**Cambios aplicados por decisión del usuario (§6 del informe).** Rama `claude/kind-dijkstra-dxwq3s`. **`HECHO`**: CI [50080995908](https://github.com/MatiGaete2023/waffle/actions/runs/50080995908) (Linux y Windows) y Residencia [50080991615](https://github.com/MatiGaete2023/waffle/actions/runs/50080991615) en verde sobre `f820f1f`.
 - Enlace por RUT+RIT con cambio de residencia (C, tipo y código desde la fuente, con alerta); alias con localidad final; código «COD/ MEJOR NINEZ» reconocido.
 - W toma la última bitácora del mes sin exigir autoría (con alerta). V de NO a SI queda en REVISAR.
 - I en filas sin enlace; valores por defecto de altas (L, S, T, U, V, X, Y); X en PROGRAMA MI ABOGADO, NAD o NO POSEE; grafía del catálogo en C.
