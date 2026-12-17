@@ -613,6 +613,7 @@ pub fn leer_historico(
         .ok_or("HISTORICO_NO_VERIFICADA")?;
     let col = |h: &str| cabecera.iter().position(|c| *c == normalizar(h)).ok_or("HISTORICO_NO_VERIFICADA");
     let (col_fecha, col_causal) = (col("Fecha egreso")?, col("Causal egreso")?);
+    let col_ingreso = cabecera.iter().position(|c| *c == normalizar("Fecha ingreso"));
     let (mut resultado, mut advertencias) = (vec![], vec![]);
     for (i, fila) in filas.iter().enumerate() {
         let c = celdas(*fila);
@@ -625,8 +626,12 @@ pub fn leer_historico(
             continue;
         }
         let literal: serde_json::Map<String, Value> = originales.iter().cloned().zip(valores.iter().map(|v| json!(v))).collect();
-        resultado.push(json!({"Programa":valores[col_programa],"Fecha egreso":valores[col_fecha],"Causal egreso":valores[col_causal],
-            "fila":i + 1,"literal":literal}));
+        let mut fila_json = json!({"Programa":valores[col_programa],"Fecha egreso":valores[col_fecha],"Causal egreso":valores[col_causal],
+            "fila":i + 1,"literal":literal});
+        if let Some(ci) = col_ingreso {
+            fila_json["Fecha ingreso"] = json!(valores[ci]);
+        }
+        resultado.push(fila_json);
     }
     let campos = campos_titular(&doc, &egreso, &programas);
     let unidos = campos.iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>().join(" | ");
@@ -806,6 +811,7 @@ pub fn leer_calendario(datos: &[u8], args: &[String], fuente: &str, capturada: &
         return Err("Cambió la estructura del calendario; no se leyó para no perder proyecciones.".into());
     }
     let mut proyecciones = vec![];
+    let mut advertencias = vec![];
     for (i, fila) in candidatas[0].iter().skip(1).enumerate() {
         let c = celdas(*fila).iter().map(|e| texto(*e)).collect::<Vec<_>>();
         if c.iter().all(|s| s.is_empty()) {
@@ -820,7 +826,10 @@ pub fn leer_calendario(datos: &[u8], args: &[String], fuente: &str, capturada: &
         }
         let informe = fecha_calendario(&c[1], true, "Fecha Informe")?;
         if (estado == "ENVIADO") != !informe.is_empty() {
-            return Err("Estado y fecha de informe del calendario no concuerdan.".into());
+            // Decisión 3A (diferencia declarada con Flow Python, que rechaza el calendario completo): solo se aparta
+            // la fila incoherente y se conservan las demás proyecciones del ingreso.
+            advertencias.push(json!({"codigo": CAL_FILA_ESTADO_FECHA, "fila": i + 1, "estado": estado}));
+            continue;
         }
         proyecciones.push(json!({"fila":i+1,"fecha_proyeccion":fecha_calendario(&c[0],false,"Fecha Proyección")?,"fecha_informe":informe,"estado":estado}));
     }
@@ -835,10 +844,16 @@ pub fn leer_calendario(datos: &[u8], args: &[String], fuente: &str, capturada: &
         }
         None
     };
-    Ok(
-        json!({"tribunal_codigo":tribunal,"causa_id":causa,"ingreso_id":ingreso,"proyecciones":proyecciones,"plazo_remision_meses":plazo("plazo remision"),"plazo_intervencion_meses":plazo("plazo intervencion"),"source":fuente,"captured_at":capturada,"html_sha256":super::xls::huella(datos)}),
-    )
+    let mut leido = json!({"tribunal_codigo":tribunal,"causa_id":causa,"ingreso_id":ingreso,"proyecciones":proyecciones,"plazo_remision_meses":plazo("plazo remision"),"plazo_intervencion_meses":plazo("plazo intervencion"),"source":fuente,"captured_at":capturada,"html_sha256":super::xls::huella(datos)});
+    // Sin filas apartadas la salida es la misma de Flow Python.
+    if !advertencias.is_empty() {
+        leido["advertencias"] = json!(advertencias);
+    }
+    Ok(leido)
 }
+
+/// Decisión 3A: código de la fila de calendario apartada por estado y fecha de informe incoherentes.
+pub const CAL_FILA_ESTADO_FECHA: &str = "CAL_FILA_ESTADO_FECHA";
 
 #[cfg(test)]
 mod pruebas_cobertura_bitacora {
@@ -965,20 +980,60 @@ mod tests {
         }
     }
 
-    fn diferencia_con_python(c: &Value) -> Option<Value> {
+    /// Decisión 3A · diferencia declarada con Flow Python: en estos casos Python rechaza el calendario completo
+    /// («Estado y fecha de informe del calendario no concuerdan.») y Flow Rust aparta solo la fila incoherente
+    /// (caso, fila apartada, estado de esa fila), conservando la proyección coherente de la fila 1.
+    const DIFERENCIAS_3A: [(&str, u64, &str); 2] =
+        [("cal_estado_sin_fecha", 2, "ENVIADO"), ("cal_enviado_guiones_separados", 2, "ENVIADO")];
+
+    /// Lo que Flow Rust debe entregar: la salida de Python o, en un caso declarado, la lectura sin la fila apartada.
+    fn esperado(c: &Value) -> Value {
+        let Some((_, fila, estado)) = DIFERENCIAS_3A.iter().find(|(caso, ..)| c["caso"] == *caso) else {
+            return c["python"].clone();
+        };
+        assert_eq!(c["python"]["error"], "Estado y fecha de informe del calendario no concuerdan.", "{}", c["caso"]);
+        serde_json::json!({"ok": {
+            "tribunal_codigo": "49", "causa_id": "100", "ingreso_id": "201",
+            "proyecciones": [{"fila": 1, "fecha_proyeccion": "2026-06-01", "fecha_informe": "2026-05-28", "estado": "ENVIADO"}],
+            "plazo_remision_meses": 3, "plazo_intervencion_meses": 6, "source": "ficticio.html", "captured_at": CAPTURADA,
+            "html_sha256": super::super::xls::huella(c["html"].as_str().unwrap().as_bytes()),
+            "advertencias": [{"codigo": CAL_FILA_ESTADO_FECHA, "fila": fila, "estado": estado}],
+        }})
+    }
+
+    fn diferencia(c: &Value, esperado: &Value) -> Option<Value> {
         let obtenido = match leer(c, c["html"].as_str().unwrap().as_bytes()) {
             Ok(v) => serde_json::json!({"ok": v}),
             Err(e) => serde_json::json!({"error": e}),
         };
-        (obtenido != c["python"]).then_some(obtenido)
+        (&obtenido != esperado).then_some(obtenido)
+    }
+
+    fn diferencia_con_python(c: &Value) -> Option<Value> {
+        diferencia(c, &esperado(c))
     }
 
     #[test]
     fn oraculo_de_lecturas_detecta_un_error_alterado() {
-        let mut c = casos().into_iter().find(|c| c["caso"] == "cal_enviado_guiones_separados").unwrap();
+        let mut c = casos().into_iter().find(|c| c["caso"] == "cal_estado_desconocido").unwrap();
         assert!(diferencia_con_python(&c).is_none());
         c["python"]["error"] = serde_json::json!("Error distinto");
         assert!(diferencia_con_python(&c).is_some());
+    }
+
+    /// 3A: el comparador de la diferencia declarada falla si se altera la fila apartada o se pierde la advertencia.
+    #[test]
+    fn diferencia_declarada_3a_detecta_una_expectativa_alterada() {
+        let casos = casos();
+        let c = casos.iter().find(|c| c["caso"] == "cal_enviado_guiones_separados").unwrap();
+        let mut e = esperado(c);
+        assert!(diferencia(c, &e).is_none());
+        e["ok"]["advertencias"][0]["fila"] = serde_json::json!(1);
+        assert!(diferencia(c, &e).is_some(), "fila apartada alterada");
+        let mut e = esperado(c);
+        e["ok"].as_object_mut().unwrap().remove("advertencias");
+        assert!(diferencia(c, &e).is_some(), "advertencia ausente");
+        assert!(diferencia(c, &c["python"]).is_some(), "Python rechaza el calendario completo");
     }
 
     /// E-Q1: las mismas salidas que los lectores vigentes de Flow Python (`app/qa/generar_lecturas.py`).
@@ -1015,6 +1070,43 @@ mod tests {
         }
         println!("LECTURAS: {iguales}/{}, negativas {negativas}/{total_neg}, fallos {}", casos.len(), fallos.len());
         assert_eq!(casos.len(), 35, "el fixture cambió de tamaño: regenerar y revisar");
+        let declaradas = casos.iter().filter(|c| DIFERENCIAS_3A.iter().any(|(caso, ..)| c["caso"] == *caso)).count();
+        assert_eq!(declaradas, DIFERENCIAS_3A.len(), "falta un caso de la diferencia declarada 3A en el fixture");
         assert!(fallos.is_empty(), "{} lecturas difieren de Flow Python", fallos.len());
+    }
+
+    /// MOT-01 (C5b): `leer_historico` extrae la columna opcional `"Fecha Ingreso"` cuando viene en el HTML y la omite
+    /// si la tabla antigua no la trae (compatibilidad con oráculos congelados).
+    #[test]
+    fn leer_historico_extrae_fecha_ingreso_opcional() {
+        let html_con = br#"<html><body>
+            <div>RUT: 11.111.111-1</div>
+            <h3>Ingreso Historico Proteccion</h3>
+            <table>
+                <tr><th>Programa</th><th>Fecha Ingreso</th><th>Fecha Egreso</th><th>Causal Egreso</th></tr>
+                <tr><td>RESIDENCIA FICTICIA</td><td>10/03/2026</td><td></td><td></td></tr>
+                <tr><td>PRM ANTERIOR</td><td>01/01/2025</td><td>15/06/2025</td><td>Egreso</td></tr>
+            </table>
+        </body></html>"#;
+        let leido = leer_historico(html_con, "ficticio.html", CAPTURADA, &["11111111-1"], "11111111-1").unwrap();
+        assert_eq!(leido["ownership"], "VERIFICADA");
+        let filas = leido["filas"].as_array().unwrap();
+        assert_eq!(filas.len(), 2);
+        assert_eq!(filas[0]["Programa"], "RESIDENCIA FICTICIA");
+        assert_eq!(filas[0]["Fecha ingreso"], "10/03/2026");
+        assert_eq!(filas[0]["Fecha egreso"], "");
+        assert_eq!(filas[1]["Fecha ingreso"], "01/01/2025");
+        assert_eq!(filas[1]["Fecha egreso"], "15/06/2025");
+
+        let html_sin = br#"<html><body>
+            <div>RUT: 11.111.111-1</div>
+            <h3>Ingreso Historico Proteccion</h3>
+            <table>
+                <tr><th>Programa</th><th>Fecha Egreso</th><th>Causal Egreso</th></tr>
+                <tr><td>PRM ANTERIOR</td><td>15/06/2025</td><td>Egreso</td></tr>
+            </table>
+        </body></html>"#;
+        let sin = leer_historico(html_sin, "ficticio.html", CAPTURADA, &["11111111-1"], "11111111-1").unwrap();
+        assert!(sin["filas"][0].get("Fecha ingreso").is_none());
     }
 }

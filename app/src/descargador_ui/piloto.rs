@@ -143,8 +143,15 @@ impl Piloto {
         egui::CollapsingHeader::new("Descarga con varias pestañas")
             .default_open(self.usar_tres)
             .show(ui, |ui| {
-                ui.checkbox(&mut self.usar_tres, "Usar varias pestañas en las descargas (hasta cuatro)");
-                ui.label(format!("La pestaña 1 usa la conexión principal. Abre SITFA en hasta tres pestañas más (ideal: una ventana por pestaña) y pega un código distinto en cada una. Extensión Integral {}.", flow_rust::descargador::extension::version(flow_rust::descargador::Edicion::Integral)));
+                ui.checkbox(&mut self.usar_tres, format!("Usar varias pestañas en las descargas (hasta {})", piloto::PESTANAS));
+                ui.label(format!("La pestaña 1 usa la conexión principal. Abre SITFA en hasta {} pestañas más (ideal: una ventana por pestaña) y pega un código distinto en cada una. Extensión Integral {}.", piloto::PESTANAS - 1, flow_rust::descargador::extension::version(flow_rust::descargador::Edicion::Integral)));
+                // U10 (D13): el total efectivo con el límite global; más pestañas no suben la carga sobre SITFA.
+                let n = 1 + actual;
+                let tope = flow_rust::descargador::preferencias::tope_por_pestana(flow_rust::descargador::preferencias::CONCURRENCIA_MAX, n);
+                ui.label(RichText::new(format!(
+                    "Con {n} pestaña(s): hasta {tope} lecturas simultáneas por pestaña en bitácoras, {} en total (límite global {}).",
+                    n * tope, flow_rust::descargador::preferencias::CONCURRENCIA_GLOBAL_DEFECTO
+                )).color(p.muted).size(12.0));
                 ui.label("Los listados y, en «Consultar y crear paquete», las bitácoras con calendarios, historia e histórico se reparten entre las conexiones (por tribunal, modalidad o pestaña). Con PDF o filtros del formulario se usa la pestaña principal.");
                 ui.ctx().request_repaint_after(Duration::from_millis(500));
                 for (i, extra) in self.adicionales.iter_mut().enumerate() {

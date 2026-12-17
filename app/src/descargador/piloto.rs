@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 pub const TIPO: &str = "PILOTO_LISTADOS";
 /// Máximo de conexiones simultáneas (la principal y hasta tres adicionales).
-pub const PESTANAS: usize = 4;
+pub const PESTANAS: usize = 6;
 
 #[derive(Debug)]
 pub enum Evento {
@@ -242,6 +242,7 @@ fn ejecutar_preparado(
         evidencia: false,
         conservar_filtros: false,
         pausa,
+        reintentos_red: 2,
     };
     let inicio = Instant::now();
     let turnos = lote::Turnos::default();

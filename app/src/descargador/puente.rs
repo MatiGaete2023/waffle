@@ -37,11 +37,15 @@ const DATOS_MAXIMO: usize = 112 * 1024 * 1024;
 const MEMORIA_CUERPOS_MAXIMO: usize = 160 * 1024 * 1024;
 const CABECERAS_MAXIMO: usize = 16 * 1024;
 const PLAZO_CABECERAS: Duration = Duration::from_secs(5);
-const PLAZO_CUERPO: Duration = Duration::from_secs(30);
+const PLAZO_CUERPO: Duration = Duration::from_secs(60);
 const PLAZO_ESCRITURA: Duration = Duration::from_secs(10);
 const PLAZO_INACTIVO_KEEPALIVE: Duration = Duration::from_secs(10);
 const MAX_PETICIONES_CONEXION: usize = 64;
-const MAX_EN_VUELO: usize = 3;
+const MAX_EN_VUELO: usize = super::preferencias::CONCURRENCIA_MAX;
+/// Margen tras vencer el plazo de una tarea antes de purgarla de `en_vuelo`.
+const GRACIA_PURGA_EN_VUELO: Duration = Duration::from_secs(15);
+/// Lecturas sanas consecutivas necesarias para recuperar la concurrencia tras degradación.
+const SANAS_PARA_RECUPERAR: usize = 10;
 
 fn tomar<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     // No se ejecuta código de usuario bajo estos locks; cada mutación es una operación de colección.
@@ -50,6 +54,12 @@ fn tomar<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn lectura_paralela(comando: &str) -> bool {
     LECTURAS_INTEGRAL.contains(&comando)
+}
+
+/// C (04-dic): una historia lenta o fallida no baja la concurrencia de la pestaña. La historia ya tiene su propia
+/// protección en Flow (`LectorHistoria.control_pausa`); contarla aquí dejaba también las bitácoras en una lectura.
+fn cuenta_para_degradar(comando: &str) -> bool {
+    comando != "history_open"
 }
 
 fn presupuesto(comando: &str) -> usize {
@@ -69,6 +79,7 @@ struct Pendiente {
 struct Despacho {
     configurado: usize,
     fallas: usize,
+    sanas_seguidas: usize,
     degradado: bool,
     en_vuelo: HashMap<String, (bool, Instant, Duration)>,
 }
@@ -80,17 +91,28 @@ impl Despacho {
     fn purgar_vencidas(&mut self) {
         let ahora = Instant::now();
         self.en_vuelo.retain(|_, (_, inicio, plazo)| {
-            ahora.saturating_duration_since(*inicio) <= *plazo + Duration::from_secs(90)
+            ahora.saturating_duration_since(*inicio) <= *plazo + GRACIA_PURGA_EN_VUELO
         });
     }
     fn tarea_en_plazo(&self) -> bool {
         self.en_vuelo.values().any(|(_, inicio, plazo)| inicio.elapsed() <= *plazo)
     }
     fn admite(&self, comando: &str) -> bool {
-        self.en_vuelo.is_empty() || (lectura_paralela(comando) && self.en_vuelo.values().all(|(p, _, _)| *p) && self.en_vuelo.len() < self.limite())
+        // `unlock` nunca debe quedar atrapado detrás de una tarea vencida.
+        comando == "unlock"
+            || self.en_vuelo.is_empty()
+            || (lectura_paralela(comando) && self.en_vuelo.values().all(|(p, _, _)| *p) && self.en_vuelo.len() < self.limite())
     }
     fn resultado(&mut self, sano: bool) {
-        if sano { self.fallas = 0; } else {
+        if sano {
+            self.fallas = 0;
+            self.sanas_seguidas = self.sanas_seguidas.saturating_add(1);
+            if self.degradado && self.sanas_seguidas >= SANAS_PARA_RECUPERAR {
+                self.degradado = false;
+                self.sanas_seguidas = 0;
+            }
+        } else {
+            self.sanas_seguidas = 0;
             self.fallas = self.fallas.saturating_add(1);
             if self.fallas >= 2 { self.degradado = true; }
         }
@@ -277,7 +299,7 @@ fn respuesta_http(
         write!(socket, "Cache-Control: no-store\r\nVary: Origin\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\n", cuerpo.len())?;
         if let Some(o) = origen { write!(socket, "Access-Control-Allow-Origin: {o}\r\n")?; }
         if preflight {
-            socket.write_all(b"Access-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, X-Sitfa-Code, X-Sitfa-Extension, X-Sitfa-Task\r\nAccess-Control-Allow-Private-Network: true\r\n")?;
+            socket.write_all(b"Access-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, X-Sitfa-Code, X-Sitfa-Extension, X-Sitfa-Task\r\nAccess-Control-Allow-Private-Network: true\r\nAccess-Control-Max-Age: 86400\r\n")?;
         }
         socket.write_all(b"\r\n")?;
         socket.write_all(cuerpo.as_bytes())?;
@@ -353,6 +375,8 @@ struct Estado {
     pendientes: Mutex<HashMap<String, Pendiente>>,
     despacho: Mutex<Despacho>,
     visto: Mutex<Option<Instant>>,
+    /// Aviso para la página de conexión, entregado una vez en la próxima respuesta `idle` de `/next`.
+    aviso: Mutex<Option<&'static str>>,
     memoria_cuerpos: AtomicUsize,
     cerrado: AtomicBool,
     /// La última verificación de la extensión fue Integral: habilita `LECTURAS_INTEGRAL`.
@@ -463,6 +487,12 @@ fn atender(estado: &Estado, peticion: &mut Peticion<'_>, mantener: bool) -> bool
         if peticion.cabeceras.contains_key("content-length") || peticion.cabeceras.contains_key("transfer-encoding") {
             return responder(peticion, 400, json!({"error": "INVALID_MESSAGE"}), false);
         }
+        if ruta == "/ping" {
+            if tomar(&estado.origen).is_none() {
+                return responder(peticion, 409, json!({"error": "NOT_CONNECTED"}), mantener);
+            }
+            return responder(peticion, 200, json!({"ok": true}), mantener);
+        }
         if ruta != "/next" || tomar(&estado.origen).is_none() { return responder(peticion, 404, json!({}), mantener); }
         let limite = Instant::now() + ESPERA_TAREA;
         let mut cola = tomar(&estado.tareas);
@@ -483,7 +513,11 @@ fn atender(estado: &Estado, peticion: &mut Peticion<'_>, mantener: bool) -> bool
             if resta.is_zero() || estado.cerrado.load(Ordering::SeqCst) {
                 drop(cola);
                 let paralelo = if estado.integral.load(Ordering::SeqCst) { tomar(&estado.despacho).limite() } else { 1 };
-                return responder(peticion, 200, json!({"idle":true,"parallel":paralelo}), mantener);
+                let mut inactiva = json!({"idle":true,"parallel":paralelo});
+                if let Some(aviso) = tomar(&estado.aviso).take() {
+                    inactiva["notice"] = json!(aviso);
+                }
+                return responder(peticion, 200, inactiva, mantener);
             }
             cola = estado.hay_tarea.wait_timeout(cola, resta).unwrap_or_else(|e| e.into_inner()).0;
         }
@@ -531,6 +565,7 @@ fn atender(estado: &Estado, peticion: &mut Peticion<'_>, mantener: bool) -> bool
         }
         *fijado = Some(origen);
         *tomar(&estado.visto) = Some(Instant::now());
+        *tomar(&estado.aviso) = None;
         drop(fijado);
         tomar(&estado.despacho).en_vuelo.clear();
         estado.hay_tarea.notify_all();
@@ -552,9 +587,10 @@ fn atender(estado: &Estado, peticion: &mut Peticion<'_>, mantener: bool) -> bool
         let (status, datos) = ErrorHttp::Grande.respuesta();
         return responder(peticion, status, datos, mantener);
     }
+    let cuenta = pendientes.get(id).is_some_and(|p| cuenta_para_degradar(&p.comando));
     let mut d = tomar(&estado.despacho);
     let activa = d.en_vuelo.remove(id).is_some();
-    if activa { d.resultado(sano); }
+    if activa && cuenta { d.resultado(sano); }
     drop(d);
     let canal = if activa { pendientes.remove(id) } else { None };
     drop(pendientes);
@@ -664,6 +700,7 @@ impl Puente {
             pendientes: Mutex::new(HashMap::new()),
             despacho: Mutex::new(Despacho::default()),
             visto: Mutex::new(None),
+            aviso: Mutex::new(None),
             memoria_cuerpos: AtomicUsize::new(0),
             cerrado: AtomicBool::new(false),
             integral: AtomicBool::new(false),
@@ -671,9 +708,9 @@ impl Puente {
             search_and_download: AtomicBool::new(false),
             extension: Mutex::new(None),
         });
-        // Tres peticiones de trabajo como máximo, más polls y control; número fijo de hilos.
+        // Peticiones de trabajo simultáneas, heartbeats `/ping`, preflights y sockets keep-alive: pool amplio acotado.
         let servidor = Arc::new(servidor);
-        for _ in 0..8 {
+        for _ in 0..24 {
             let (servidor, estado) = (servidor.clone(), estado.clone());
             std::thread::spawn(move || {
                 while !estado.cerrado.load(Ordering::SeqCst) {
@@ -751,6 +788,12 @@ impl Puente {
     /// La extensión se conectó y sigue consultando, o tiene una tarea tomada dentro de su plazo.
     /// Con tope 1 la extensión no consulta `/next` mientras ejecuta una tarea: una búsqueda SITFA
     /// de más de `VIGENCIA_CONEXION` no significa que la pestaña se haya desconectado.
+    /// Fase 2 dejó esta pestaña fuera del reparto: su página de conexión lo muestra y suelta SITFA al recibirlo.
+    pub fn avisar_pestana_liberada(&self) {
+        *tomar(&self.estado.aviso) = Some("TAB_RELEASED");
+        self.estado.hay_tarea.notify_all();
+    }
+
     pub fn conectado(&self) -> bool {
         if self.estado.cerrado.load(Ordering::SeqCst) || tomar(&self.estado.origen).is_none() {
             return false;
@@ -814,7 +857,7 @@ impl Puente {
         self.estado.hay_tarea.notify_all();
         let respuesta = recepcion.recv_timeout(plazo);
         tomar(&self.estado.pendientes).remove(&id);
-        if respuesta.is_err() {
+        if respuesta.is_err() && cuenta_para_degradar(comando) {
             // No liberar un fetch en vuelo hasta que Chrome lo confirme, para no exceder el tope real.
             tomar(&self.estado.despacho).resultado(false);
         }
@@ -923,18 +966,53 @@ mod tests {
     }
 
     #[test]
-    fn despacho_tope_tres_y_degradacion() {
+    fn despacho_tope_cuatro_y_degradacion() {
         let mut d = Despacho { configurado: 99, ..Default::default() };
-        for i in 0..3 {
+        for i in 0..4 {
             assert!(d.admite("diary_open"));
             d.en_vuelo.insert(i.to_string(), (true, Instant::now(), Duration::from_secs(30)));
         }
         assert!(!d.admite("diary_open")); assert!(!d.admite("search"));
-        d.en_vuelo.clear(); d.resultado(false); assert_eq!(d.limite(), 3);
+        d.en_vuelo.clear(); d.resultado(false); assert_eq!(d.limite(), 4);
         d.resultado(false); assert_eq!(d.limite(), 1);
         d.en_vuelo.insert("sintetica".into(), (true, Instant::now(), Duration::from_secs(30)));
         assert!(!d.admite("history_open"));
         d.resultado(true); assert_eq!(d.limite(), 1);
+        // Tras 10 lecturas sanas consecutivas (incluyendo la anterior), la concurrencia se recupera automáticamente.
+        for _ in 1..SANAS_PARA_RECUPERAR {
+            d.resultado(true);
+        }
+        assert_eq!(d.limite(), 4);
+        // `unlock` siempre pasa aunque haya una tarea vencida en vuelo.
+        d.en_vuelo.insert("colgada".into(), (false, Instant::now() - Duration::from_secs(120), Duration::from_secs(75)));
+        assert!(d.admite("unlock"));
+        d.purgar_vencidas();
+        assert!(!d.en_vuelo.contains_key("colgada"));
+        assert!(d.en_vuelo.contains_key("sintetica"));
+    }
+
+    #[test]
+    fn puente_responde_ping_y_cache_cors() {
+        let p = Puente::abrir().unwrap();
+        let origen = format!("chrome-extension://{}", "a".repeat(32));
+        // Preflight OPTIONS incluye Access-Control-Max-Age para evitar inundación de preflights.
+        let mut sock = TcpStream::connect((Ipv4Addr::LOCALHOST, p.puerto())).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(
+            sock,
+            "OPTIONS /next HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: {origen}\r\nConnection: close\r\n\r\n",
+            p.puerto()
+        ).unwrap();
+        let mut resp = String::new();
+        sock.read_to_string(&mut resp).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 204"));
+        assert!(resp.contains("Access-Control-Max-Age: 86400"));
+
+        // Antes de conectar, /ping devuelve 409 NOT_CONNECTED; después de conectar, 200 ok.
+        assert_eq!(pedir(&p, "GET", "/ping", &origen, &json!({})).0, 409);
+        assert_eq!(pedir(&p, "POST", "/connect", &origen, &json!({})).0, 200);
+        let (st, body) = pedir(&p, "GET", "/ping", &origen, &json!({}));
+        assert_eq!((st, body["ok"].as_bool()), (200, Some(true)));
     }
 
     #[test]
@@ -961,6 +1039,26 @@ mod tests {
         assert_eq!(codigo_de_error(&capturada), Some("EVIDENCE_CAPTURE"));
     }
 
+    /// Una pestaña que Fase 2 dejó fuera del reparto recibe el aviso una sola vez, en la próxima consulta sin tareas; una
+    /// conexión nueva lo descarta.
+    #[test]
+    fn pestana_liberada_avisa_una_vez_en_la_consulta_inactiva() {
+        let p = Puente::abrir().unwrap();
+        let origen = format!("chrome-extension://{}", "a".repeat(32));
+        let vacio = json!({});
+        assert_eq!(pedir(&p, "POST", "/connect", &origen, &vacio).0, 200);
+        p.avisar_pestana_liberada();
+        let (estado, r) = pedir(&p, "GET", "/next", &origen, &vacio);
+        assert_eq!((estado, &r["idle"], &r["notice"]), (200, &json!(true), &json!("TAB_RELEASED")));
+        let (_, r) = pedir(&p, "GET", "/next", &origen, &vacio);
+        assert!(r.get("notice").is_none(), "se entrega una sola vez: {r}");
+        p.avisar_pestana_liberada();
+        assert_eq!(pedir(&p, "POST", "/connect", &origen, &vacio).0, 200);
+        let (_, r) = pedir(&p, "GET", "/next", &origen, &vacio);
+        assert!(r.get("notice").is_none(), "una conexión nueva lo descarta: {r}");
+        p.cerrar();
+    }
+
     #[test]
     fn tarea_larga_en_curso_no_cuenta_como_desconexion() {
         let p = Puente::abrir().unwrap();
@@ -978,6 +1076,35 @@ mod tests {
         assert!(!p.conectado());
         p.cerrar();
         assert!(!p.conectado());
+    }
+
+    /// C (04-dic): tres historias fallidas no bajan la concurrencia de la pestaña; dos bitácoras fallidas sí.
+    #[test]
+    fn historia_fallida_no_degrada_la_pestana() {
+        let p = Puente::abrir().unwrap();
+        let origen = format!("chrome-extension://{}", "a".repeat(32));
+        let vacio = json!({});
+        assert_eq!(pedir(&p, "POST", "/connect", &origen, &vacio).0, 200);
+        p.habilitar_lecturas(true);
+        p.configurar_concurrencia(4);
+        let fallar = |comando: &'static str| {
+            std::thread::scope(|scope| {
+                let puente = &p;
+                let lectura = scope.spawn(move || puente.llamar(comando, json!({}), Duration::from_secs(10)));
+                let (_, t) = pedir(&p, "GET", "/next", &origen, &vacio);
+                assert_eq!(t["command"], comando);
+                assert_eq!(pedir(&p, "POST", "/complete", &origen, &json!({"id":t["id"],"ok":false,"error":"HISTORY_TIMEOUT"})).0, 200);
+                assert!(lectura.join().unwrap().is_err());
+            });
+        };
+        for _ in 0..3 {
+            fallar("history_open");
+        }
+        assert_eq!(tomar(&p.estado.despacho).limite(), 4, "las historias fallidas no degradan");
+        fallar("diary_open");
+        fallar("diary_open");
+        assert_eq!(tomar(&p.estado.despacho).limite(), 1, "dos bitácoras fallidas sí");
+        p.cerrar();
     }
 
     #[test]

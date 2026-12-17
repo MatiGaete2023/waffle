@@ -35,6 +35,7 @@ const messages={
   LOCAL_TIMEOUT:"El descargador local no respondió a tiempo. Comprueba que siga abierto y vuelve a conectar.",
   LOCAL_PROTOCOL:"El descargador y la extensión no completaron el enlace. Actualiza ambos y vuelve a conectar.",
   TAB_MISSING:"La pestaña SITFA de esta conexión se cerró o se reemplazó. Abre la conexión de nuevo con el icono de la extensión desde la pestaña SITFA que quieras usar.",
+  TAB_RELEASED:"Esta pestaña dejó de responder y el descargador siguió con las demás pestañas. Se soltó SITFA; puedes seguir usándola o desconectarla.",
   TAB_DISCARDED:"Chrome suspendió la pestaña SITFA para ahorrar memoria y no volvió a cargarla. Ábrela, espera a que cargue y reintenta.",
   TAB_NOT_SITFA:"La pestaña de esta conexión ya no muestra SITFA. Vuelve a Seguimiento en esa pestaña o conecta desde otra pestaña SITFA.",
   SITE_PERMISSION:"La extensión no tiene acceso a familia.pjud.cl. En chrome://extensions → Detalles → Acceso al sitio, elige «En todos los sitios» y pulsa Recargar.",
@@ -56,7 +57,32 @@ function failure(code){return Object.assign(new Error(code),{code});}
 // Motivos técnicos de la evidencia PDF: vocabulario fijo, sin datos de causas.
 const evidenceReasons=["estructura","sesion","cambio","pantalla","tiempo","pagina","acceso","permiso","pestaña","ventana","captura"];
 function safeCode(error,fallback){return Object.hasOwn(messages,error?.code)?error.code:fallback;}
-let puenteRust=false;
+let puenteRust=false,keepAlivePort=null,liberarLock=null,pingTimer=null;
+function iniciarKeepAlive() {
+  detenerKeepAlive();
+  try {
+    keepAlivePort=chrome.runtime.connect({name:"flow-keepalive"});
+    keepAlivePort.onDisconnect.addListener(()=>{keepAlivePort=null;});
+  } catch (_) {}
+  // Web Lock activo impide Tab Freezing en Chromium mientras el lote está en curso.
+  if (navigator.locks?.request) {
+    navigator.locks.request("flow_sitfa_keepalive_"+tabId,()=>new Promise(resolve=>{liberarLock=resolve;})).catch(()=>{});
+  }
+  pingTimer=setInterval(()=>{
+    if (!running) return;
+    try {keepAlivePort?.postMessage({ping:true});} catch (_) {}
+    if (puenteRust && endpoint && key) {
+      fetch(endpoint+"/ping",{method:"GET",cache:"no-store",
+        headers:{"X-Sitfa-Code":key,"X-Sitfa-Extension":chrome.runtime.id},
+        signal:AbortSignal.timeout(5000)}).catch(()=>{});
+    }
+  },8000);
+}
+function detenerKeepAlive() {
+  if (pingTimer!==null) {clearInterval(pingTimer);pingTimer=null;}
+  if (liberarLock) {try {liberarLock();} catch (_) {} liberarLock=null;}
+  if (keepAlivePort) {try {keepAlivePort.disconnect();} catch (_) {} keepAlivePort=null;}
+}
 async function bridge(path,body) {
   let response;
   try {
@@ -64,7 +90,7 @@ async function bridge(path,body) {
       headers:{"X-Sitfa-Code":key,"X-Sitfa-Extension":chrome.runtime.id,
         ...(body===undefined?{}:{"Content-Type":"application/json"}),
         ...(puenteRust&&path==="/complete"&&body?.id?{"X-Sitfa-Task":body.id}:{})},
-      ...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(70000)});
+      ...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(path==="/complete"?90000:70000)});
   } catch (error) {throw failure(error?.name==="TimeoutError"?"LOCAL_TIMEOUT":"LOCAL_UNREACHABLE");}
   let data;
   try {data=await response.json();} catch (_) {throw failure("LOCAL_PROTOCOL");}
@@ -256,6 +282,7 @@ async function nextTask() {
 }
 async function disconnect() {
   running=false;
+  detenerKeepAlive();
   if (frameId!==null) {try {await execute("unlock");} catch (_) {}}
   try {await chrome.tabs.update(tabId,{autoDiscardable:true});} catch (_) {}
   await protegerConexion(false);
@@ -276,15 +303,21 @@ byId("connect").addEventListener("click",async()=>{
     running=true;connecting=false;byId("code").value="";
     await protegerConexion(true);
     try {await chrome.tabs.update(tabId,{autoDiscardable:false});} catch (_) {}
+    iniciarKeepAlive();
     byId("connect").disabled=true;byId("disconnect").disabled=false;
     status("Conectado. Vuelve al Descargador: las opciones se cargan solas. Mantén abierta esta pestaña.");
     // El puente es la autoridad del despacho. Con Flow Python (sin `parallel`) permanece secuencial.
-    const activos=new Set();let tope=1,fallas=0,degradado=false,fallo=null;
+    const activos=new Set();let tope=1,fallas=0,sanas=0,degradado=false,fallo=null;
     const completar=async task=>{
       let result;
-      try {result={id:task.id,ok:true,result:await execute(task.command,task.payload)};fallas=0;}
+      // Una historia lenta o fallida no baja el tope de la pestaña: la historia tiene su propia protección en Flow.
+      const cuenta=task.command!=="history_open";
+      try {
+        result={id:task.id,ok:true,result:await execute(task.command,task.payload)};
+        if(cuenta){fallas=0;if (++sanas>=10) {degradado=false;sanas=0;}}
+      }
       catch (error) {
-        if(++fallas>=2)degradado=true;
+        if(cuenta){sanas=0;if(++fallas>=2)degradado=true;}
         const code=safeCode(error,"SITFA_TASK");
         const motivo=evidenceReasons.includes(error?.motivo)?error.motivo:undefined;
         result={id:task.id,ok:false,error:code,...(motivo?{motivo}:{})};
@@ -294,6 +327,7 @@ byId("connect").addEventListener("click",async()=>{
       catch(error){
         if(error?.code==="TASK_EXPIRED")return;
         if(["PAYLOAD_TOO_LARGE","LOCAL_TIMEOUT"].includes(error?.code)){
+          sanas=0;
           if(++fallas>=2)degradado=true;
           status(messages[error.code]);
           // Entrega el diagnóstico pequeño al mismo solicitante; no repite la lectura SITFA.
@@ -309,8 +343,12 @@ byId("connect").addEventListener("click",async()=>{
         if(activos.size>=(degradado?1:tope)){await Promise.race(activos);continue;}
         const task=await nextTask();
         if(!running||fallo)break;
-        tope=Number.isInteger(task.parallel)?Math.max(1,Math.min(3,task.parallel)):1;
-        if(task.idle)continue;
+        tope=Number.isInteger(task.parallel)?Math.max(1,Math.min(4,task.parallel)):1;
+        if(task.idle){
+          // El descargador dejó esta pestaña fuera del reparto: se suelta SITFA («Descargando el lote…») y se avisa.
+          if(task.notice==="TAB_RELEASED"){if(frameId!==null){try {await execute("unlock");} catch (_) {}}status(messages.TAB_RELEASED);}
+          continue;
+        }
         while(activos.size>=(degradado?1:tope))await Promise.race(activos);
         // El puente no entrega tareas de formulario con una lectura en vuelo. Defensa adicional local.
         if(!["diary_open","history_open","calendar_open","historico_open"].includes(task.command))await Promise.all(activos);

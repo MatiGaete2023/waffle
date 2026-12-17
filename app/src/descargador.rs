@@ -23,6 +23,7 @@ pub mod paquete;
 pub mod piloto;
 pub mod preferencias;
 pub mod resultados;
+pub mod telemetria;
 mod puente;
 pub mod sitfa;
 pub mod xls;
@@ -285,7 +286,7 @@ pub struct Seleccion {
     pub hasta: Option<NaiveDate>,
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SeleccionLote {
     pub tribunales: Vec<String>,
     pub pestanas: Vec<String>,

@@ -1,5 +1,7 @@
 # Diccionario CSMP_CAPTURE_V1
 
+> **Aviso · Versión Python congelada (3-dic-2026).** La versión Python (Flow Python: `src/`, `descargador/`, `tests/`, `anonimizador/`, `META4_Bitacoras/`, `descargador_lite/` y la rama `flow-python`) **ya no recibe mejoras ni actualizaciones, salvo orden expresa del usuario**. Se conserva solo como referencia funcional y como oráculo de las pruebas de Flow Rust; todo desarrollo nuevo se hace en `app/` (Flow Rust). Ver [PYTHON_CONGELADO.md](../../PYTHON_CONGELADO.md).
+
 CSV UTF-8 (BOM aceptado), coma RFC 4180, LF; todas las celdas son cadenas.
 Vacío representa desconocido/no aplicable; en text/response representa literal vacío.
 IDs no se convierten en números ni se construyen desde RIT/nombre. Campos JSON son objetos.
@@ -28,6 +30,8 @@ Estados de tablas y consultas no prueban historia completa.
 | `history_complete` | true/false; content_read siempre false. Garantía institucional exige evidencia externa. |
 | `institutional_verified` | true/false; content_read siempre false. Garantía institucional exige evidencia externa. |
 | `error` | Texto literal; vacío si no aplicable. |
+| `centro_ultima_obs` | Opcional, al final (Flow Rust, D11). Solo en consultas de bitácora: fecha ISO de la última entrada del Centro con autor no vacío ni marcador, calculada sobre toda la lectura antes del recorte por período. Vacía si no hay o no se consultó. Ausente en paquetes anteriores: «no disponible». |
+| `centro_ultima_obs_estado` | Opcional, al final. Enum `VERIFICADA` (lectura completa sin advertencias), `PARCIAL` (lectura recortada o advertida: «última visible»), `SIN_OBSERVACIONES` (lectura completa sin entradas con autor), `NO_CONSULTADA` (lectura fallida). |
 
 ## registros
 

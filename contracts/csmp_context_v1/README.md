@@ -1,5 +1,7 @@
 # Catálogo contextual — activación pendiente
 
+> **Aviso · Versión Python congelada (3-dic-2026).** La versión Python (Flow Python: `src/`, `descargador/`, `tests/`, `anonimizador/`, `META4_Bitacoras/`, `descargador_lite/` y la rama `flow-python`) **ya no recibe mejoras ni actualizaciones, salvo orden expresa del usuario**. Se conserva solo como referencia funcional y como oráculo de las pruebas de Flow Rust; todo desarrollo nuevo se hace en `app/` (Flow Rust). Ver [PYTHON_CONGELADO.md](../../PYTHON_CONGELADO.md).
+
 [Catálogo](catalog.json) conserva CT-01..CT-10 del documento 03 y CT-11 (19-oct-2026), con fuentes,
 condiciones propuestas y límites. Ninguna genera hallazgos (`enabled: false`); falta
 aceptación funcional individual y evidencia G1/G9 donde corresponda.

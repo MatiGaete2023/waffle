@@ -70,6 +70,9 @@ pub struct Opciones {
     /// «Reutilizar bitácoras ya leídas» de otros lotes del destino, hasta `reutilizar_horas` de antigüedad.
     pub reutilizar: bool,
     pub reutilizar_horas: u32,
+    /// Ingresos verificados de la consulta inicial (Fase 1): la Fase 2 solo lee sus filas. No se guarda en el control:
+    /// se recalcula de las consultas al leer bitácoras.
+    pub solo_ingresos: Option<std::sync::Arc<std::collections::BTreeSet<bitacoras::Ingreso>>>,
 }
 
 impl Default for Opciones {
@@ -89,6 +92,7 @@ impl Default for Opciones {
             bitacoras: true,
             reutilizar: false,
             reutilizar_horas: bitacoras::REUTILIZAR_HORAS,
+            solo_ingresos: None,
         }
     }
 }
@@ -137,6 +141,7 @@ impl Opciones {
                     .ok_or(OPCIONES_INVALIDAS)?,
                 None => bitacoras::REUTILIZAR_HORAS,
             },
+            solo_ingresos: None,
         })
     }
 
@@ -219,12 +224,12 @@ fn anotar(estado: &mut Value, evento: &str) {
     }
 }
 
-/// `write(control, state)`: JSON con temporada y renombrado (nunca deja un control a medias).
+/// `write(control, state)`: JSON con temporal y renombrado seguro (nunca deja un control a medias).
 fn escribir_control(ruta: &Path, estado: &Value) -> Result<(), String> {
     let temporal = ruta.with_extension("tmp");
     let datos = serde_json::to_vec_pretty(estado).map_err(|e| e.to_string())?;
     std::fs::write(&temporal, datos).map_err(|e| format!("No se pudo guardar el control del paquete: {e}"))?;
-    std::fs::rename(&temporal, ruta).map_err(|e| format!("No se pudo guardar el control del paquete: {e}"))
+    lote::renombrar_con_reintento(&temporal, ruta).map_err(|e| format!("No se pudo guardar el control del paquete: {e}"))
 }
 
 fn checkpoint(cancelar: &AtomicBool) -> Result<(), String> {
@@ -290,15 +295,28 @@ fn consultas_validadas(carpeta: Option<&PathBuf>, fechas: Option<(NaiveDate, Nai
 /// El alcance aplicado del listado debe coincidir con cada comprobante de consulta validada.
 /// `None` dentro de `Ok` prueba que no se aplicó filtro, pero no prueba por sí solo que fue solicitado así.
 pub fn rango_comprobado_lote(carpeta: &Path, resumen: &Value) -> Result<Option<(NaiveDate, NaiveDate)>, String> {
+    rango_comprobado_con(carpeta, resumen, false)
+}
+
+/// Comprueba el rango de ingresos de una carpeta parcial de Fase 1 (puede estar `INCOMPLETA` o `EN_CURSO`),
+/// exigiendo que toda consulta reutilizable (`VALIDADA`/`SIN_RESULTADOS`) acredite exactamente ese rango.
+fn rango_comprobado_parcial(carpeta: &Path, resumen: &Value) -> Result<Option<(NaiveDate, NaiveDate)>, String> {
+    rango_comprobado_con(carpeta, resumen, true)
+}
+
+fn rango_comprobado_con(carpeta: &Path, resumen: &Value, aceptar_parcial: bool) -> Result<Option<(NaiveDate, NaiveDate)>, String> {
     let invalido = || "Las consultas no acreditan el rango de ingresos solicitado.".to_string();
     let rango = |v: &Value, desde: &str, hasta: &str| -> Result<Option<(NaiveDate, NaiveDate)>, String> {
         if v.is_null() { Ok(None) } else { bitacoras::leer_rango(v, desde, hasta).map(Some) }
     };
-    if resumen["estado"] != "VALIDADA" { return Err(invalido()); }
+    if !aceptar_parcial && resumen["estado"] != "VALIDADA" { return Err(invalido()); }
     let esperado = rango(resumen.get("filtro_fecha").ok_or_else(invalido)?, "desde", "hasta")?;
     let consultas = resumen["consultas"].as_array().filter(|c| !c.is_empty()).ok_or_else(invalido)?;
     for consulta in consultas {
-        if !matches!(consulta["estado"].as_str(), Some("VALIDADA" | "SIN_RESULTADOS")) { return Err(invalido()); }
+        if !matches!(consulta["estado"].as_str(), Some("VALIDADA" | "SIN_RESULTADOS")) {
+            if aceptar_parcial { continue; }
+            return Err(invalido());
+        }
         let nombre = consulta["verificacion"].as_str().ok_or_else(invalido)?;
         if !matches!(Path::new(nombre).components().collect::<Vec<_>>().as_slice(), [std::path::Component::Normal(_)])
             || nombre.contains(['/', '\\', ':']) { return Err(invalido()); }
@@ -336,7 +354,7 @@ fn relativa(texto: &str) -> PathBuf {
     PathBuf::from(texto.replace('\\', "/"))
 }
 
-/// `_proceso`: valida el control de un paquete antes de retomarlo.
+/// `_proceso`: valida el control y las carpetas del respaldo.
 fn leer_control(raiz: &Path) -> Result<Control, String> {
     let respaldo = raiz.join("respaldo");
     let ruta = respaldo.join(PROCESO);
@@ -344,9 +362,6 @@ fn leer_control(raiz: &Path) -> Result<Control, String> {
     let estado: Value = serde_json::from_slice(&datos).map_err(|_| CONTROL_AJENO.to_string())?;
     if !estado.is_object() || !estado["carpetas"].is_object() {
         return Err(CONTROL_INVALIDO.into());
-    }
-    if estado["estado"] == "COMPLETO" {
-        return Err(YA_COMPLETO.into());
     }
     for carpeta in estado["carpetas"].as_object().map(|c| c.values()).into_iter().flatten() {
         let Some(relativa_texto) = carpeta.as_str() else {
@@ -408,7 +423,25 @@ fn alcance_guardado(raiz: &Path, estado: &Value) -> Result<LoteBitacoras, String
 
 /// Divide el alcance de bitácoras en hasta `n` partes por la dimensión con más valores (tribunales primero en empate).
 /// Cada parte es un lote de bitácoras completo: su pestaña consulta el listado y lee sus filas.
+/// Respaldo sin `resumen.json`: divide por la dimensión con más valores y, si quedan pestañas ociosas (U10, D13),
+/// subdivide cada parte por la siguiente dimensión (p. ej., 3 tribunales × 2 modalidades en 6 pestañas: 6 partes).
 fn dividir_alcance(alcance: &LoteBitacoras, n: usize) -> Vec<LoteBitacoras> {
+    let mut partes = dividir_por_dimension(alcance, n);
+    while partes.len() < n {
+        let combinaciones = |p: &LoteBitacoras| [p.tribunales.len(), p.modalidades.len(), p.pestanas.len()].into_iter().max().unwrap_or(1);
+        let Some(i) = (0..partes.len()).filter(|&i| combinaciones(&partes[i]) > 1).max_by_key(|&i| combinaciones(&partes[i])) else {
+            break;
+        };
+        let division = dividir_por_dimension(&partes[i], n - partes.len() + 1);
+        if division.len() < 2 {
+            break;
+        }
+        partes.splice(i..=i, division);
+    }
+    partes
+}
+
+fn dividir_por_dimension(alcance: &LoteBitacoras, n: usize) -> Vec<LoteBitacoras> {
     let largos = [alcance.tribunales.len(), alcance.modalidades.len(), alcance.pestanas.len()];
     let mut dimension = 0;
     for (i, largo) in largos.iter().enumerate() {
@@ -444,8 +477,118 @@ fn dividir_alcance(alcance: &LoteBitacoras, n: usize) -> Vec<LoteBitacoras> {
     salida
 }
 
-/// Parte de un reparto de bitácoras: su alcance y la carpeta que alcanzó a crear, si existe.
-type ParteBitacoras = (LoteBitacoras, Option<PathBuf>);
+/// Parte de un reparto de bitácoras: su alcance (una consulta o, en repartos anteriores, un bloque de tribunales), su
+/// tramo de páginas si la consulta se subdividió, su peso en filas y la carpeta que alcanzó a crear, si existe.
+#[derive(Clone, Debug)]
+struct ParteBitacoras {
+    alcance: LoteBitacoras,
+    tramo: Option<bitacoras::TramoPaginas>,
+    peso: u64,
+    carpeta: Option<PathBuf>,
+}
+
+impl ParteBitacoras {
+    fn nueva(alcance: LoteBitacoras, tramo: Option<bitacoras::TramoPaginas>, peso: u64) -> Self {
+        ParteBitacoras { alcance, tramo, peso, carpeta: None }
+    }
+}
+
+/// Ingresos con vínculo verificado en las páginas de la consulta inicial (`vinculos_ingreso` de cada verificación).
+/// El paquete solo conserva bitácoras de esos ingresos (`importar_lotes` excluye las ajenas), así que la Fase 2 lee
+/// solo sus filas. Sin lote legible o sin vínculos devuelve `None` y se leen todas, como antes.
+fn ingresos_consulta_inicial(consultas: &Path) -> Option<std::sync::Arc<std::collections::BTreeSet<bitacoras::Ingreso>>> {
+    let lote = paquete::cargar_lote_con(consultas, false).ok()?;
+    let mut ingresos = std::collections::BTreeSet::new();
+    for (q, m) in &lote.consultas {
+        let seleccion = if q["seleccion"].is_object() { &q["seleccion"] } else { &m["seleccion"] };
+        if seleccion["screen"] != "seguimiento" {
+            continue;
+        }
+        for item in m["archivos"].as_array().into_iter().flatten().filter(|i| i["estado"] == "OK") {
+            for v in item["vinculos_ingreso"].as_array().into_iter().flatten() {
+                let campo = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+                let ingreso = (campo("tribunal_codigo"), campo("causa_id"), campo("ingreso_id"));
+                if !ingreso.0.is_empty() && !ingreso.1.is_empty() && !ingreso.2.is_empty() {
+                    ingresos.insert(ingreso);
+                }
+            }
+        }
+    }
+    (!ingresos.is_empty()).then(|| std::sync::Arc::new(ingresos))
+}
+
+/// D-01: filas objetivo de cada tramo cuando una consulta grande se subdivide por páginas.
+const UMBRAL_SUBDIVISION: u64 = 25;
+/// Filas por página del listado de Seguimiento de SITFA: todas las páginas van llenas salvo la última. Si el conteo de
+/// una consulta no calza con este tamaño (otro paginado), el planificador reparte las filas por igual entre las páginas.
+const FILAS_POR_PAGINA_SITFA: u64 = 100;
+
+/// D-01 · C1: unidades de la Fase 2 a partir del `resumen.json` ya validado de la Fase 1. Una unidad por consulta con
+/// registros (tribunal × pestaña × modalidad); una consulta de más de `UMBRAL_SUBDIVISION` filas y varias páginas se
+/// divide en tramos de páginas de ~25 filas; las consultas `SIN_RESULTADOS` con el mismo filtro no se vuelven a
+/// consultar. Lo que el resumen no acredita entra completo, con peso desconocido: nunca se pierde alcance. Orden LPT
+/// (mayor peso primero, estable).
+///
+/// Con otro filtro de medidas (CSMP: por vencer «4» y vencidas «5»), el peso es la suma de sus registros, sin
+/// subdividir (el listado de bitácoras tiene otras páginas), y se omite la unidad cuyas consultas son todas
+/// `SIN_RESULTADOS`: el paquete solo conserva bitácoras de ingresos de la consulta inicial y esa unidad no tiene ninguno.
+fn planificar_unidades(alcance: &LoteBitacoras, resumen: &Value) -> Vec<ParteBitacoras> {
+    let mut conteos: BTreeMap<(String, String, String), (String, u64, u64)> = BTreeMap::new();
+    // Otros filtros: (consultas validadas, sin resultados, en otro estado) y registros sumados.
+    let mut filtradas: BTreeMap<(String, String, String), ([u64; 3], u64)> = BTreeMap::new();
+    for q in resumen["consultas"].as_array().into_iter().flatten() {
+        let s = &q["seleccion"];
+        // Mismo filtro que el listado de bitácoras: Informes «1» y las demás pestañas sin filtro de medidas.
+        let tab = s["tab"].as_str().unwrap_or_default();
+        let filtro = if tab == "Informes" { json!("1") } else { Value::Null };
+        if s["screen"] != "seguimiento" {
+            continue;
+        }
+        let texto = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);
+        let clave = (texto(&s["tribunal"]), tab.to_string(), texto(&s["modality"]));
+        let (estado, filas) = (q["estado"].as_str().unwrap_or_default(), q["registros"].as_u64().unwrap_or(0));
+        if s["report"] != filtro {
+            let (estados, suma) = filtradas.entry(clave).or_default();
+            estados[match estado { "VALIDADA" => 0, "SIN_RESULTADOS" => 1, _ => 2 }] += 1;
+            *suma += filas;
+            continue;
+        }
+        conteos.insert(clave, (estado.to_string(), filas, q["paginas"].as_u64().unwrap_or(0)));
+    }
+    let mut unidades = Vec::new();
+    for t in &alcance.tribunales {
+        for tab in &alcance.pestanas {
+            for m in &alcance.modalidades {
+                let una = LoteBitacoras { tribunales: vec![t.clone()], modalidades: vec![m.clone()], pestanas: vec![tab.clone()], fechas: alcance.fechas };
+                match conteos.get(&(t.clone(), tab.clone(), m.clone())) {
+                    Some((estado, _, _)) if estado == "SIN_RESULTADOS" => {}
+                    Some((estado, filas, paginas)) if estado == "VALIDADA" && *filas > UMBRAL_SUBDIVISION && *paginas > 1 => {
+                        // Corrida del 04-dic: 133 filas en 2 páginas pesaban 67/66 y eran 100/33.
+                        let por_pagina = if filas.div_ceil(FILAS_POR_PAGINA_SITFA) == *paginas { FILAS_POR_PAGINA_SITFA } else { filas.div_ceil(*paginas) };
+                        let por_tramo = (UMBRAL_SUBDIVISION / por_pagina).max(1);
+                        let mut desde = 1;
+                        while desde <= *paginas {
+                            let hasta = (desde + por_tramo - 1).min(*paginas);
+                            let peso = (hasta * por_pagina).min(*filas).saturating_sub((desde - 1) * por_pagina);
+                            let tramo = bitacoras::TramoPaginas { desde: desde as usize, hasta: hasta as usize, total: *paginas as usize };
+                            unidades.push(ParteBitacoras::nueva(una.clone(), Some(tramo), peso));
+                            desde = hasta + 1;
+                        }
+                    }
+                    Some((estado, filas, _)) if estado == "VALIDADA" => unidades.push(ParteBitacoras::nueva(una, None, *filas)),
+                    Some(_) => unidades.push(ParteBitacoras::nueva(una, None, UMBRAL_SUBDIVISION)),
+                    None => match filtradas.get(&(t.clone(), tab.clone(), m.clone())) {
+                        Some(([0, _, 0], _)) => {}
+                        Some(([_, _, 0], suma)) => unidades.push(ParteBitacoras::nueva(una, None, *suma)),
+                        _ => unidades.push(ParteBitacoras::nueva(una, None, UMBRAL_SUBDIVISION)),
+                    },
+                }
+            }
+        }
+    }
+    unidades.sort_by_key(|u| std::cmp::Reverse(u.peso));
+    unidades
+}
 
 /// Partes de un reparto anterior de bitácoras, con la carpeta que alcanzó a crear cada una.
 fn partes_guardadas(
@@ -476,7 +619,12 @@ fn partes_guardadas(
                 .as_str()
                 .map(|r| raiz.join(relativa(r)))
                 .filter(|c| c.join(MANIFIESTO).is_file());
-            Ok((alcance, carpeta))
+            // Controles anteriores al reparto ponderado no traen tramo ni peso.
+            let tramo = match p.get("paginas").filter(|v| !v.is_null()) {
+                Some(v) => Some(bitacoras::TramoPaginas::desde_json(v).ok_or(SIN_ALCANCE)?),
+                None => None,
+            };
+            Ok(ParteBitacoras { alcance, tramo, peso: p["peso"].as_u64().unwrap_or(0), carpeta })
         })
         .collect::<Result<Vec<_>, String>>()
         .map(Some)
@@ -529,7 +677,14 @@ impl Reparto<'_> {
                     self.error.get_or_insert(e);
                 }
             }
-            Parte::Fin(i, resultado) => self.resultados[i] = Some(resultado),
+            Parte::Fin(i, resultado) => {
+                // La carpeta de cada parte terminada queda en el control: «Retomar paquete…» no relee lo ya leído
+                // aunque otra parte falle después.
+                if let Some(carpeta) = resultado.as_ref().ok().and_then(|v| v["folder"].as_str()).map(PathBuf::from) {
+                    self.recibir(Parte::Carpeta(i, carpeta));
+                }
+                self.resultados[i] = Some(resultado);
+            }
         }
     }
 }
@@ -539,12 +694,14 @@ fn correr_parte(
     conexion: &dyn Conexion,
     catalogo: &Catalogo,
     alcance: &LoteBitacoras,
+    tramo: Option<bitacoras::TramoPaginas>,
     retomar: Option<PathBuf>,
     indice: usize,
     op: &Opciones,
     respaldo: &Path,
     cancelar: &AtomicBool,
     avance: bitacoras::Avance<'_>,
+    ayuda: Option<&std::sync::Arc<super::historia::AyudaHistoria>>,
 ) -> Result<Value, String> {
     let destino = respaldo.join(format!("bitacoras-parte-{}", indice + 1));
     let historia_anterior = retomar.as_ref().map(|c| c.join("historia").join("historias.json")).filter(|h| h.is_file());
@@ -559,8 +716,52 @@ fn correr_parte(
         historia: op.historia.then_some(op.meses),
         historia_anterior,
         ahora: None,
+        ayuda_historia: ayuda.filter(|_| op.historia).map(|a| (a.clone(), indice)),
+        solo_ingresos: op.solo_ingresos.clone(),
     };
-    bitacoras::ejecutar_con_avance(conexion, catalogo, alcance, &destino, &opciones, cancelar, avance)
+    bitacoras::ejecutar_tramo(conexion, catalogo, alcance, tramo, &destino, &opciones, cancelar, avance)
+}
+
+/// D-01 · C2: la parte terminó sin completarse porque su pestaña dejó de responder (cerrada, descartada por Chrome,
+/// sin conexión local o con fallas seguidas): otra pestaña sana puede retomarla con lo ya leído.
+/// Código anónimo de la caída de pestaña (para la telemetría del reparto), o `None` si la parte no cayó por su pestaña.
+fn codigo_caida(resultado: &Result<Value, String>) -> Option<&'static str> {
+    let detalle = match resultado {
+        Ok(v) if v["estado"] == "INCOMPLETA" => v["detalle"].as_str().unwrap_or_default(),
+        Ok(_) => return None,
+        Err(e) => e.as_str(),
+    };
+    const CODIGOS: [&str; 9] = ["TAB_MISSING", "TAB_DISCARDED", "TAB_NOT_SITFA", "SITE_ACCESS", "SITE_PERMISSION",
+        "LOCAL_SIN_CONEXION", "LOCAL_CERRADA", "LOCAL_SIN_RESPUESTA", "LOCAL_TIMEOUT"];
+    // Las fallas seguidas de bitácoras cuentan solo si su último error es de la pestaña (el detalle lo incluye): cinco
+    // fallas de datos (p. ej. identidad) no son una pestaña caída y se repetirían en otra.
+    CODIGOS.iter().copied().find(|c| super::mensaje_codigo(c).is_some_and(|m| detalle.contains(m)) || detalle.contains(c))
+        .or_else(|| detalle.contains("La extensión no respondió a tiempo").then_some("EXTENSION_SIN_RESPUESTA"))
+}
+
+/// Plazo de la segunda oportunidad de una pestaña que pareció caída antes de dejarla fuera del reparto.
+#[cfg(not(test))]
+const SEGUNDA_OPORTUNIDAD: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const SEGUNDA_OPORTUNIDAD: Duration = Duration::from_millis(120);
+
+/// Corrida del 04-dic: una historia lenta (75 s) dejó a la extensión sin consultar al puente más de 20 s y la parte
+/// siguiente falló al instante como «sin conexión», aunque la pestaña seguía viva. Antes de abandonarla se la sondea
+/// con `capabilities` (lectura inocua) cada pocos segundos durante `SEGUNDA_OPORTUNIDAD`.
+fn segunda_oportunidad(con: &dyn Conexion, cancelar: &AtomicBool) -> bool {
+    let hasta = std::time::Instant::now() + SEGUNDA_OPORTUNIDAD;
+    let intervalo = SEGUNDA_OPORTUNIDAD / 10;
+    loop {
+        if !super::preferencias::esperar(intervalo, cancelar) {
+            return false;
+        }
+        if con.llamar("capabilities", json!({}), Duration::from_secs(15)).is_ok() {
+            return true;
+        }
+        if std::time::Instant::now() >= hasta {
+            return false;
+        }
+    }
 }
 
 /// Carpeta de destino del usuario (`destino/Paquete CSMP …/respaldo`), si se pidió reutilizar bitácoras.
@@ -647,10 +848,18 @@ fn bitacoras_repartidas(
     let total = partes.len();
     estado["bitacoras_partes"] = json!(partes
         .iter()
-        .map(|(a, c)| json!({
-            "alcance": {"tribunals": a.tribunales, "modalities": a.modalidades, "tabs": a.pestanas},
-            "carpeta": c.as_ref().map(|c| relativa_a(raiz, c)),
-        }))
+        .map(|p| {
+            let a = &p.alcance;
+            let mut v = json!({
+                "alcance": {"tribunals": a.tribunales, "modalities": a.modalidades, "tabs": a.pestanas},
+                "carpeta": p.carpeta.as_ref().map(|c| relativa_a(raiz, c)),
+                "peso": p.peso,
+            });
+            if let Some(t) = p.tramo {
+                v["paginas"] = t.a_json();
+            }
+            v
+        })
         .collect::<Vec<_>>());
     escribir_control(control, estado)?;
     emitir(Evento::Estado(if canales.len() > 1 {
@@ -664,26 +873,185 @@ fn bitacoras_repartidas(
         raiz,
         emitir,
         total,
-        carpetas: partes.iter().map(|(_, c)| c.clone()).collect(),
+        carpetas: partes.iter().map(|p| p.carpeta.clone()).collect(),
         resultados: (0..total).map(|_| None).collect(),
         error: None,
     };
+    // Telemetría: qué pestaña leyó cada parte, cuándo y cómo terminó (sin datos de personas).
+    let trabajo = std::sync::Mutex::new(Vec::<Value>::new());
+    let ayuda = std::sync::Arc::new(super::historia::AyudaHistoria::default());
+    let anotar = |pestana: usize, parte: usize, inicio: chrono::DateTime<chrono::Local>, duracion: Duration,
+                  resultado: &Result<Value, String>, desenlace: &str, codigo: Option<&str>| {
+        let mut fila = json!({
+            "pestana": pestana + 1, "parte": parte + 1,
+            "inicio": inicio.format("%H:%M:%S").to_string(), "duracion_s": (duracion.as_secs_f64() * 10.0).round() / 10.0,
+            "desenlace": desenlace,
+            "estado": resultado.as_ref().map_or("ERROR", |v| v["estado"].as_str().unwrap_or("")),
+            "leidas": resultado.as_ref().ok().and_then(|v| v["leidas"].as_u64()).unwrap_or(0),
+        });
+        if let Some(c) = codigo {
+            fila["codigo"] = json!(c);
+        }
+        trabajo.lock().unwrap_or_else(|e| e.into_inner()).push(fila);
+    };
     if canales.len() > 1 {
-        let cola = std::sync::Mutex::new(partes.into_iter().enumerate().collect::<std::collections::VecDeque<_>>());
+        // C2: cola dinámica (ya en orden LPT) con robo de trabajo. Si una pestaña cae a mitad de una parte, la devuelve
+        // al frente de la cola con su carpeta parcial (a lo sumo un traslado) para que otra pestaña sana la termine
+        // sin repetir lo ya leído, y deja de tomar partes.
+        struct EnCola {
+            indice: usize,
+            parte: ParteBitacoras,
+            traslados: u8,
+        }
+        let cola = std::sync::Mutex::new(
+            partes.into_iter().enumerate().map(|(indice, parte)| EnCola { indice, parte, traslados: 0 })
+                .collect::<std::collections::VecDeque<_>>(),
+        );
+        let vivas = std::sync::atomic::AtomicUsize::new(canales.len());
+        // Partes en curso. Se cambia junto con la cola (bajo su candado): una pestaña libre solo termina cuando la cola
+        // está vacía y nadie más puede devolver una parte.
+        let ocupadas = std::sync::atomic::AtomicUsize::new(0);
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::scope(|grupo| {
-            for (con, cat) in &canales {
-                let (tx, cola) = (tx.clone(), &cola);
+            for (n, (con, cat)) in canales.iter().enumerate() {
+                let (tx, cola, vivas, ocupadas, ayuda) = (tx.clone(), &cola, &vivas, &ocupadas, &ayuda);
                 let con: &(dyn Conexion + Sync) = *con;
-                grupo.spawn(move || loop {
-                    let siguiente = cola.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
-                    let Some((i, (alcance, retomar))) = siguiente else { break };
-                    let envio = tx.clone();
-                    let avance = move |nombre: &str, valor: Value| {
-                        let _ = envio.send(mensaje_avance(i, nombre, valor));
+                grupo.spawn(move || {
+                    // Historia compartida: esta pestaña ayuda solo tras terminar una parte propia (su extensión quedó
+                    // verificada y en Seguimiento) y deja de ayudar tras dos fallas seguidas.
+                    // Como una parte: lecturas habilitadas en el puente y `lock` en la pestaña (sin él la extensión no
+                    // indexa el listado de `search` y `history_open` se rechaza); `soltar` lo deshace antes de tomar una
+                    // parte o al terminar.
+                    let (mut ayudar, mut fallas, mut cargada, mut bloqueada) = (false, 0u8, None::<(usize, usize)>, false);
+                    // Una sola segunda oportunidad por pestaña: una caída repetida la deja fuera del reparto.
+                    let mut rescatada = false;
+                    let mut pausa = super::preferencias::PausaAdaptativa::nueva(op.pausa, op.rapido.limitado());
+                    let soltar = |bloqueada: &mut bool| {
+                        if std::mem::take(bloqueada) {
+                            let _ = con.llamar("unlock", json!({}), Duration::from_secs(8));
+                            con.habilitar_lecturas(false);
+                        }
                     };
-                    let resultado = correr_parte(con, cat, &alcance, retomar, i, op, respaldo, cancelar, &avance);
-                    let _ = tx.send(Parte::Fin(i, resultado));
+                    let liberar = || {
+                        let _candado = cola.lock().unwrap_or_else(|e| e.into_inner());
+                        ocupadas.fetch_sub(1, Ordering::SeqCst);
+                    };
+                    loop {
+                        if cancelar.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let siguiente = {
+                            let mut pendientes = cola.lock().unwrap_or_else(|e| e.into_inner());
+                            match pendientes.pop_front() {
+                                Some(item) => {
+                                    ocupadas.fetch_add(1, Ordering::SeqCst);
+                                    Some(item)
+                                }
+                                None if ocupadas.load(Ordering::SeqCst) == 0 => break,
+                                None => None,
+                            }
+                        };
+                        let Some(mut item) = siguiente else {
+                            if let Some(robo) = ayudar.then(|| ayuda.robar(cargada)).flatten() {
+                                let reloj = std::time::Instant::now();
+                                let buscar = cargada != Some((robo.parte, robo.pagina));
+                                let mut previa: Result<(), String> = Ok(());
+                                if !bloqueada {
+                                    con.habilitar_lecturas(true);
+                                    previa = con.llamar("lock", json!({}), lote::PLAZO).map(|_| ());
+                                    bloqueada = previa.is_ok();
+                                    if !bloqueada { con.habilitar_lecturas(false); }
+                                }
+                                if buscar && previa.is_ok() {
+                                    super::preferencias::esperar(pausa.pausa(), cancelar);
+                                    previa = con.llamar("search", json!({"pairs": robo.pares, "timeout": 60_000}), lote::PLAZO)
+                                        .and_then(|r| lote::cuerpo(&r, false).map(|_| ()));
+                                    cargada = previa.is_ok().then_some((robo.parte, robo.pagina));
+                                }
+                                let respuesta = previa.and_then(|()| {
+                                    super::preferencias::esperar(pausa.pausa(), cancelar);
+                                    let inicio = std::time::Instant::now();
+                                    let r = con.llamar("history_open", json!({"params": robo.params, "timeout": 60_000}), lote::PLAZO);
+                                    pausa.observar(inicio.elapsed(), r.is_ok());
+                                    r
+                                });
+                                let fallida = respuesta.is_err();
+                                ayuda.anotar(n + 1, cargada.is_some(), fallida, buscar, reloj.elapsed().as_secs_f64());
+                                ayuda.entregar(&robo, respuesta);
+                                fallas = if fallida { fallas + 1 } else { 0 };
+                                ayudar = fallas < 2;
+                                continue;
+                            }
+                            std::thread::sleep(Duration::from_millis(50));
+                            continue;
+                        };
+                        soltar(&mut bloqueada);
+                        cargada = None;
+                        let i = item.indice;
+                        let envio = tx.clone();
+                        let avance = move |nombre: &str, valor: Value| {
+                            let _ = envio.send(mensaje_avance(i, nombre, valor));
+                        };
+                        let p = &item.parte;
+                        let (inicio, reloj) = (chrono::Local::now(), std::time::Instant::now());
+                        let resultado = correr_parte(con, cat, &p.alcance, p.tramo, p.carpeta.clone(), i, op, respaldo, cancelar, &avance, Some(ayuda));
+                        let duracion = reloj.elapsed();
+                        let codigo = (!cancelar.load(Ordering::SeqCst)).then(|| codigo_caida(&resultado)).flatten();
+                        let Some(codigo) = codigo else {
+                            anotar(n, i, inicio, duracion, &resultado, "TERMINADA", None);
+                            ayudar = fallas < 2 && op.historia;
+                            let _ = tx.send(Parte::Fin(i, resultado));
+                            liberar();
+                            continue;
+                        };
+                        // La carpeta parcial (con lo ya leído) viaja con la parte.
+                        let parcial = resultado.as_ref().ok().and_then(|v| v["folder"].as_str()).map(PathBuf::from);
+                        item.parte.carpeta = parcial.filter(|c| c.join(MANIFIESTO).is_file()).or(item.parte.carpeta);
+                        let devolver = |item: EnCola| {
+                            let mut pendientes = cola.lock().unwrap_or_else(|e| e.into_inner());
+                            pendientes.push_front(item);
+                            ocupadas.fetch_sub(1, Ordering::SeqCst);
+                        };
+                        // Otra pestaña viva la retoma enseguida (a lo sumo un traslado) mientras esta espera su sondeo.
+                        let mut propia = Some(item);
+                        if propia.as_ref().is_some_and(|it| it.traslados < 1) && vivas.load(Ordering::SeqCst) > 1 {
+                            let mut it = propia.take().expect("parte propia");
+                            it.traslados += 1;
+                            let _ = tx.send(Parte::Avance(i, "warning".into(), json!(format!(
+                                "Pestaña {} detenida; su parte {} pasa a otra pestaña con lo ya leído.", n + 1, i + 1
+                            ))));
+                            devolver(it);
+                        }
+                        if !rescatada {
+                            rescatada = true;
+                            if segunda_oportunidad(con, cancelar) {
+                                anotar(n, i, inicio, duracion, &resultado, "PESTANA_RECUPERADA", Some(codigo));
+                                let _ = tx.send(Parte::Avance(i, "warning".into(), json!(format!(
+                                    "Pestaña {} volvió a responder tras la espera y sigue leyendo.", n + 1
+                                ))));
+                                if let Some(it) = propia {
+                                    devolver(it);
+                                }
+                                continue;
+                            }
+                        }
+                        anotar(n, i, inicio, duracion, &resultado, "PESTANA_CAIDA", Some(codigo));
+                        vivas.fetch_sub(1, Ordering::SeqCst);
+                        // Sin respuesta: se intenta soltar SITFA y se deja un aviso que la página de conexión recoge en su
+                        // próxima consulta (quita el «Descargando el lote…» si la pestaña vuelve).
+                        let _ = con.llamar("unlock", json!({}), Duration::from_secs(8));
+                        con.avisar_pestana_liberada();
+                        let _ = tx.send(Parte::Avance(i, "warning".into(), json!(format!(
+                            "Pestaña {} no volvió a responder ({codigo}); el lote sigue con las demás.", n + 1
+                        ))));
+                        if propia.is_some() {
+                            let _ = tx.send(Parte::Fin(i, resultado));
+                            liberar();
+                        }
+                        return;
+                    }
+                    soltar(&mut bloqueada);
+                    vivas.fetch_sub(1, Ordering::SeqCst);
                 });
             }
             drop(tx);
@@ -693,12 +1061,20 @@ fn bitacoras_repartidas(
         });
     } else {
         let celda = std::cell::RefCell::new(&mut reparto);
-        for (i, (alcance, retomar)) in partes.into_iter().enumerate() {
+        for (i, p) in partes.into_iter().enumerate() {
             let avance = |nombre: &str, valor: Value| celda.borrow_mut().recibir(mensaje_avance(i, nombre, valor));
-            let resultado = correr_parte(principal, catalogo, &alcance, retomar, i, op, respaldo, cancelar, &avance);
+            let (inicio, reloj) = (chrono::Local::now(), std::time::Instant::now());
+            let resultado = correr_parte(principal, catalogo, &p.alcance, p.tramo, p.carpeta, i, op, respaldo, cancelar, &avance, None);
+            anotar(0, i, inicio, reloj.elapsed(), &resultado, "TERMINADA", None);
             celda.borrow_mut().recibir(Parte::Fin(i, resultado));
         }
     }
+    let mut trabajo = trabajo.into_inner().unwrap_or_else(|e| e.into_inner());
+    trabajo.sort_by_key(|f| (f["pestana"].as_u64(), f["inicio"].as_str().map(str::to_string)));
+    let _ = std::fs::write(respaldo.join(super::telemetria::REPARTO), serde_json::to_vec_pretty(&json!({
+        "version": 1, "pestanas": canales.len().max(1), "partes": total, "trabajo": trabajo,
+        "historia_ayuda": ayuda.telemetria(),
+    })).unwrap_or_default());
     if let Some(e) = reparto.error.take() {
         return Err(e);
     }
@@ -871,6 +1247,46 @@ fn publicar_captura(nuevo: &Path, objetivo: &Path, respaldo: &Path) -> Result<()
     Ok(())
 }
 
+fn exportar_y_publicar_captura(
+    lotes: &[PathBuf],
+    objetivo: &Path,
+    respaldo: &Path,
+    mut opciones: OpcionesPaquete,
+    historia_ok: &mut bool,
+    cancelar: &AtomicBool,
+    emitir: &mut dyn FnMut(Evento),
+) -> Result<paquete::Exportado, String> {
+    let temporal = respaldo.join(format!(".captura-{}", ahora().format("%Y%m%d%H%M%S%6f")));
+    std::fs::create_dir_all(&temporal).map_err(|e| format!("No se pudo preparar el paquete: {e}"))?;
+    let nuevo = temporal.join(ZIP);
+    let resultado = match paquete::exportar_con(lotes, &nuevo, &opciones) {
+        Ok(e) => Ok(e),
+        Err(_) if opciones.historia.is_some() => {
+            emitir(Evento::Aviso(HISTORIA_AVISO.into()));
+            *historia_ok = false;
+            opciones.historia = None;
+            opciones.historias_extra.clear();
+            let _ = std::fs::remove_file(&nuevo);
+            paquete::exportar_con(lotes, &nuevo, &opciones)
+        }
+        Err(e) => Err(e),
+    };
+    let resultado = match resultado {
+        Ok(e) => e,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&temporal);
+            return Err(e);
+        }
+    };
+    if let Err(e) = checkpoint(cancelar) {
+        let _ = std::fs::remove_dir_all(&temporal);
+        return Err(e);
+    }
+    publicar_captura(&nuevo, objetivo, respaldo)?;
+    let _ = std::fs::remove_dir_all(&temporal);
+    Ok(resultado)
+}
+
 /// Etiqueta efímera de UNA ejecución del paquete. Chrome conserva solo páginas de búsqueda de
 /// la primera fase y únicamente las puede restituir durante la segunda, por igualdad exacta de pares.
 /// Nunca persiste el HTML ni la clave del ámbito ni los incluye en manifiestos.
@@ -922,6 +1338,27 @@ impl Drop for ReusoConsultas<'_> {
 /// continúa una cortada.
 #[allow(clippy::too_many_arguments)]
 fn correr(
+    conexion: &dyn Conexion,
+    catalogo: &Catalogo,
+    edicion: Edicion,
+    plan: &PlanLote,
+    alcance: &LoteBitacoras,
+    destino_usuario: Option<&Path>,
+    raiz: &Path,
+    previo: Option<Control>,
+    opciones: &Opciones,
+    cancelar: &AtomicBool,
+    emitir: &mut dyn FnMut(Evento),
+) -> Result<Resultado, String> {
+    let reloj = std::time::Instant::now();
+    let r = correr_fases(conexion, catalogo, edicion, plan, alcance, destino_usuario, raiz, previo, opciones, cancelar, emitir);
+    // Telemetría anónima junto al ZIP, también si el flujo falló (para buscar la causa).
+    super::telemetria::escribir(raiz, &r.as_ref().map(|_| ()).map_err(Clone::clone), reloj.elapsed());
+    r
+}
+
+#[allow(clippy::too_many_arguments)]
+fn correr_fases(
     conexion: &dyn Conexion,
     catalogo: &Catalogo,
     edicion: Edicion,
@@ -1005,21 +1442,114 @@ fn correr(
             if let Some(carpetas) = estado["carpetas"].as_object_mut() {
                 carpetas.remove("consultas");
             }
-            let opciones_lote = OpcionesLote { conservar_filtros: false, evidencia: op.pdf_vacias, pausa: op.rapido.pausa_lote(op.pausa) };
-            let mut carpeta = None;
-            let mut relé = |evento: EventoLote| match evento {
-                EventoLote::Carpeta(c) => carpeta = Some(c),
-                EventoLote::Aviso(a) => emitir(Evento::Aviso(a)),
-                EventoLote::Estado(t) => emitir(Evento::Estado(t)),
-                EventoLote::Consulta { indice, total, etiqueta } => {
-                    emitir(Evento::Estado(format!("Consultando {indice} de {total}: {etiqueta}")))
-                }
-                EventoLote::Pagina { pagina, total, .. } => emitir(Evento::Estado(format!("Página {pagina} de {total}"))),
-                _ => {}
+            let clave_sel = |s: &Value| {
+                const CAMPOS: [&str; 10] = ["tribunal", "tab", "modality", "report", "screen", "state", "month", "year", "start", "end"];
+                serde_json::to_string(&CAMPOS.map(|c| s.get(c).cloned().unwrap_or(Value::Null))).unwrap_or_default()
             };
-            lote::ejecutar(conexion, catalogo, edicion, plan, &respaldo, &opciones_lote, cancelar, &mut relé)?;
-            let carpeta = carpeta.ok_or_else(|| NO_IDENTIFICO.to_string())?;
-            registrar_origen(&mut estado, &control, &respaldo, raiz, "consultas", &carpeta, emitir)?;
+            let respaldo_canonico = respaldo.canonicalize().unwrap_or_else(|_| respaldo.clone());
+            // Recuperación real de Fase 1: reutiliza consultas ya verificadas de intentos cortados.
+            let mut parciales_previas: Vec<paquete::Lote> = Vec::new();
+            let mut terminadas: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+            if retomando {
+                let mut rutas_parciales: Vec<PathBuf> = estado["carpetas_parciales_consultas"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(|s| raiz.join(relativa(s)))
+                    .collect();
+                if let Some(ant) = anterior.get("consultas") {
+                    if !rutas_parciales.contains(ant) {
+                        rutas_parciales.push(ant.clone());
+                    }
+                }
+                for p in rutas_parciales {
+                    let Ok(canon) = p.canonicalize() else { continue };
+                    if !canon.starts_with(&respaldo_canonico) || !canon.is_dir() {
+                        continue;
+                    }
+                    let Ok(cargado) = paquete::cargar_lote_con(&canon, true) else { continue };
+                    if rango_comprobado_parcial(&canon, &cargado.resumen).ok() != Some(plan.fechas) {
+                        continue;
+                    }
+                    let mut aporta = false;
+                    for (q, _) in &cargado.consultas {
+                        if matches!(q["estado"].as_str(), Some("VALIDADA" | "SIN_RESULTADOS"))
+                            && terminadas.insert(clave_sel(&q["seleccion"]))
+                        {
+                            aporta = true;
+                        }
+                    }
+                    if aporta {
+                        parciales_previas.push(cargado);
+                    }
+                }
+            }
+            let pendientes: Vec<crate::descargador::Perfil> = plan
+                .consultas
+                .iter()
+                .filter(|p| !terminadas.contains(&clave_sel(&lote::seleccion_edicion(p, edicion))))
+                .cloned()
+                .collect();
+            let esperadas: Vec<Value> = plan.consultas.iter().map(|p| lote::seleccion_edicion(p, edicion)).collect();
+            let carpeta_final = if pendientes.is_empty() && !parciales_previas.is_empty() {
+                emitir(Evento::Estado("Todas las consultas ya estaban verificadas en respaldo: reuniendo…".into()));
+                crate::descargador::flujo_csmp::reunir_fase_con_fechas(&parciales_previas, &esperadas, plan.fechas, &respaldo)?
+            } else {
+                let plan_ejecutar = if parciales_previas.is_empty() {
+                    plan.clone()
+                } else {
+                    emitir(Evento::Estado(format!(
+                        "Reanudando consultas: {} ya verificadas, {} pendientes…",
+                        plan.consultas.len() - pendientes.len(),
+                        pendientes.len()
+                    )));
+                    PlanLote { consultas: pendientes, fechas: plan.fechas }
+                };
+                let opciones_lote = OpcionesLote {
+                    conservar_filtros: false,
+                    evidencia: op.pdf_vacias,
+                    pausa: op.rapido.pausa_lote(op.pausa),
+                    reintentos_red: 2,
+                };
+                let mut carpeta = None;
+                let mut relé = |evento: EventoLote| match evento {
+                    EventoLote::Carpeta(c) => {
+                        // Persistir la carpeta parcial de inmediato para poder retomar sin repetir lo descargado.
+                        if c.canonicalize().is_ok_and(|x| x.starts_with(&respaldo_canonico)) {
+                            let rel = relativa_a(raiz, &c);
+                            if !estado["carpetas_parciales_consultas"].is_array() {
+                                estado["carpetas_parciales_consultas"] = json!([]);
+                            }
+                            if let Some(arr) = estado["carpetas_parciales_consultas"].as_array_mut() {
+                                let v = json!(rel);
+                                if !arr.contains(&v) {
+                                    arr.push(v);
+                                    let _ = escribir_control(&control, &estado);
+                                }
+                            }
+                        }
+                        carpeta = Some(c);
+                    }
+                    EventoLote::Aviso(a) => emitir(Evento::Aviso(a)),
+                    EventoLote::Estado(t) => emitir(Evento::Estado(t)),
+                    EventoLote::Consulta { indice, total, etiqueta } => {
+                        emitir(Evento::Estado(format!("Consultando {indice} de {total}: {etiqueta}")))
+                    }
+                    EventoLote::Pagina { pagina, total, .. } => emitir(Evento::Estado(format!("Página {pagina} de {total}"))),
+                    _ => {}
+                };
+                lote::ejecutar(conexion, catalogo, edicion, &plan_ejecutar, &respaldo, &opciones_lote, cancelar, &mut relé)?;
+                let carpeta = carpeta.ok_or_else(|| NO_IDENTIFICO.to_string())?;
+                if parciales_previas.is_empty() {
+                    carpeta
+                } else {
+                    let mut lotes_reunir = parciales_previas;
+                    lotes_reunir.push(paquete::cargar_lote(&carpeta)?);
+                    crate::descargador::flujo_csmp::reunir_fase_con_fechas(&lotes_reunir, &esperadas, plan.fechas, &respaldo)?
+                }
+            };
+            registrar_origen(&mut estado, &control, &respaldo, raiz, "consultas", &carpeta_final, emitir)?;
         }
         let consultas = carpeta_del_estado(raiz, &estado, "consultas").ok_or_else(|| NO_IDENTIFICO.to_string())?;
         if !consultas_validadas(Some(&consultas), plan.fechas) {
@@ -1045,6 +1575,7 @@ fn correr(
         fase(&mut estado, &control, "bitacoras", cancelar, emitir)?;
         estado["alcance_ingresos"]["bitacoras_aplicado"] = Value::Null;
         escribir_control(&control, &estado)?;
+        let op = Opciones { solo_ingresos: ingresos_consulta_inicial(&consultas), ..op.clone() };
         let previas = anterior.get("bitacoras").filter(|c| c.join(MANIFIESTO).is_file()).cloned();
         let guardadas = partes_guardadas(raiz, &estado, alcance.fechas)?;
         // Reparto entre pestañas: al retomar un reparto, o en un lote nuevo con varias pestañas que respondan.
@@ -1059,8 +1590,17 @@ fn correr(
             let partes = match guardadas {
                 Some(p) => Some(p),
                 None if canales.len() > 1 => {
-                    let division = dividir_alcance(alcance, canales.len());
-                    (division.len() > 1).then(|| division.into_iter().map(|a| (a, None)).collect())
+                    // C1: unidades ponderadas por los conteos de la Fase 1; sin resumen legible o con menos de dos
+                    // unidades, el reparto anterior por tribunal.
+                    let resumen = std::fs::read(consultas.join("resumen.json")).ok()
+                        .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+                    let unidades = resumen.map(|r| planificar_unidades(alcance, &r)).unwrap_or_default();
+                    if unidades.len() > 1 {
+                        Some(unidades)
+                    } else {
+                        let division = dividir_alcance(alcance, canales.len());
+                        (division.len() > 1).then(|| division.into_iter().map(|a| ParteBitacoras::nueva(a, None, 0)).collect())
+                    }
                 }
                 None => None,
             };
@@ -1075,6 +1615,7 @@ fn correr(
         } else {
             let historia_anterior = previas.as_ref().map(|c| c.join("historia").join("historias.json")).filter(|h| h.is_file());
             let opciones_bit = bitacoras::Opciones {
+                ayuda_historia: None,
                 pausa: op.pausa,
                 retomar: previas.clone(),
                 reutilizar_base: base_reutilizacion(&op, &respaldo),
@@ -1085,6 +1626,7 @@ fn correr(
                 historia: op.historia.then_some(op.meses),
                 historia_anterior,
                 ahora: None,
+                solo_ingresos: op.solo_ingresos.clone(),
             };
             let carpeta_bitacoras = std::cell::RefCell::new(None::<PathBuf>);
             let diarios = {
@@ -1182,52 +1724,28 @@ fn correr(
         } else {
             Vec::new()
         };
-        let ruta_historia = historias_existentes.first().cloned();
         let mut avisos = Vec::new();
         if !informes_completos {
             avisos.push(("CALENDARIO_INCOMPLETO".to_string(), CALENDARIO_INCOMPLETO.to_string()));
         }
         let mut lotes = vec![consultas.clone()];
         lotes.extend(carpetas_informes.iter().cloned());
-        let opciones_paquete = |historia: Option<&Path>| OpcionesPaquete {
-            bitacoras: manifiestos.clone(),
+        let opciones_paquete = OpcionesPaquete {
+            bitacoras: manifiestos,
             emparejar: true,
-            historia: historia.map(Path::to_path_buf),
-            historias_extra: if historia.is_some() { historias_existentes.iter().skip(1).cloned().collect() } else { Vec::new() },
+            historia: historias_existentes.first().cloned(),
+            historias_extra: historias_existentes.into_iter().skip(1).collect(),
             historico: op.historico.then(|| carpetas_bit[0].clone()),
             historicos_extra: if op.historico { carpetas_bit.iter().skip(1).cloned().collect() } else { Vec::new() },
             meses: op.meses,
-            avisos: avisos.clone(),
+            avisos,
             consolidado: op.consolidado,
             bitacoras_omitidas: !op.bitacoras,
         };
         let objetivo = raiz.join(ZIP);
-        let temporal = respaldo.join(format!(".captura-{}", ahora().format("%Y%m%d%H%M%S%6f")));
-        std::fs::create_dir_all(&temporal).map_err(|e| format!("No se pudo preparar el paquete: {e}"))?;
-        let nuevo = temporal.join(ZIP);
-        let resultado = match paquete::exportar_con(&lotes, &nuevo, &opciones_paquete(ruta_historia.as_deref())) {
-            Ok(e) => Ok(e),
-            Err(_) if ruta_historia.is_some() => {
-                emitir(Evento::Aviso(HISTORIA_AVISO.into()));
-                historia_ok = false;
-                let _ = std::fs::remove_file(&nuevo);
-                paquete::exportar_con(&lotes, &nuevo, &opciones_paquete(None))
-            }
-            Err(e) => Err(e),
-        };
-        let resultado = match resultado {
-            Ok(e) => e,
-            Err(e) => {
-                let _ = std::fs::remove_dir_all(&temporal);
-                return Err(e);
-            }
-        };
-        if let Err(e) = checkpoint(cancelar) {
-            let _ = std::fs::remove_dir_all(&temporal);
-            return Err(e);
-        }
-        publicar_captura(&nuevo, &objetivo, &respaldo)?;
-        let _ = std::fs::remove_dir_all(&temporal);
+        let resultado = exportar_y_publicar_captura(
+            &lotes, &objetivo, &respaldo, opciones_paquete, &mut historia_ok, cancelar, emitir,
+        )?;
         let historico_fallido = op.historico && resultado.historico_incompleto;
         if historico_fallido {
             emitir(Evento::Aviso(HISTORICO_AVISO.into()));
@@ -1293,6 +1811,156 @@ fn correr(
     }
 }
 
+/// D-04 · Re-empaqueta un «Paquete CSMP …» ya descargado usando solo su `respaldo/`, sin conectar a SITFA ni volver
+/// a descargar listados, bitácoras ni historias. Útil cuando la historia se descargó con `historia_en_paquete = false`.
+pub fn reempaquetar_desde_respaldo(
+    carpeta: &Path,
+    historia_en_paquete: bool,
+    consolidado: bool,
+    cancelar: &AtomicBool,
+    emitir: &mut dyn FnMut(Evento),
+) -> Result<Resultado, String> {
+    let reloj = std::time::Instant::now();
+    let r = reempaquetar(carpeta, historia_en_paquete, consolidado, cancelar, emitir);
+    if let Ok(raiz) = carpeta.canonicalize() {
+        super::telemetria::escribir(&raiz, &r.as_ref().map(|_| ()).map_err(Clone::clone), reloj.elapsed());
+    }
+    r
+}
+
+fn reempaquetar(
+    carpeta: &Path,
+    historia_en_paquete: bool,
+    consolidado: bool,
+    cancelar: &AtomicBool,
+    emitir: &mut dyn FnMut(Evento),
+) -> Result<Resultado, String> {
+    let raiz = carpeta.canonicalize().map_err(|_| CONTROL_AJENO.to_string())?;
+    let control_leido = leer_control(&raiz)?;
+    let mut estado = control_leido.datos;
+    let respaldo = raiz.join("respaldo");
+    let control = respaldo.join(PROCESO);
+    let respaldo_canonico = respaldo.canonicalize().map_err(|_| CONTROL_AJENO.to_string())?;
+    let mut op = Opciones::desde_json(estado.get("opciones").ok_or(OPCIONES_INVALIDAS)?)?;
+    op.historia_en_paquete = op.historia && historia_en_paquete;
+    op.consolidado = consolidado;
+    if !op.bitacoras {
+        op = Opciones { calendarios: false, historia: false, historia_en_paquete: false, historico: false, reutilizar: false, ..op };
+    }
+    estado["opciones"] = op.a_json();
+
+    let consultas_rel = estado["carpetas"]["consultas"].as_str().ok_or(FUENTES_FUERA)?;
+    let consultas = raiz.join(relativa(consultas_rel));
+    let consultas_canon = consultas.canonicalize().map_err(|_| FUENTES_FUERA.to_string())?;
+    if !consultas_canon.starts_with(&respaldo_canonico) || !consultas_canon.join("resumen.json").is_file() {
+        return Err(FUENTES_FUERA.into());
+    }
+
+    let mut carpetas_bit: Vec<PathBuf> = Vec::new();
+    if op.bitacoras {
+        if let Some(partes) = estado["bitacoras_partes"].as_array().filter(|p| !p.is_empty()) {
+            for p in partes {
+                if let Some(rel) = p["carpeta"].as_str() {
+                    let c = raiz.join(relativa(rel));
+                    if c.canonicalize().is_ok_and(|x| x.starts_with(&respaldo_canonico)) && c.join(MANIFIESTO).is_file() {
+                        carpetas_bit.push(c);
+                    }
+                }
+            }
+        } else if let Some(rel) = estado["carpetas"]["bitacoras"].as_str() {
+            let c = raiz.join(relativa(rel));
+            if c.canonicalize().is_ok_and(|x| x.starts_with(&respaldo_canonico)) && c.join(MANIFIESTO).is_file() {
+                carpetas_bit.push(c);
+            }
+        }
+    }
+    let manifiestos: Vec<PathBuf> = carpetas_bit.iter().map(|c| c.join(MANIFIESTO)).collect();
+    if manifiestos.is_empty() == op.bitacoras {
+        return Err(CONTROL_FUERA.into());
+    }
+
+    let mut informes_k: Vec<String> = estado["carpetas"]
+        .as_object()
+        .map(|m| m.keys().filter(|k| k.starts_with("informes-")).cloned().collect())
+        .unwrap_or_default();
+    informes_k.sort();
+    let mut carpetas_informes = Vec::new();
+    for k in &informes_k {
+        if let Some(rel) = estado["carpetas"][k].as_str() {
+            let c = raiz.join(relativa(rel));
+            if c.canonicalize().is_ok_and(|x| x.starts_with(&respaldo_canonico)) && c.join("resumen.json").is_file() {
+                carpetas_informes.push(c);
+            }
+        }
+    }
+
+    checkpoint(cancelar)?;
+    emitir(Evento::Fase("paquete".into()));
+    let manifiesto = manifiestos.first().cloned().unwrap_or_default();
+    let historias: Vec<PathBuf> = carpetas_bit.iter().map(|c| c.join("historia").join("historias.json")).collect();
+    let resumenes_historia: Vec<Option<Value>> = if op.historia {
+        historias
+            .iter()
+            .map(|h| std::fs::read(h).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let resumen_historia = resumenes_historia.first().cloned().flatten();
+    let mut historia_ok = !resumenes_historia.is_empty()
+        && resumenes_historia.iter().all(|r| r.as_ref().is_some_and(|r| r["estado"] == "COMPLETA"));
+    let historias_existentes: Vec<PathBuf> = if op.historia && op.historia_en_paquete {
+        historias.iter().filter(|h| h.is_file()).cloned().collect()
+    } else {
+        Vec::new()
+    };
+    let mut lotes = vec![consultas.clone()];
+    lotes.extend(carpetas_informes);
+    let opciones_paquete = OpcionesPaquete {
+        bitacoras: manifiestos,
+        emparejar: true,
+        historia: historias_existentes.first().cloned(),
+        historias_extra: historias_existentes.into_iter().skip(1).collect(),
+        historico: op.historico.then(|| carpetas_bit[0].clone()),
+        historicos_extra: if op.historico { carpetas_bit.iter().skip(1).cloned().collect() } else { Vec::new() },
+        meses: op.meses,
+        avisos: Vec::new(),
+        consolidado: op.consolidado,
+        bitacoras_omitidas: !op.bitacoras,
+    };
+    let objetivo = raiz.join(ZIP);
+    let resultado = exportar_y_publicar_captura(
+        &lotes, &objetivo, &respaldo, opciones_paquete, &mut historia_ok, cancelar, emitir,
+    )?;
+    let historico_incompleto = op.historico && resultado.historico_incompleto;
+    if historico_incompleto {
+        emitir(Evento::Aviso(HISTORICO_AVISO.into()));
+    }
+    let parcial = historico_incompleto || (op.historia && !historia_ok) || resultado.aviso_cobertura.is_some();
+    estado["fase"] = json!("paquete");
+    estado["estado"] = json!(if parcial { "PARCIAL" } else { "COMPLETO" });
+    estado["paquete"] = json!(objetivo.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    anotar(&mut estado, &format!("re-empaquetado desde respaldo ({})", if parcial { "PARCIAL" } else { "COMPLETO" }));
+    escribir_control(&control, &estado)?;
+    let mut valor = resultado.respuesta_interfaz();
+    valor["path"] = json!(objetivo.to_string_lossy().into_owned());
+    valor["sheets_folder"] = json!(consultas.to_string_lossy().into_owned());
+    valor["diary_manifest"] = json!(manifiesto.to_string_lossy().into_owned());
+    valor["partial"] = json!(parcial);
+    if op.historia {
+        valor["historia"] = resumen_historia.clone().unwrap_or_else(|| json!({"estado": "INCOMPLETA"}));
+    }
+    emitir(Evento::Paquete(valor));
+    Ok(Resultado {
+        paquete: objetivo,
+        parcial,
+        consultas,
+        manifiesto,
+        historia: resumen_historia,
+        historico_incompleto,
+    })
+}
+
 /// Lo que `respuesta_interfaz` agregó tras el resumen de bitácoras (la nota del XLSX consolidado).
 fn resultado_nota(valor: &Value) -> String {
     valor["reuse"].as_str().and_then(|r| r.strip_prefix(paquete::SIN_BITACORAS_ANADIDAS)).unwrap_or("").to_string()
@@ -1326,7 +1994,12 @@ fn informes(
             estado["fase"] = json!(nombre);
             escribir_control(control, estado)?;
             let plan = plan_calendario(&catalogo, alcance, mes, anio, edicion)?;
-            let opciones_lote = OpcionesLote { conservar_filtros: false, evidencia: opciones.pdf_vacias, pausa: opciones.rapido.pausa_lote(opciones.pausa) };
+            let opciones_lote = OpcionesLote {
+                conservar_filtros: false,
+                evidencia: opciones.pdf_vacias,
+                pausa: opciones.rapido.pausa_lote(opciones.pausa),
+                reintentos_red: 2,
+            };
             let mut carpeta = None;
             let mut relé = |evento: EventoLote| match evento {
                 EventoLote::Carpeta(c) => carpeta = Some(c),
@@ -1462,6 +2135,9 @@ pub fn retomar(
 ) -> Result<Resultado, String> {
     let raiz = carpeta.canonicalize().map_err(|_| CONTROL_AJENO.to_string())?;
     let mut control = leer_control(&raiz)?;
+    if control.datos["estado"] == "COMPLETO" {
+        return Err(YA_COMPLETO.into());
+    }
     let alcance = alcance_guardado(&raiz, &control.datos)?;
     let plan = if let Some(v) = control.datos.get("consultas_planificadas") {
         let perfiles = v.as_array().filter(|p| !p.is_empty()).ok_or(CONTROL_INVALIDO)?;
@@ -1604,8 +2280,9 @@ pub(crate) mod pruebas {
         .into_bytes()
     }
 
-    /// Calendario del ingreso: formulario con la identidad del enlace y dos proyecciones.
-    fn calendario(args: &[String]) -> Vec<u8> {
+    /// Calendario del ingreso: formulario con la identidad del enlace y dos proyecciones (más una fila ENVIADO sin
+    /// fecha de informe si `incoherente`).
+    fn calendario(args: &[String], incoherente: bool) -> Vec<u8> {
         let campos = format!(
             "<input type=\"hidden\" name=\"COD_Tribunal\" value=\"{}\">\
              <input type=\"hidden\" name=\"COD_Tribunal_sel\" value=\"{}\">\
@@ -1613,8 +2290,12 @@ pub(crate) mod pruebas {
              <input type=\"hidden\" name=\"ID_Ingreso\" value=\"{}\">",
             args[2], args[2], args[0], args[10]
         );
-        let filas = "<tr><td>01/03/2026</td><td>15/03/2026</td><td>ENVIADO</td></tr>\
-                     <tr><td>01/04/2026</td><td>---</td><td>PENDIENTE</td></tr>";
+        let mut filas = "<tr><td>01/03/2026</td><td>15/03/2026</td><td>ENVIADO</td></tr>\
+                         <tr><td>01/04/2026</td><td>---</td><td>PENDIENTE</td></tr>"
+            .to_string();
+        if incoherente {
+            filas.push_str("<tr><td>01/05/2026</td><td>---</td><td>ENVIADO</td></tr>");
+        }
         format!(
             "<html><form name=\"InformesPpalForm\" action=\"/SITFAWEB/InformesDAction.do\">{campos}\
              <table><tr><td>Fecha Proyección</td><td>Fecha Informe</td><td>Estado</td></tr>{filas}</table>\
@@ -1665,6 +2346,8 @@ pub(crate) mod pruebas {
         fallar_hoja: Option<&'static str>,
         /// E-Q10: hoja en la que se pide cancelar al descargar.
         cancelar_en_hoja: Option<&'static str>,
+        /// 3A: el calendario agrega una fila ENVIADO sin fecha de informe junto a sus dos proyecciones válidas.
+        calendario_incoherente: bool,
     }
 
     impl Doble {
@@ -1681,6 +2364,7 @@ pub(crate) mod pruebas {
                 tab: RefCell::new(String::new()),
                 fallar_hoja: None,
                 cancelar_en_hoja: None,
+                calendario_incoherente: false,
             }
         }
 
@@ -1832,7 +2516,7 @@ pub(crate) mod pruebas {
                 }
                 "calendar_open" => {
                     let args: Vec<String> = serde_json::from_value(payload["args"].clone()).map_err(|e| e.to_string())?;
-                    let cuerpo = calendario(&args);
+                    let cuerpo = calendario(&args, self.calendario_incoherente);
                     Ok(json!({"status": 200, "type": "text/html",
                               "body": base64::engine::general_purpose::STANDARD.encode(&cuerpo),
                               "digest": digest(&cuerpo), "args": payload["args"],
@@ -2234,8 +2918,8 @@ pub(crate) mod pruebas {
         assert!(comparar_por_hoja(&por_hoja).iter().any(|d| d.contains("zip")), "alteración por hoja no detectada");
     }
 
-    /// E-Q10 Â· Un paquete por hoja contra `run_por_hoja`: fases globales, paquetes completos, una hoja que falla y la
-    /// cancelaciÃ³n en la segunda hoja con su retomar.
+    /// E-Q10 · Un paquete por hoja contra `run_por_hoja`: fases globales, paquetes completos, una hoja que falla y la
+    /// cancelación en la segunda hoja con su retomar.
     fn comparar_por_hoja(caso: &Value) -> Vec<String> {
         let nombre = caso["caso"].as_str().unwrap();
         let hojas: Vec<String> = caso["hojas"].as_array().unwrap().iter().map(|h| h.as_str().unwrap().to_string()).collect();
@@ -2275,14 +2959,14 @@ pub(crate) mod pruebas {
             _ => None,
         }).collect();
         if fases != caso["fases"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_string()).collect::<Vec<_>>() {
-            dif.push(format!("{nombre}.fases: Rust {fases:?} Â· Python {}", caso["fases"]));
+            dif.push(format!("{nombre}.fases: Rust {fases:?} · Python {}", caso["fases"]));
         }
         match (&resultado, caso["error"].as_str()) {
             (Ok(_), None) => {}
             (Err(e), Some(p)) if e == p => {}
-            (Err(e), Some(p)) => dif.push(format!("{nombre}: error distinto Â· Rust Â«{e}Â» Â· Python Â«{p}Â»")),
-            (Err(e), None) => dif.push(format!("{nombre}: Rust fallÃ³ (Â«{e}Â») y Python no")),
-            (Ok(_), Some(p)) => dif.push(format!("{nombre}: Python fallÃ³ (Â«{p}Â») y Rust no")),
+            (Err(e), Some(p)) => dif.push(format!("{nombre}: error distinto · Rust «{e}» · Python «{p}»")),
+            (Err(e), None) => dif.push(format!("{nombre}: Rust falló («{e}») y Python no")),
+            (Ok(_), Some(p)) => dif.push(format!("{nombre}: Python falló («{p}») y Rust no")),
         }
         if let Ok(resultados) = &resultado {
             let paquetes = caso["paquetes"].as_array().unwrap();
@@ -2292,19 +2976,19 @@ pub(crate) mod pruebas {
             for (r, p) in resultados.iter().zip(paquetes) {
                 let proceso = volcado_proceso(r.paquete.parent().unwrap());
                 if proceso != p["proceso"] {
-                    dif.push(format!("{nombre}.proceso: Rust {proceso} Â· Python {}", p["proceso"]));
+                    dif.push(format!("{nombre}.proceso: Rust {proceso} · Python {}", p["proceso"]));
                 }
                 if let Ok(z) = zip(r.paquete.parent().unwrap()) {
                     let (a, b) = normalizar_zip(&z, &p["zip"]);
                     if a != b {
-                        dif.push(format!("{nombre}.zip: Rust {a} Â· Python {b}"));
+                        dif.push(format!("{nombre}.zip: Rust {a} · Python {b}"));
                     }
                 } else {
                     dif.push(format!("{nombre}: el ZIP de Rust no se pudo leer"));
                 }
             }
         }
-        // La cancelaciÃ³n deja una carpeta cortada: se retoma y debe completarse igual que Python.
+        // La cancelación deja una carpeta cortada: se retoma y debe completarse igual que Python.
         if let Some(entrada) = caso.get("entrada").and_then(Value::as_object) {
                 let dir = base.join("entrada");
             reconstruir(&dir, &Value::Object(entrada.clone()));
@@ -2323,17 +3007,17 @@ pub(crate) mod pruebas {
                 (Ok(r), None) => {
                     let proceso = volcado_proceso(r.paquete.parent().unwrap());
                     if proceso != esperado["proceso"] {
-                        dif.push(format!("{nombre}.retomado.proceso: Rust {proceso} Â· Python {}", esperado["proceso"]));
+                        dif.push(format!("{nombre}.retomado.proceso: Rust {proceso} · Python {}", esperado["proceso"]));
                     }
                     if let Ok(z) = zip(r.paquete.parent().unwrap()) {
                         let (a, b) = normalizar_zip(&z, &esperado["zip"]);
                         if a != b {
-                            dif.push(format!("{nombre}.retomado.zip: Rust {a} Â· Python {b}"));
+                            dif.push(format!("{nombre}.retomado.zip: Rust {a} · Python {b}"));
                         }
                     }
                 }
                 (Err(e), Some(p)) if e == p => {}
-                (otro, p) => dif.push(format!("{nombre}.retomado: Rust {otro:?} Â· Python {p:?}")),
+                (otro, p) => dif.push(format!("{nombre}.retomado: Rust {otro:?} · Python {p:?}")),
             }
         }
         let _ = std::fs::remove_dir_all(&base);
@@ -2351,7 +3035,7 @@ pub(crate) mod pruebas {
             paquetes += caso["paquetes"].as_array().unwrap().len();
         }
         assert!(diferencias.is_empty(), "{}", diferencias.join("\n"));
-        assert_eq!((casos.len(), paquetes), (4, 6), "conteos del orÃ¡culo por hoja");
+        assert_eq!((casos.len(), paquetes), (4, 6), "conteos del oráculo por hoja");
         println!("oraculo por hoja: {} casos, {paquetes} paquetes", casos.len());
     }
 
@@ -2421,6 +3105,670 @@ pub(crate) mod pruebas {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// 3A en el paquete: un calendario con una fila incoherente y proyecciones válidas queda PARCIAL y sus filas
+    /// declaran la misma cobertura que su consulta, de modo que el ZIP pasa el contrato CSMP_CAPTURE.
+    #[test]
+    fn calendario_con_fila_apartada_y_proyecciones_validas_pasa_el_contrato() {
+        let fechas = Some(("2026-10-01".parse().unwrap(), "2026-11-27".parse().unwrap()));
+        let catalogo: Catalogo = serde_json::from_value(catalogo_json("seguimiento")).unwrap();
+        let lote = SeleccionLote {
+            tribunales: vec!["901".into()], pestanas: vec!["Cumplimiento".into()], modalidades: vec!["2".into()],
+            medidas: vec![TODAS_LAS_MEDIDAS.into()], fechas, ..Default::default()
+        };
+        let plan = catalogo.planificar(Edicion::Integral, &lote).unwrap();
+        let alcance = LoteBitacoras {
+            tribunales: lote.tribunales, modalidades: lote.modalidades, pestanas: lote.pestanas, fechas,
+        };
+        let op = Opciones { pausa: Duration::ZERO, pdf_vacias: false, calendarios: true, ..Default::default() };
+        let mut doble = Doble::nuevo();
+        doble.calendario_incoherente = true;
+        let base = carpeta("calendario-3a-contrato");
+        let r = ejecutar(&doble, &catalogo, Edicion::Integral, &plan, &alcance, &base, &op, &AtomicBool::new(false), &mut |_| {})
+            .expect("el paquete con una fila de calendario apartada debe pasar el contrato");
+        let captura = crate::captura::leer_captura(&std::fs::read(&r.paquete).unwrap()).unwrap();
+        assert_eq!(captura.estado("calendarios"), "PARCIAL");
+        let coberturas: Vec<String> = captura.filas("calendarios").map(|f| f.get("coverage").to_string()).collect();
+        assert!(!coberturas.is_empty(), "las proyecciones válidas siguen en el paquete");
+        assert!(coberturas.iter().all(|c| c == "PARCIAL"), "{coberturas:?}");
+        let incidencias: Vec<String> = captura.filas("incidencias").map(|f| f.get("code").to_string()).collect();
+        assert!(incidencias.iter().any(|c| c == super::super::lecturas::CAL_FILA_ESTADO_FECHA), "{incidencias:?}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Resumen de Fase 1 sintético: (tribunal, pestaña, filas) de Residencia con `por_pagina` filas por página.
+    fn resumen_sintetico(consultas: &[(&str, &str, u64)], por_pagina: u64) -> Value {
+        json!({"estado": "VALIDADA", "consultas": consultas.iter().map(|(t, tab, n)| json!({
+            "estado": if *n > 0 { "VALIDADA" } else { "SIN_RESULTADOS" }, "registros": n, "paginas": n.div_ceil(por_pagina),
+            "seleccion": {"screen": "seguimiento", "tribunal": t, "tab": tab, "modality": "1",
+                "report": if *tab == "Informes" { json!("1") } else { Value::Null }},
+        })).collect::<Vec<_>>()})
+    }
+
+    /// Carga máxima de una pestaña (filas) al repartir `pesos` en orden entre `n` pestañas: cada una toma la siguiente
+    /// unidad de la cola al quedar libre (la de menor carga acumulada), como `bitacoras_repartidas`.
+    fn carga_maxima_en_cola(pesos: &[u64], n: usize) -> u64 {
+        let mut cargas = vec![0u64; n];
+        for p in pesos {
+            let libre = (0..n).min_by_key(|&i| cargas[i]).unwrap();
+            cargas[libre] += p;
+        }
+        cargas.into_iter().max().unwrap()
+    }
+
+    /// C6 · D-01: la corrida real de 17 tribunales (Residencia, Espera + Cumplimiento, 34 consultas, 364 filas, 15
+    /// SIN_RESULTADOS, Concepción con 140) se planifica en unidades LPT que mantienen las cuatro pestañas parejas: ninguna
+    /// supera el 35 % de las filas, frente al 41,5 % del reparto estático por tribunal.
+    #[test]
+    fn planificador_lpt_reparte_17_tribunales_sin_que_una_pestana_supere_el_35_por_ciento() {
+        // (tribunal, Cumplimiento, Espera): conteos de `resumen.json` de la corrida del 03-dic (anónimos).
+        // En el orden del alcance guardado (`seleccion.tribunals`), que fija los bloques del reparto estático.
+        let tribunales: [(&str, u64, u64); 17] = [
+            ("108", 7, 0), ("109", 12, 0), ("110", 5, 0), ("111", 0, 0), ("112", 5, 0), ("113", 3, 0), ("114", 5, 0),
+            ("119", 7, 0), ("120", 9, 0), ("121", 2, 0), ("135", 5, 0), ("45", 133, 7), ("46", 46, 0), ("47", 53, 1),
+            ("48", 55, 3), ("49", 4, 0), ("50", 2, 0),
+        ];
+        let consultas: Vec<(&str, &str, u64)> = tribunales.iter()
+            .flat_map(|(t, c, e)| [(*t, "Espera", *e), (*t, "Cumplimiento", *c)]).collect();
+        assert_eq!(consultas.len(), 34);
+        assert_eq!(consultas.iter().map(|c| c.2).sum::<u64>(), 364);
+        assert_eq!(consultas.iter().filter(|c| c.2 == 0).count(), 15);
+        let resumen = resumen_sintetico(&consultas, 30);
+        let alcance = LoteBitacoras {
+            tribunales: tribunales.iter().map(|t| t.0.to_string()).collect(), modalidades: vec!["1".into()],
+            pestanas: vec!["Espera".into(), "Cumplimiento".into()], fechas: None,
+        };
+        let unidades = planificar_unidades(&alcance, &resumen);
+        let pesos: Vec<u64> = unidades.iter().map(|u| u.peso).collect();
+        assert_eq!(pesos.iter().sum::<u64>(), 364, "cada fila en una sola unidad");
+        assert!(pesos.windows(2).all(|w| w[0] >= w[1]), "orden LPT: {pesos:?}");
+        // 19 consultas con filas; las 4 de más de 25 filas se dividen en 5 + 2 + 2 + 2 tramos.
+        assert_eq!(unidades.len(), 26);
+        let consultas_leidas: std::collections::BTreeSet<_> = unidades.iter()
+            .map(|u| (u.alcance.tribunales[0].clone(), u.alcance.pestanas[0].clone())).collect();
+        assert_eq!(consultas_leidas.len(), 19, "las 15 consultas SIN_RESULTADOS no se vuelven a consultar");
+        assert!(unidades.iter().all(|u| u.alcance.tribunales.len() == 1 && u.alcance.modalidades == ["1"]));
+        let mut concepcion: Vec<_> = unidades.iter()
+            .filter(|u| u.alcance.tribunales == ["45"] && u.alcance.pestanas == ["Cumplimiento"])
+            .map(|u| u.tramo.unwrap()).collect();
+        concepcion.sort_by_key(|t| t.desde);
+        assert_eq!(concepcion.iter().map(|t| (t.desde, t.hasta, t.total)).collect::<Vec<_>>(),
+            [(1, 1, 5), (2, 2, 5), (3, 3, 5), (4, 4, 5), (5, 5, 5)], "Concepción: 133 filas en 5 tramos de una página");
+        assert!(unidades.iter().all(|u| u.peso <= 30), "ninguna unidad supera una página de 30 filas");
+        let maxima = carga_maxima_en_cola(&pesos, 4);
+        assert!(maxima * 100 <= 364 * 35, "una pestaña lleva {maxima} de 364 filas");
+        // El reparto estático anterior (bloques por tribunal) dejaba 151 filas (41,5 %) en una sola pestaña.
+        let filas_de = |t: &str| tribunales.iter().find(|x| x.0 == t).map_or(0, |x| x.1 + x.2);
+        let estatico: Vec<u64> = dividir_alcance(&alcance, 4).iter().map(|b| b.tribunales.iter().map(|t| filas_de(t)).sum()).collect();
+        assert_eq!(estatico.iter().max(), Some(&151));
+
+        // Lo que el resumen no acredita entra completo con peso desconocido (46). Con otro filtro de medidas (CSMP: «4» y
+        // «5») el peso suma sus registros sin subdividir (47: 53 + 7 en una página) y la unidad sin resultados en
+        // todos sus filtros se omite (45).
+        let mut parcial = resumen_sintetico(&[("45", "Cumplimiento", 0), ("45", "Cumplimiento", 0), ("47", "Cumplimiento", 53), ("47", "Cumplimiento", 7)], 60);
+        for (i, filtro) in ["4", "5", "4", "5"].iter().enumerate() {
+            parcial["consultas"][i]["seleccion"]["report"] = json!(filtro);
+        }
+        let una = LoteBitacoras { tribunales: vec!["45".into(), "46".into(), "47".into()], ..alcance.clone() };
+        let unidades = planificar_unidades(&LoteBitacoras { pestanas: vec!["Cumplimiento".into()], ..una }, &parcial);
+        let resumen_unidades: Vec<_> = unidades.iter().map(|u| (u.alcance.tribunales[0].as_str(), u.peso, u.tramo.is_none())).collect();
+        assert_eq!(resumen_unidades, [("47", 60, true), ("46", UMBRAL_SUBDIVISION, true)]);
+    }
+
+    /// Con el paginado real de SITFA (100 filas por página) el último tramo pesa solo el resto: 133 filas son 100 + 33.
+    #[test]
+    fn tramos_pesan_las_filas_reales_de_cada_pagina() {
+        let alcance = LoteBitacoras {
+            tribunales: vec!["45".into(), "48".into()], modalidades: vec!["1".into()], pestanas: vec!["Cumplimiento".into()], fechas: None,
+        };
+        let resumen = resumen_sintetico(&[("45", "Cumplimiento", 133), ("48", "Cumplimiento", 255)], 100);
+        let mut tramos: Vec<_> = planificar_unidades(&alcance, &resumen).iter()
+            .map(|u| (u.alcance.tribunales[0].clone(), u.tramo.unwrap().desde, u.peso)).collect();
+        tramos.sort();
+        assert_eq!(tramos, [("45".into(), 1, 100), ("45".into(), 2, 33), ("48".into(), 1, 100), ("48".into(), 2, 100), ("48".into(), 3, 55)]);
+    }
+
+    /// SITFA paginado de Seguimiento (Cumplimiento, Residencia) para el reparto de la Fase 2: `filas` por tribunal, diez
+    /// por página, cada una con su bitácora. Con `caer_tras`, la pestaña deja de responder después de esas lecturas.
+    struct Paginado {
+        filas: BTreeMap<String, usize>,
+        pares: std::sync::Mutex<BTreeMap<String, String>>,
+        lecturas: std::sync::atomic::AtomicUsize,
+        caer_tras: Option<usize>,
+        caida: AtomicBool,
+        /// Con `revivir_tras`, la pestaña caída vuelve a responder tras esos sondeos de `capabilities` y ya no cae.
+        revivir_tras: Option<usize>,
+        sondeos: std::sync::atomic::AtomicUsize,
+        revivida: AtomicBool,
+        /// Historias servidas por esta pestaña y su demora (la historia es la lectura lenta de SITFA).
+        historias: std::sync::atomic::AtomicUsize,
+        historia_ms: u64,
+        /// La pestaña no puede abrir historias de otra parte (contexto distinto): responde `HISTORY_LINK`.
+        historia_ajena_falla: bool,
+        /// Devuelve la historia de 901 con otro RIT visible a la pestaña que no leyó sus bitácoras (cotejo fallido).
+        historia_ajena_otro_rit: bool,
+        /// Compuertas reales: `lock` de la pestaña y lecturas habilitadas en el puente.
+        bloqueada: AtomicBool,
+        habilitada: AtomicBool,
+    }
+
+    impl Paginado {
+        const POR_PAGINA: usize = 10;
+
+        fn nuevo(filas: &[(&str, usize)], caer_tras: Option<usize>) -> Self {
+            Paginado {
+                filas: filas.iter().map(|(t, n)| (t.to_string(), *n)).collect(),
+                pares: Default::default(), lecturas: Default::default(), caer_tras, caida: AtomicBool::new(false),
+                revivir_tras: None, sondeos: Default::default(), revivida: AtomicBool::new(false),
+                historias: Default::default(), historia_ms: 0, historia_ajena_falla: false, historia_ajena_otro_rit: false,
+                bloqueada: AtomicBool::new(false), habilitada: AtomicBool::new(false),
+            }
+        }
+
+        /// `history_open` como la extensión: solo abre la historia de una causa enlazada en el listado cargado en esta
+        /// pestaña (mismo tribunal y misma página); si no, `HISTORY_LINK`.
+        fn historia(&self, payload: &Value) -> Result<Value, String> {
+            if !self.bloqueada.load(Ordering::SeqCst) || !self.habilitada.load(Ordering::SeqCst) {
+                return Err("HISTORY_CONTEXT".into());
+            }
+            let p = &payload["params"];
+            let pares = self.pares.lock().unwrap().clone();
+            let tribunal = pares.get("COD_Tribunal_sel").cloned().unwrap_or_default();
+            let pagina = pares.get("NUM_PaginaCumplimiento").and_then(|v| v.parse().ok()).unwrap_or(1usize);
+            let base = tribunal.parse::<usize>().unwrap_or(0) * 1000;
+            let n = p["causa"].as_str().and_then(|c| c.parse::<usize>().ok()).unwrap_or(0).wrapping_sub(100_000);
+            let enlazada = p["tribunal"] == tribunal.as_str() && n >= base && n < base + self.filas.get(&tribunal).copied().unwrap_or(0)
+                && (n - base) / Self::POR_PAGINA + 1 == pagina && p["rit"] == format!("X-{n}-2099").as_str();
+            if !enlazada || (self.historia_ajena_falla && n >= 901_000 && n < 902_000 && self.lecturas.load(Ordering::SeqCst) < 10) {
+                return Err("HISTORY_LINK".into());
+            }
+            std::thread::sleep(Duration::from_millis(self.historia_ms));
+            self.historias.fetch_add(1, Ordering::SeqCst);
+            let ajena = n >= 901_000 && n < 902_000 && self.lecturas.load(Ordering::SeqCst) < 10;
+            let visible = if self.historia_ajena_otro_rit && ajena { n + 1 } else { n };
+            let cuerpo = format!("<html><body><label>RIT:</label> X-{visible}-2099 <label>Tribunal:</label> Tribunal ficticio {tribunal}\
+                <table><tr><th>Folio</th><th>Doc.</th><th>Sel</th><th>Anexo</th><th>Etapa</th><th>Trámite</th><th>Desc. Trámite</th>\
+                <th>Referencia</th><th>Fecha Tram</th></tr><tr><td>1</td><td></td><td></td><td></td><td>E</td><td>T</td><td>D</td>\
+                <td>R</td><td>01/10/2026</td></tr></table></body></html>").into_bytes();
+            Ok(json!({"status": 200, "type": "text/html", "body": base64::engine::general_purpose::STANDARD.encode(&cuerpo),
+                "digest": digest(&cuerpo), "params": payload["params"], "startedAt": "2026-10-08T12:00:00Z"}))
+        }
+
+        fn listado(&self) -> Vec<u8> {
+            let pares = self.pares.lock().unwrap().clone();
+            let tribunal = pares.get("COD_Tribunal_sel").cloned().unwrap_or_default();
+            let total_filas = self.filas.get(&tribunal).copied().unwrap_or(0);
+            let total = total_filas.div_ceil(Self::POR_PAGINA);
+            let pagina = pares.get("NUM_PaginaCumplimiento").and_then(|v| v.parse().ok()).unwrap_or(1usize);
+            let formulario: String = pares.iter().map(|(k, v)| {
+                let valor = match k.as_str() {
+                    "NUM_PaginaCumplimiento" => pagina.to_string(),
+                    "NUM_TotalCumplimiento" => total.to_string(),
+                    _ => v.clone(),
+                };
+                if ["COD_Tribunal_sel", "TIP_Consulta"].contains(&k.as_str()) {
+                    format!("<select name=\"{k}\"><option value=\"{valor}\" selected>{valor}</option></select>")
+                } else {
+                    format!("<input name=\"{k}\" value=\"{valor}\">")
+                }
+            }).collect();
+            let base: usize = tribunal.parse::<usize>().unwrap_or(0) * 1000;
+            let filas: String = ((pagina - 1) * Self::POR_PAGINA..(pagina * Self::POR_PAGINA).min(total_filas)).map(|i| {
+                let n = base + i;
+                let (rit, nombre, causa, ingreso) = (format!("X-{n}-2099"), format!("Persona Ficticia {n}"), 100_000 + n, 500_000 + n);
+                format!("<tr><td>{rit}</td><td>11111111-1</td><td>{nombre}</td><td>PRM Centro Ficticio</td><td>\
+                    <a onclick=\"ShowHistoria('{tribunal}','{rit}','{causa}')\">Causa</a>\
+                    <a onclick=\"ShowObservaciones('{causa}','{tribunal}','{ingreso}','12','3','0')\">Obs</a></td></tr>")
+            }).collect();
+            format!("<html><body><form name=\"InformesPpalForm\" method=\"post\" action=\"/SITFAWEB/InformesDAction.do\">{formulario}\
+                <table id=\"tablaCumplimiento\"><tr><td>RIT</td><td>RUT</td><td>Nombre</td><td>Derivacion</td><td>Acciones</td></tr>{filas}</table>\
+                </form><script>function ShowExcel(){{window.open(\"https://familia.pjud.cl/sitfa/reportes/u1_listdemo.xls\");}}</script></body></html>")
+            .into_bytes()
+        }
+    }
+
+    impl Conexion for Paginado {
+        fn llamar(&self, comando: &str, payload: Value, plazo: Duration) -> Result<Value, String> {
+            if self.caida.load(Ordering::SeqCst) && comando == "capabilities"
+                && self.revivir_tras.is_some_and(|n| self.sondeos.fetch_add(1, Ordering::SeqCst) + 1 >= n) {
+                self.revivida.store(true, Ordering::SeqCst);
+                self.caida.store(false, Ordering::SeqCst);
+            }
+            if self.caida.load(Ordering::SeqCst) && comando != "unlock" {
+                return Err(super::super::mensaje_codigo("TAB_DISCARDED").unwrap().into());
+            }
+            match comando {
+                "capabilities" => Ok(json!({"tipo": "CSMP_RUS_CAPACIDADES", "version": "2.9.0", "escritura_rus": false,
+                    "protocolos": {"bitacoras_lectura": 1, "descarga_conjunta": 1, "pdf_seleccion": 1, "pdf_copia_fija": 1,
+                        "calendario_lectura": 1, "historia_lectura": 1, "historico_lectura": 2}})),
+                "lock" => {
+                    if self.bloqueada.swap(true, Ordering::SeqCst) { return Err("SITFA_BUSY".into()); }
+                    Ok(json!({"ok": true}))
+                }
+                "unlock" => {
+                    self.bloqueada.store(false, Ordering::SeqCst);
+                    Ok(json!({"ok": true}))
+                }
+                "prepare" => {
+                    let respuesta = SitfaFicticio::nuevo("seguimiento", &[]).llamar("prepare", payload, plazo)?;
+                    let mut pares = BTreeMap::new();
+                    for par in respuesta["pairs"].as_array().into_iter().flatten() {
+                        if let Some([Value::String(k), Value::String(v)]) = par.as_array().map(Vec::as_slice) {
+                            pares.insert(k.clone(), v.clone());
+                        }
+                    }
+                    *self.pares.lock().unwrap() = pares;
+                    Ok(respuesta)
+                }
+                "search" => {
+                    for par in payload["pairs"].as_array().into_iter().flatten() {
+                        if let Some([Value::String(k), Value::String(v)]) = par.as_array().map(Vec::as_slice) {
+                            self.pares.lock().unwrap().insert(k.clone(), v.clone());
+                        }
+                    }
+                    let cuerpo = self.listado();
+                    Ok(json!({"status": 200, "type": "text/html", "body": base64::engine::general_purpose::STANDARD.encode(&cuerpo)}))
+                }
+                "diary_open" => {
+                    if !self.revivida.load(Ordering::SeqCst) && self.caer_tras.is_some_and(|n| self.lecturas.load(Ordering::SeqCst) >= n) {
+                        self.caida.store(true, Ordering::SeqCst);
+                        return Err(super::super::mensaje_codigo("TAB_DISCARDED").unwrap().into());
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                    self.lecturas.fetch_add(1, Ordering::SeqCst);
+                    let params: BTreeMap<String, String> = serde_json::from_value(payload["params"].clone()).map_err(|e| e.to_string())?;
+                    let cuerpo = popup(&params);
+                    Ok(json!({"status": 200, "type": "text/html", "body": base64::engine::general_purpose::STANDARD.encode(&cuerpo),
+                        "digest": digest(&cuerpo), "params": payload["params"], "startedAt": "2026-10-08T12:00:00Z"}))
+                }
+                "history_open" => self.historia(&payload),
+                otro => Err(format!("comando no previsto en el SITFA paginado: {otro}")),
+            }
+        }
+
+        fn habilitar_lecturas(&self, integral: bool) {
+            self.habilitada.store(integral, Ordering::SeqCst);
+        }
+    }
+
+    /// A (04-dic): una pestaña que deja de responder un momento (historia lenta) vuelve tras su segunda oportunidad y
+    /// sigue tomando partes; su parte la terminó otra con lo ya leído, sin repetir filas.
+    #[test]
+    fn pestana_que_vuelve_en_su_segunda_oportunidad_sigue_en_el_reparto() {
+        let filas = [("901", 140usize), ("902", 30), ("903", 12), ("904", 5), ("906", 3)];
+        let catalogo: Catalogo = serde_json::from_value(json!({
+            "pantalla": "seguimiento", "tribunales": filas.iter().map(|(t, _)| (t.to_string(), json!(format!("Tribunal ficticio {t}")))).collect::<serde_json::Map<_, _>>(),
+            "modalidades": {"1": "Residencia"}, "pestanas": ["Espera", "Cumplimiento", "Informes", "Egresados"],
+            "informes": {"1": "Por vencer (a 25 días)"}, "medidas": {"4": "Por vencer (a 45 días)"},
+        })).unwrap();
+        let alcance = LoteBitacoras {
+            tribunales: filas.iter().map(|(t, _)| t.to_string()).collect(), modalidades: vec!["1".into()],
+            pestanas: vec!["Cumplimiento".into()], fechas: None,
+        };
+        let consultas: Vec<(&str, &str, u64)> = filas.iter().map(|(t, n)| (*t, "Cumplimiento", *n as u64)).collect();
+        let partes = planificar_unidades(&alcance, &resumen_sintetico(&consultas, Paginado::POR_PAGINA as u64));
+        let pestanas: Vec<Paginado> = (0..4).map(|i| Paginado {
+            revivir_tras: (i == 1).then_some(3), ..Paginado::nuevo(&filas, (i == 1).then_some(15))
+        }).collect();
+        let canales: Vec<(&(dyn Conexion + Sync), Catalogo)> =
+            pestanas.iter().map(|p| (p as &(dyn Conexion + Sync), catalogo.clone())).collect();
+        let base = carpeta("cola-pestana-recuperada");
+        let respaldo = base.join("respaldo");
+        std::fs::create_dir_all(&respaldo).unwrap();
+        let op = Opciones { pausa: Duration::ZERO, calendarios: false, historia: false, historico: false, ..Default::default() };
+        let mut estado = json!({});
+        let mut avisos = Vec::new();
+        let (diarios, _) = bitacoras_repartidas(
+            &pestanas[0], &catalogo, partes, canales, &op, &respaldo, &base, &mut estado, &respaldo.join(PROCESO),
+            &AtomicBool::new(false), &mut |e| if let Evento::Avance(n, v) = e { if n == "warning" { avisos.push(v.to_string()) } },
+        ).unwrap();
+        assert!(pestanas[1].revivida.load(Ordering::SeqCst), "la pestaña 2 respondió al tercer sondeo");
+        assert!(avisos.iter().any(|a| a.contains("Pestaña 2 volvió a responder")), "{avisos:?}");
+        assert!(!avisos.iter().any(|a| a.contains("no volvió a responder")), "{avisos:?}");
+        assert_eq!(diarios["estado"], "COMPLETA", "{diarios}");
+        let lecturas: Vec<usize> = pestanas.iter().map(|p| p.lecturas.load(Ordering::SeqCst)).collect();
+        assert_eq!(lecturas.iter().sum::<usize>(), 190, "cada fila se pidió una sola vez: {lecturas:?}");
+        let reparto: Value = serde_json::from_slice(&std::fs::read(respaldo.join(super::super::telemetria::REPARTO)).unwrap()).unwrap();
+        let trabajo = reparto["trabajo"].as_array().unwrap();
+        let recuperada: Vec<_> = trabajo.iter().filter(|f| f["desenlace"] != "TERMINADA").collect();
+        assert_eq!(recuperada.len(), 1, "{recuperada:?}");
+        assert_eq!((&recuperada[0]["pestana"], &recuperada[0]["desenlace"], &recuperada[0]["codigo"]),
+            (&json!(2), &json!("PESTANA_RECUPERADA"), &json!("TAB_DISCARDED")));
+    }
+
+    /// C6 · D-01/C2: cuatro pestañas leen una carga asimétrica (un tribunal con 140 filas, otros con 0 a 30) por la cola
+    /// LPT; una pestaña cae a mitad de una parte y otra la retoma con lo ya leído: el lote queda COMPLETO, cada fila se
+    /// lee una sola vez y las cuatro pestañas trabajaron.
+    /// T15 (U10, D13, I06): con 1, 4 y 6 pestañas y el mismo alcance se lee cada fila una sola vez y el lote queda
+    /// completo; también si cae la pestaña 5 o la 6. Sin `resumen.json`, 3 tribunales × 2 modalidades dan 6 partes.
+    #[test]
+    fn t15_seis_pestanas_mismo_resultado_y_caidas() {
+        let filas = [("901", 140usize), ("902", 30), ("903", 12), ("904", 5), ("905", 0), ("906", 3)];
+        let catalogo: Catalogo = serde_json::from_value(json!({
+            "pantalla": "seguimiento", "tribunales": filas.iter().map(|(t, _)| (t.to_string(), json!(format!("Tribunal ficticio {t}")))).collect::<serde_json::Map<_, _>>(),
+            "modalidades": {"1": "Residencia"}, "pestanas": ["Espera", "Cumplimiento", "Informes", "Egresados"],
+            "informes": {"1": "Por vencer (a 25 días)"}, "medidas": {"4": "Por vencer (a 45 días)"},
+        })).unwrap();
+        let alcance = LoteBitacoras {
+            tribunales: filas.iter().map(|(t, _)| t.to_string()).collect(), modalidades: vec!["1".into()],
+            pestanas: vec!["Cumplimiento".into()], fechas: None,
+        };
+        let consultas: Vec<(&str, &str, u64)> = filas.iter().map(|(t, n)| (*t, "Cumplimiento", *n as u64)).collect();
+        let op = Opciones { pausa: Duration::ZERO, calendarios: false, historia: false, historico: false, ..Default::default() };
+        for (n, cae) in [(1usize, None), (4, None), (6, None), (6, Some(4usize)), (6, Some(5))] {
+            let partes = planificar_unidades(&alcance, &resumen_sintetico(&consultas, Paginado::POR_PAGINA as u64));
+            let pestanas: Vec<Paginado> = (0..n).map(|i| Paginado::nuevo(&filas, (Some(i) == cae).then_some(3))).collect();
+            let canales: Vec<(&(dyn Conexion + Sync), Catalogo)> =
+                pestanas.iter().map(|p| (p as &(dyn Conexion + Sync), catalogo.clone())).collect();
+            let base = carpeta(&format!("t15-{n}-{cae:?}"));
+            let respaldo = base.join("respaldo");
+            std::fs::create_dir_all(&respaldo).unwrap();
+            let mut estado = json!({});
+            let (diarios, carpetas) = bitacoras_repartidas(
+                &pestanas[0], &catalogo, partes, canales, &op, &respaldo, &base, &mut estado, &respaldo.join(PROCESO),
+                &AtomicBool::new(false), &mut |_| {},
+            ).unwrap();
+            assert_eq!(diarios["estado"], "COMPLETA", "{n} pestañas, cae {cae:?}: {diarios}");
+            assert_eq!((diarios["leidas"].as_u64(), diarios["fallidas"].as_u64()), (Some(190), Some(0)), "{n} pestañas, cae {cae:?}");
+            assert_eq!(carpetas.len(), 12);
+            let lecturas: Vec<usize> = pestanas.iter().map(|p| p.lecturas.load(Ordering::SeqCst)).collect();
+            assert_eq!(lecturas.iter().sum::<usize>(), 190, "cada fila una sola vez con {n} pestañas, cae {cae:?}: {lecturas:?}");
+            if let Some(i) = cae {
+                assert!(pestanas[i].caida.load(Ordering::SeqCst), "la pestaña {} cayó", i + 1);
+            }
+            if n > 1 {
+                assert!(lecturas.iter().filter(|l| **l > 0).count() > 1, "el trabajo se reparte: {lecturas:?}");
+            }
+            let _ = std::fs::remove_dir_all(&base);
+        }
+        // Respaldo sin resumen: 3 tribunales × 2 modalidades con 6 pestañas ⇒ 6 partes de una combinación cada una.
+        let tres_por_dos = LoteBitacoras {
+            tribunales: vec!["901".into(), "902".into(), "903".into()], modalidades: vec!["1".into(), "2".into()],
+            pestanas: vec!["Cumplimiento".into()], fechas: None,
+        };
+        let partes = dividir_alcance(&tres_por_dos, 6);
+        assert_eq!(partes.len(), 6);
+        let mut combinaciones: Vec<(String, String)> = partes
+            .iter()
+            .flat_map(|p| p.tribunales.iter().flat_map(move |t| p.modalidades.iter().map(move |m| (t.clone(), m.clone()))))
+            .collect();
+        combinaciones.sort();
+        assert_eq!(combinaciones.len(), 6, "cada combinación una sola vez");
+        combinaciones.dedup();
+        assert_eq!(combinaciones.len(), 6);
+        assert_eq!(dividir_alcance(&tres_por_dos, 4).len(), 4, "con 4 pestañas, 4 partes");
+        assert_eq!(dividir_alcance(&tres_por_dos, 1).len(), 1);
+        // Con resumen.json: el planificador LPT por combinación también da 6 unidades.
+        let por_combinacion = planificar_unidades(
+            &tres_por_dos,
+            &resumen_sintetico(&[("901", "Cumplimiento", 20), ("902", "Cumplimiento", 20), ("903", "Cumplimiento", 20)], Paginado::POR_PAGINA as u64),
+        );
+        assert!(!por_combinacion.is_empty());
+    }
+
+    #[test]
+    fn cola_lpt_completa_el_lote_aunque_caiga_una_pestana() {
+        let filas = [("901", 140usize), ("902", 30), ("903", 12), ("904", 5), ("905", 0), ("906", 3)];
+        let catalogo: Catalogo = serde_json::from_value(json!({
+            "pantalla": "seguimiento", "tribunales": filas.iter().map(|(t, _)| (t.to_string(), json!(format!("Tribunal ficticio {t}")))).collect::<serde_json::Map<_, _>>(),
+            "modalidades": {"1": "Residencia"}, "pestanas": ["Espera", "Cumplimiento", "Informes", "Egresados"],
+            "informes": {"1": "Por vencer (a 25 días)"}, "medidas": {"4": "Por vencer (a 45 días)"},
+        })).unwrap();
+        let alcance = LoteBitacoras {
+            tribunales: filas.iter().map(|(t, _)| t.to_string()).collect(), modalidades: vec!["1".into()],
+            pestanas: vec!["Cumplimiento".into()], fechas: None,
+        };
+        let consultas: Vec<(&str, &str, u64)> = filas.iter().map(|(t, n)| (*t, "Cumplimiento", *n as u64)).collect();
+        let partes = planificar_unidades(&alcance, &resumen_sintetico(&consultas, Paginado::POR_PAGINA as u64));
+        // 901: 14 páginas en 7 tramos de 20; 902: 3 páginas en tramos de 20 y 10; 903, 904 y 906 completos; 905 se omite.
+        assert_eq!(partes.len(), 12);
+        let pestanas: Vec<Paginado> = (0..4).map(|i| Paginado::nuevo(&filas, (i == 1).then_some(15))).collect();
+        let canales: Vec<(&(dyn Conexion + Sync), Catalogo)> =
+            pestanas.iter().map(|p| (p as &(dyn Conexion + Sync), catalogo.clone())).collect();
+        let base = carpeta("cola-lpt-pestana-caida");
+        let respaldo = base.join("respaldo");
+        std::fs::create_dir_all(&respaldo).unwrap();
+        let op = Opciones { pausa: Duration::ZERO, calendarios: false, historia: false, historico: false, ..Default::default() };
+        let mut estado = json!({});
+        let mut avisos = Vec::new();
+        let (diarios, carpetas) = bitacoras_repartidas(
+            &pestanas[0], &catalogo, partes, canales, &op, &respaldo, &base, &mut estado, &respaldo.join(PROCESO),
+            &AtomicBool::new(false), &mut |e| if let Evento::Avance(n, v) = e { if n == "warning" { avisos.push(v.to_string()) } },
+        ).unwrap();
+        assert!(pestanas[1].caida.load(Ordering::SeqCst), "la pestaña 2 cayó");
+        assert!(avisos.iter().any(|a| a.contains("Pestaña 2 detenida")), "{avisos:?}");
+        assert!(avisos.iter().any(|a| a.contains("Pestaña 2 no volvió a responder (TAB_DISCARDED)")), "{avisos:?}");
+        // La telemetría guarda el código anónimo de la caída; la pestaña no se recuperó en su segunda oportunidad.
+        let reparto: Value = serde_json::from_slice(&std::fs::read(respaldo.join(super::super::telemetria::REPARTO)).unwrap()).unwrap();
+        let caidas: Vec<_> = reparto["trabajo"].as_array().unwrap().iter().filter(|f| f["desenlace"] != "TERMINADA").collect();
+        assert_eq!(caidas.len(), 1, "{caidas:?}");
+        assert_eq!((&caidas[0]["pestana"], &caidas[0]["desenlace"], &caidas[0]["codigo"]), (&json!(2), &json!("PESTANA_CAIDA"), &json!("TAB_DISCARDED")));
+        assert!(pestanas[1].sondeos.load(Ordering::SeqCst) == 0 && !pestanas[1].revivida.load(Ordering::SeqCst));
+        assert_eq!(diarios["estado"], "COMPLETA", "{diarios}");
+        assert_eq!((diarios["leidas"].as_u64(), diarios["fallidas"].as_u64()), (Some(190), Some(0)));
+        assert_eq!(carpetas.len(), 12);
+        let lecturas: Vec<usize> = pestanas.iter().map(|p| p.lecturas.load(Ordering::SeqCst)).collect();
+        assert_eq!(lecturas.iter().sum::<usize>(), 190, "cada fila se pidió una sola vez: {lecturas:?}");
+        assert_eq!(lecturas[1], 15);
+        assert!(lecturas.iter().all(|n| *n > 0), "{lecturas:?}");
+        let partes = estado["bitacoras_partes"].as_array().unwrap();
+        assert_eq!(partes.iter().filter(|p| p["paginas"].is_object()).count(), 9, "7 tramos de 901 y 2 de 902");
+        assert!(partes.iter().all(|p| p["carpeta"].as_str().is_some_and(|c| base.join(relativa(c)).join(MANIFIESTO).is_file())));
+        // «Retomar paquete…» relee las partes del control con su tramo y su peso.
+        let guardadas = partes_guardadas(&base, &estado, None).unwrap().unwrap();
+        assert_eq!(guardadas.iter().filter(|p| p.tramo.is_some()).count(), 9);
+        assert_eq!(guardadas.iter().map(|p| p.peso).sum::<u64>(), 190);
+        assert!(codigo_caida(&Ok(json!({"estado": "INCOMPLETA",
+            "detalle": "5 bitácoras seguidas fallaron (La identidad solicitada no coincide). Se detuvo el lote."}))).is_none(),
+            "fallas de datos seguidas no son una pestaña caída");
+        // El caso real del 04-dic: el puente da por desconectada una pestaña que no consultó en 20 s.
+        assert_eq!(codigo_caida(&Err("Conecta la extensión desde la pestaña SITFA y mantén abierta su ventana de conexión.".into())),
+            Some("LOCAL_SIN_CONEXION"));
+
+        // Fase 3: los 12 manifiestos (9 de tramos) forman un paquete con las 190 bitácoras, una por fila.
+        let datos: Value = serde_json::from_str(include_str!("../../tests/datos/bitacoras.json")).unwrap();
+        let escenario = datos["escenarios"].as_array().unwrap().iter().find(|e| e["escenario"] == "historico_no_verificado").unwrap();
+        let listados = base.join("listados");
+        std::fs::create_dir(&listados).unwrap();
+        for (nombre, d) in escenario["paquete"]["archivos"].as_object().unwrap() {
+            std::fs::write(listados.join(nombre), serde_json::to_vec(d).unwrap()).unwrap();
+        }
+        let op = paquete::Opciones { bitacoras: carpetas.iter().map(|c| c.join(MANIFIESTO)).collect(), ..Default::default() };
+        let ruta = base.join("paquete.zip");
+        paquete::exportar_con(std::slice::from_ref(&listados), &ruta, &op).unwrap();
+        let captura = crate::captura::leer_captura(&std::fs::read(&ruta).unwrap()).unwrap();
+        assert_eq!(captura.filas("bitacoras").count(), 190);
+        let ingresos: std::collections::BTreeSet<String> = captura.filas("bitacoras").map(|f| f.get("ingreso_id").to_string()).collect();
+        assert_eq!(ingresos.len(), 190, "ningún ingreso repetido ni perdido entre tramos");
+        let diagnostico = paquete::leer_json(&ruta.with_extension("diagnostico_cobertura.json")).unwrap();
+        // Solo las advertencias de lectura del popup ficticio (su RIT y nombre visibles no son los del listado): dos por
+        // bitácora. Ningún motivo de consulta, cobertura o repetición por venir de tramos.
+        assert_eq!(diagnostico["motivos"], json!({"BITACORA_ADVERTENCIA": 380}));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 3-dic · Historia compartida: la parte grande (10 historias lentas en una página) no queda sola en su pestaña;
+    /// las pestañas que terminan sus partes repiten la búsqueda de esa página y piden historias enteras desde el final.
+    /// Cada historia se pide una sola vez, ninguna falla y la parte dueña las coteja y guarda todas.
+    #[test]
+    fn pestanas_libres_leen_historias_enteras_de_la_parte_lenta() {
+        let filas = [("901", 10usize), ("902", 1), ("903", 1)];
+        let catalogo: Catalogo = serde_json::from_value(json!({
+            "pantalla": "seguimiento", "tribunales": filas.iter().map(|(t, _)| (t.to_string(), json!(format!("Tribunal ficticio {t}")))).collect::<serde_json::Map<_, _>>(),
+            "modalidades": {"1": "Residencia"}, "pestanas": ["Espera", "Cumplimiento", "Informes", "Egresados"],
+            "informes": {"1": "Por vencer (a 25 días)"}, "medidas": {"4": "Por vencer (a 45 días)"},
+        })).unwrap();
+        let alcance = LoteBitacoras {
+            tribunales: filas.iter().map(|(t, _)| t.to_string()).collect(), modalidades: vec!["1".into()],
+            pestanas: vec!["Cumplimiento".into()], fechas: None,
+        };
+        let consultas: Vec<(&str, &str, u64)> = filas.iter().map(|(t, n)| (*t, "Cumplimiento", *n as u64)).collect();
+        let partes = planificar_unidades(&alcance, &resumen_sintetico(&consultas, Paginado::POR_PAGINA as u64));
+        assert_eq!(partes.len(), 3);
+        let pestanas: Vec<Paginado> = (0..3).map(|_| Paginado { historia_ms: 60, ..Paginado::nuevo(&filas, None) }).collect();
+        let canales: Vec<(&(dyn Conexion + Sync), Catalogo)> =
+            pestanas.iter().map(|p| (p as &(dyn Conexion + Sync), catalogo.clone())).collect();
+        let base = carpeta("historia-compartida");
+        let respaldo = base.join("respaldo");
+        std::fs::create_dir_all(&respaldo).unwrap();
+        let op = Opciones { pausa: Duration::ZERO, calendarios: false, historia: true, meses: 4, historico: false, ..Default::default() };
+        let mut estado = json!({});
+        let (diarios, carpetas) = bitacoras_repartidas(
+            &pestanas[0], &catalogo, partes, canales, &op, &respaldo, &base, &mut estado, &respaldo.join(PROCESO),
+            &AtomicBool::new(false), &mut |_| {},
+        ).unwrap();
+        assert_eq!(diarios["estado"], "COMPLETA", "{diarios}");
+        assert_eq!(diarios["leidas"].as_u64(), Some(12));
+        let servidas: Vec<usize> = pestanas.iter().map(|p| p.historias.load(Ordering::SeqCst)).collect();
+        assert_eq!(servidas.iter().sum::<usize>(), 12, "cada historia se pidió una sola vez: {servidas:?}");
+        assert!(servidas.iter().all(|n| *n < 10), "la parte grande no quedó sola en su pestaña: {servidas:?}");
+        let mut leidas = 0;
+        let mut ajenas = 0;
+        for c in &carpetas {
+            let h: Value = serde_json::from_slice(&std::fs::read(c.join("historia").join("historias.json")).unwrap()).unwrap();
+            assert_eq!(h["estado"], "COMPLETA", "{h}");
+            leidas += h["causas"].as_object().unwrap().values().filter(|c| c["estado"] == "LEIDA").count();
+            let t: Value = serde_json::from_slice(&std::fs::read(c.join(bitacoras::TELEMETRIA_LECTURAS)).unwrap()).unwrap();
+            ajenas += t["lecturas_historia"]["leidas_por_otra_pestana"].as_u64().unwrap();
+        }
+        assert_eq!(leidas, 12);
+        assert!(ajenas >= 1, "otra pestaña leyó historias de la parte grande");
+        let reparto: Value = serde_json::from_slice(&std::fs::read(respaldo.join(super::super::telemetria::REPARTO)).unwrap()).unwrap();
+        let ayuda = reparto["historia_ayuda"].as_array().unwrap();
+        assert_eq!(ayuda.iter().filter_map(|a| a["historias_pedidas"].as_u64()).sum::<u64>(), ajenas);
+        assert_eq!(ayuda.iter().filter_map(|a| a["fallidas"].as_u64()).sum::<u64>(), 0, "{reparto}");
+        assert!(ayuda.iter().all(|a| a["busquedas"].as_u64() >= Some(1)), "repitió la búsqueda de la página: {reparto}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 4-dic · Arreglo 1: el listado de bitácoras (todas las medidas) trae más filas que la consulta inicial (CSMP:
+    /// por vencer y vencidas). Solo se abren la bitácora y la historia de los ingresos de esa consulta; las demás filas
+    /// quedan contadas como fuera de selección y la lectura sigue COMPLETA.
+    #[test]
+    fn solo_se_leen_los_ingresos_de_la_consulta_inicial() {
+        let filas = [("901", 30usize), ("902", 12)];
+        let catalogo: Catalogo = serde_json::from_value(json!({
+            "pantalla": "seguimiento", "tribunales": filas.iter().map(|(t, _)| (t.to_string(), json!(format!("Tribunal ficticio {t}")))).collect::<serde_json::Map<_, _>>(),
+            "modalidades": {"1": "Residencia"}, "pestanas": ["Espera", "Cumplimiento", "Informes", "Egresados"],
+            "informes": {"1": "Por vencer (a 25 días)"}, "medidas": {"4": "Por vencer (a 45 días)"},
+        })).unwrap();
+        let alcance = LoteBitacoras {
+            tribunales: filas.iter().map(|(t, _)| t.to_string()).collect(), modalidades: vec!["1".into()],
+            pestanas: vec!["Cumplimiento".into()], fechas: None,
+        };
+        // Ingresos de la consulta inicial: una de cada tres filas de 901 (10) y las 4 primeras de 902.
+        let ingreso = |t: &str, i: usize| {
+            let n = t.parse::<usize>().unwrap() * 1000 + i;
+            (t.to_string(), (100_000 + n).to_string(), (500_000 + n).to_string())
+        };
+        let solo: std::collections::BTreeSet<_> = (0..30).step_by(3).map(|i| ingreso("901", i)).chain((0..4).map(|i| ingreso("902", i))).collect();
+        assert_eq!(solo.len(), 14);
+        let consultas: Vec<(&str, &str, u64)> = filas.iter().map(|(t, n)| (*t, "Cumplimiento", *n as u64)).collect();
+        let partes = planificar_unidades(&alcance, &resumen_sintetico(&consultas, Paginado::POR_PAGINA as u64));
+        let pestanas: Vec<Paginado> = (0..2).map(|_| Paginado::nuevo(&filas, None)).collect();
+        let canales: Vec<(&(dyn Conexion + Sync), Catalogo)> =
+            pestanas.iter().map(|p| (p as &(dyn Conexion + Sync), catalogo.clone())).collect();
+        let base = carpeta("solo-ingresos-iniciales");
+        let respaldo = base.join("respaldo");
+        std::fs::create_dir_all(&respaldo).unwrap();
+        let op = Opciones {
+            pausa: Duration::ZERO, calendarios: false, historia: true, meses: 4, historico: false,
+            solo_ingresos: Some(std::sync::Arc::new(solo.clone())), ..Default::default()
+        };
+        let mut estado = json!({});
+        let (diarios, carpetas) = bitacoras_repartidas(
+            &pestanas[0], &catalogo, partes, canales, &op, &respaldo, &base, &mut estado, &respaldo.join(PROCESO),
+            &AtomicBool::new(false), &mut |_| {},
+        ).unwrap();
+        assert_eq!(diarios["estado"], "COMPLETA", "{diarios}");
+        assert_eq!((diarios["leidas"].as_u64(), diarios["fallidas"].as_u64()), (Some(14), Some(0)));
+        let abiertas: usize = pestanas.iter().map(|p| p.lecturas.load(Ordering::SeqCst)).sum();
+        assert_eq!(abiertas, 14, "solo se abren las bitácoras de los 14 ingresos de la consulta inicial");
+        let historias: usize = pestanas.iter().map(|p| p.historias.load(Ordering::SeqCst)).sum();
+        assert_eq!(historias, 14, "ni la historia de las causas ajenas");
+        let (mut leidos, mut fuera) = (std::collections::BTreeSet::new(), 0);
+        for c in &carpetas {
+            let m: Value = serde_json::from_slice(&std::fs::read(c.join(MANIFIESTO)).unwrap()).unwrap();
+            for r in m["registros"].as_array().unwrap() {
+                assert_eq!(r["estado"], "LEIDA", "{r}");
+                let campo = |k: &str| r[k].as_str().unwrap().to_string();
+                leidos.insert((campo("tribunal_codigo"), campo("causa_id"), campo("ingreso_id")));
+            }
+            let t: Value = serde_json::from_slice(&std::fs::read(c.join(bitacoras::TELEMETRIA_LECTURAS)).unwrap()).unwrap();
+            fuera += t["filas_fuera_de_seleccion"].as_u64().unwrap();
+        }
+        assert_eq!(leidos, solo);
+        assert_eq!(fuera, 42 - 14, "las filas ajenas quedan contadas, no leídas");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Si la pestaña libre no logra abrir la historia tomada, la dueña la vuelve a pedir: nada queda sin leer, y la
+    /// pestaña deja de ayudar tras dos fallas seguidas.
+    #[test]
+    fn historia_que_otra_pestana_no_abre_la_lee_su_duena() {
+        let filas = [("901", 10usize), ("902", 1)];
+        let catalogo: Catalogo = serde_json::from_value(json!({
+            "pantalla": "seguimiento", "tribunales": filas.iter().map(|(t, _)| (t.to_string(), json!(format!("Tribunal ficticio {t}")))).collect::<serde_json::Map<_, _>>(),
+            "modalidades": {"1": "Residencia"}, "pestanas": ["Espera", "Cumplimiento", "Informes", "Egresados"],
+            "informes": {"1": "Por vencer (a 25 días)"}, "medidas": {"4": "Por vencer (a 45 días)"},
+        })).unwrap();
+        let alcance = LoteBitacoras {
+            tribunales: filas.iter().map(|(t, _)| t.to_string()).collect(), modalidades: vec!["1".into()],
+            pestanas: vec!["Cumplimiento".into()], fechas: None,
+        };
+        let consultas: Vec<(&str, &str, u64)> = filas.iter().map(|(t, n)| (*t, "Cumplimiento", *n as u64)).collect();
+        let partes = planificar_unidades(&alcance, &resumen_sintetico(&consultas, Paginado::POR_PAGINA as u64));
+        // Ninguna pestaña abre historias de 901 si no leyó bitácoras de 901: solo la dueña puede.
+        let pestanas: Vec<Paginado> = (0..2).map(|_| Paginado { historia_ms: 60, historia_ajena_falla: true, ..Paginado::nuevo(&filas, None) }).collect();
+        let canales: Vec<(&(dyn Conexion + Sync), Catalogo)> =
+            pestanas.iter().map(|p| (p as &(dyn Conexion + Sync), catalogo.clone())).collect();
+        let base = carpeta("historia-compartida-falla");
+        let respaldo = base.join("respaldo");
+        std::fs::create_dir_all(&respaldo).unwrap();
+        let op = Opciones { pausa: Duration::ZERO, calendarios: false, historia: true, meses: 4, historico: false, ..Default::default() };
+        let mut estado = json!({});
+        let (diarios, carpetas) = bitacoras_repartidas(
+            &pestanas[0], &catalogo, partes, canales, &op, &respaldo, &base, &mut estado, &respaldo.join(PROCESO),
+            &AtomicBool::new(false), &mut |_| {},
+        ).unwrap();
+        assert_eq!(diarios["estado"], "COMPLETA", "{diarios}");
+        let mut leidas = 0;
+        for c in &carpetas {
+            let h: Value = serde_json::from_slice(&std::fs::read(c.join("historia").join("historias.json")).unwrap()).unwrap();
+            assert_eq!(h["estado"], "COMPLETA", "{h}");
+            leidas += h["causas"].as_object().unwrap().values().filter(|c| c["estado"] == "LEIDA").count();
+        }
+        assert_eq!(leidas, 11);
+        assert_eq!(pestanas.iter().map(|p| p.historias.load(Ordering::SeqCst)).sum::<usize>(), 11);
+        let reparto: Value = serde_json::from_slice(&std::fs::read(respaldo.join(super::super::telemetria::REPARTO)).unwrap()).unwrap();
+        let fallidas: u64 = reparto["historia_ayuda"].as_array().unwrap().iter().filter_map(|a| a["fallidas"].as_u64()).sum();
+        assert!((1..=2).contains(&fallidas), "dejó de ayudar tras dos fallas: {reparto}");
+        let _ = std::fs::remove_dir_all(&base);
+
+        // La otra pestaña trae una historia que no pasa el cotejo (RIT visible distinto): la dueña la vuelve a pedir.
+        let partes = planificar_unidades(&alcance, &resumen_sintetico(&consultas, Paginado::POR_PAGINA as u64));
+        let pestanas: Vec<Paginado> = (0..2).map(|_| Paginado { historia_ms: 60, historia_ajena_otro_rit: true, ..Paginado::nuevo(&filas, None) }).collect();
+        let canales: Vec<(&(dyn Conexion + Sync), Catalogo)> =
+            pestanas.iter().map(|p| (p as &(dyn Conexion + Sync), catalogo.clone())).collect();
+        let base = carpeta("historia-compartida-otro-rit");
+        let respaldo = base.join("respaldo");
+        std::fs::create_dir_all(&respaldo).unwrap();
+        let mut estado = json!({});
+        let (_, carpetas) = bitacoras_repartidas(
+            &pestanas[0], &catalogo, partes, canales, &op, &respaldo, &base, &mut estado, &respaldo.join(PROCESO),
+            &AtomicBool::new(false), &mut |_| {},
+        ).unwrap();
+        let mut leidas = 0;
+        for c in &carpetas {
+            let h: Value = serde_json::from_slice(&std::fs::read(c.join("historia").join("historias.json")).unwrap()).unwrap();
+            assert_eq!(h["estado"], "COMPLETA", "{h}");
+            leidas += h["causas"].as_object().unwrap().values().filter(|c| c["estado"] == "LEIDA").count();
+        }
+        assert_eq!(leidas, 11);
+        let ajenas: u64 = pestanas.iter().map(|p| p.historias.load(Ordering::SeqCst) as u64).sum::<u64>() - 11;
+        assert!(ajenas >= 1, "la otra pestaña trajo al menos una historia que no pasó el cotejo");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn bitacoras_repartidas_entre_pestanas_dan_el_mismo_paquete_y_se_pueden_retomar() {
         use std::sync::Mutex;
@@ -2483,6 +3831,27 @@ pub(crate) mod pruebas {
         assert!(partes.iter().all(|p| p["carpeta"].as_str().is_some_and(|c| raiz.join(relativa(c)).join(MANIFIESTO).is_file())));
         assert_eq!(partes[0]["alcance"]["tribunals"], json!(["901"]));
         assert_eq!(partes[1]["alcance"]["tribunals"], json!(["902"]));
+        // La Fase 2 lee solo los ingresos con vínculo verificado de la consulta inicial: los tres de 901.
+        let consultas = raiz.join(relativa(control["carpetas"]["consultas"].as_str().unwrap()));
+        let ingresos = ingresos_consulta_inicial(&consultas).expect("ingresos de la consulta inicial");
+        assert_eq!(ingresos.len(), 3);
+        assert!(ingresos.iter().all(|(t, c, i)| t == "901" && !c.is_empty() && !i.is_empty()), "{ingresos:?}");
+        // Telemetría anónima junto al ZIP: dos partes, cada una con su pestaña y su sesión, y el paquete válido.
+        let t = paquete::leer_json(&raiz.join(super::super::telemetria::ARCHIVO)).unwrap();
+        assert_eq!(t["resultado"]["ok"], true);
+        assert_eq!(t["fase_bitacoras"]["partes"], 2);
+        // Seis filas enumeradas; las tres de 902 no tienen vínculo de bitácora en el doble, así que se leen tres.
+        assert_eq!(t["fase_bitacoras"]["registros"], 6);
+        assert_eq!(t["fase_bitacoras"]["trabajo"].as_array().map(Vec::len), Some(2));
+        let por_pestana = t["fase_bitacoras"]["por_pestana_chrome"].as_array().unwrap();
+        assert_eq!(por_pestana.iter().filter_map(|p| p["registros_leidos"].as_u64()).sum::<u64>(), 3);
+        let sesion = &t["fase_bitacoras"]["detalle_partes"][0]["sesion"];
+        assert_eq!(sesion["version"], 1, "cada parte deja su telemetría de lecturas");
+        assert!(sesion["lecturas_bitacoras_calendario_historico"]["lecturas"].as_u64().is_some());
+        assert_eq!(t["paquete"]["zip"], true);
+        assert_eq!(t["paquete"]["tablas"]["registros"]["filas"], 18, "filas de registros del paquete del doble");
+        assert!(t["linea_de_tiempo"]["fases"].as_array().is_some_and(|f| f.iter().any(|f| f["fase"] == "bitacoras")));
+        assert!(t["fase_consultas"]["consultas"].as_u64().is_some_and(|n| n >= 2));
         // Cada parte consultó su listado en su propia pestaña y leyó ahí sus bitácoras.
         let consultaron = varias.pestanas.iter().filter(|p| p.2.load(Ordering::SeqCst) > 0).count();
         assert!((1..=2).contains(&consultaron), "{consultaron}");
@@ -2499,7 +3868,7 @@ pub(crate) mod pruebas {
         // reutilizan lo ya leído por cada parte.
         let guardadas = partes_guardadas(&raiz, &control, fechas).unwrap().unwrap();
         assert_eq!(guardadas.len(), 2);
-        assert!(guardadas.iter().all(|(_, c)| c.is_some()));
+        assert!(guardadas.iter().all(|p| p.carpeta.is_some()));
         let mut estado = control.clone();
         let principal = nueva();
         let (diarios, carpetas) = bitacoras_repartidas(
@@ -2780,4 +4149,153 @@ mod pruebas_flujo {
         let _ = caso;
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn retomar_reutiliza_consultas_parciales_de_fase_1_sin_repetirlas() {
+        struct FallaEnSegundaConsulta {
+            base: super::pruebas::Doble,
+            busquedas: std::cell::Cell<usize>,
+            fallar_en: usize,
+        }
+        impl Conexion for FallaEnSegundaConsulta {
+            fn llamar(&self, comando: &str, payload: Value, plazo: Duration) -> Result<Value, String> {
+                if comando == "search" {
+                    let n = self.busquedas.get() + 1;
+                    self.busquedas.set(n);
+                    if self.fallar_en > 0 && n == self.fallar_en {
+                        return Err("Corte simulado en segunda consulta".into());
+                    }
+                }
+                self.base.llamar(comando, payload, plazo)
+            }
+        }
+        let base = std::env::temp_dir().join(format!("flow-flujo-retomar-f1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let catalogo: Catalogo = serde_json::from_value(super::pruebas::catalogo_json_publico("seguimiento")).unwrap();
+        let lote = SeleccionLote {
+            tribunales: vec!["901".into()],
+            pestanas: vec!["Cumplimiento".into(), "Espera".into()],
+            modalidades: vec!["2".into()],
+            informes: vec!["1".into()],
+            medidas: vec![TODAS_LAS_MEDIDAS.into()],
+            ..Default::default()
+        };
+        let plan = catalogo.planificar(Edicion::Integral, &lote).unwrap();
+        assert_eq!(plan.consultas.len(), 2);
+        let alcance = LoteBitacoras {
+            tribunales: vec!["901".into()],
+            modalidades: vec!["2".into()],
+            pestanas: vec!["Cumplimiento".into(), "Espera".into()],
+            fechas: None,
+        };
+        let cancelar = AtomicBool::new(false);
+        let opciones = Opciones { pausa: Duration::from_millis(1), bitacoras: false, ..Default::default() };
+        let primer_intento = FallaEnSegundaConsulta {
+            base: super::pruebas::Doble::nuevo(),
+            busquedas: std::cell::Cell::new(0),
+            fallar_en: 2,
+        };
+        let mut carpeta_paquete = None;
+        let err = ejecutar(
+            &primer_intento,
+            &catalogo,
+            Edicion::Integral,
+            &plan,
+            &alcance,
+            &base,
+            &opciones,
+            &cancelar,
+            &mut |e| {
+                if let Evento::Carpeta(c) = e {
+                    carpeta_paquete = Some(c);
+                }
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("Corte simulado"), "{err}");
+        let carpeta = carpeta_paquete.expect("carpeta del paquete");
+        let proceso_parcial: Value =
+            serde_json::from_slice(&std::fs::read(carpeta.join("respaldo").join(PROCESO)).unwrap()).unwrap();
+        assert!(
+            proceso_parcial["carpetas_parciales_consultas"].as_array().is_some_and(|a| !a.is_empty()),
+            "debe guardar la carpeta parcial de consultas para retomar Fase 1: {proceso_parcial}"
+        );
+
+        let segundo_intento = FallaEnSegundaConsulta {
+            base: super::pruebas::Doble::nuevo(),
+            busquedas: std::cell::Cell::new(0),
+            fallar_en: 0,
+        };
+        let res = retomar(
+            &segundo_intento,
+            &catalogo,
+            Edicion::Integral,
+            &carpeta,
+            &opciones,
+            &cancelar,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(
+            segundo_intento.busquedas.get(),
+            1,
+            "al retomar solo debe descargar la 1 consulta faltante, sin repetir la ya verificada"
+        );
+        assert!(res.paquete.is_file());
+        let proceso_final: Value =
+            serde_json::from_slice(&std::fs::read(carpeta.join("respaldo").join(PROCESO)).unwrap()).unwrap();
+        assert_eq!(proceso_final["estado"], "COMPLETO");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// D-04: re-empaquetar desde `respaldo/` incorpora la historia descargada sin reconsultar SITFA.
+    #[test]
+    fn reempaquetar_desde_respaldo_incluye_historia_sin_reconsultar() {
+        let base = std::env::temp_dir().join(format!("flow-c5-reempaq-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let catalogo: Catalogo = serde_json::from_value(super::pruebas::catalogo_json_publico("seguimiento")).unwrap();
+        let lote = crate::descargador::SeleccionLote {
+            tribunales: vec!["901".into()],
+            pestanas: vec!["Cumplimiento".into()],
+            modalidades: vec!["2".into()],
+            medidas: vec![TODAS_LAS_MEDIDAS.into()],
+            ..Default::default()
+        };
+        let plan = catalogo.planificar(Edicion::Integral, &lote).unwrap();
+        let alcance = LoteBitacoras {
+            tribunales: lote.tribunales,
+            modalidades: lote.modalidades,
+            pestanas: lote.pestanas,
+            fechas: None,
+        };
+        let op = Opciones {
+            pausa: Duration::from_millis(1),
+            historia: true,
+            historia_en_paquete: false,
+            ..Default::default()
+        };
+        let cancelar = AtomicBool::new(false);
+        let res = ejecutar(&super::pruebas::Doble::nuevo(), &catalogo, Edicion::Integral, &plan, &alcance, &base, &op, &cancelar, &mut |_| {}).unwrap();
+        let raiz = res.paquete.parent().unwrap().to_path_buf();
+        let cap_sin = crate::captura::leer_captura(&std::fs::read(&res.paquete).unwrap()).unwrap();
+        assert_eq!(cap_sin.estado("historia_tramites"), "NO_SOLICITADA");
+
+        let ruta_control = raiz.join("respaldo").join(PROCESO);
+        let mut control = leer_control(&raiz).unwrap().datos;
+        control["estado"] = json!("COMPLETO");
+        escribir_control(&ruta_control, &control).unwrap();
+
+        let res_con = reempaquetar_desde_respaldo(&raiz, true, false, &cancelar, &mut |_| {}).unwrap();
+        let cap_con = crate::captura::leer_captura(&std::fs::read(&res_con.paquete).unwrap()).unwrap();
+        assert_ne!(cap_con.estado("historia_tramites"), "NO_SOLICITADA");
+        let respaldo_prev = std::fs::read_dir(raiz.join("respaldo"))
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("Captura_CSMP anterior "));
+        assert!(respaldo_prev, "debe conservar el ZIP anterior al re-empaquetar");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
+

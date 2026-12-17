@@ -4,7 +4,7 @@ use crate::lectura::{self, Sheet};
 use crate::motor::{Cols, Mode};
 use crate::util::Cell;
 use chrono::NaiveDate;
-use flow_rust::captura::{self, revision::Revision, Captura, Fila};
+use flow_rust::captura::{self, Captura, Fila};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -24,6 +24,50 @@ const PROCEDENCIA: [(&str, &str); 5] = [
     ("ID_REGISTRO_CAPTURA", "record_id"),
 ];
 
+/// U01 (D11, B7b): última observación del Centro por ingreso y su estado, junto a la procedencia. Solo en paquetes que
+/// traen esas columnas en sus consultas de bitácora; no editables ni sincronizadas.
+pub const ULTIMA_OBS_CENTRO: &str = "ULTIMA_OBS_CENTRO";
+pub const ULTIMA_OBS_CENTRO_ESTADO: &str = "ULTIMA_OBS_CENTRO_ESTADO";
+
+type UltimaObservacion = HashMap<[String; 4], (Option<NaiveDate>, String)>;
+
+/// Por ingreso: la mayor fecha `VERIFICADA`; si no hay, la mayor `PARCIAL` («última visible»); si no, el mejor estado
+/// sin fecha (`SIN_OBSERVACIONES` antes que `PARCIAL` y `NO_CONSULTADA`). `None` si el paquete no trae las columnas.
+fn ultimas_observaciones(fuente: &Captura) -> Option<UltimaObservacion> {
+    let consultas: Vec<Fila<'_>> = fuente
+        .filas("consultas")
+        .filter(|q| q.get("screen") == "bitacoras" && !q.get(flow_rust::descargador::paquete::CENTRO_ULTIMA_OBS_ESTADO).is_empty())
+        .collect();
+    if consultas.is_empty() {
+        return None;
+    }
+    let rango = |estado: &str, fecha: &Option<NaiveDate>| match (estado, fecha) {
+        ("VERIFICADA", Some(_)) => 4,
+        ("PARCIAL", Some(_)) => 3,
+        ("SIN_OBSERVACIONES", _) => 2,
+        ("PARCIAL", None) => 1,
+        _ => 0,
+    };
+    let mut salida: UltimaObservacion = HashMap::new();
+    for q in consultas {
+        let Ok(filtros) = serde_json::from_str::<Value>(q.get("filters_json")) else { continue };
+        let id = INGRESO.map(|k| filtros["remote_identity"][k].as_str().unwrap_or("").to_string());
+        if id.iter().any(String::is_empty) {
+            continue;
+        }
+        let fecha = dia_iso(q.get(flow_rust::descargador::paquete::CENTRO_ULTIMA_OBS));
+        let estado = q.get(flow_rust::descargador::paquete::CENTRO_ULTIMA_OBS_ESTADO).to_string();
+        let nuevo = (fecha, estado);
+        match salida.get(&id) {
+            Some(previo) if (rango(&previo.1, &previo.0), previo.0) >= (rango(&nuevo.1, &nuevo.0), nuevo.0) => {}
+            _ => {
+                salida.insert(id, nuevo);
+            }
+        }
+    }
+    Some(salida)
+}
+
 /// Un aviso del paquete con todas sus repeticiones agrupadas (código, severidad y mensaje iguales).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AvisoPaquete {
@@ -41,6 +85,9 @@ pub struct PaqueteTrabajo {
     pub omitidos: usize,
     /// Fuentes de lectura por `record_id` del paquete.
     pub contextos: HashMap<String, ContextoFila>,
+    /// `record_id` descargados en Cumplimiento con el filtro de medidas «Por vencer (a 45 días)» (reporte 4) o
+    /// «Vencidos» (reporte 5): su observación dice el correo al Tribunal (R9).
+    pub correo_medidas: HashSet<String>,
 }
 
 impl PaqueteTrabajo {
@@ -136,9 +183,10 @@ pub fn abrir(bytes: &[u8]) -> Result<(PaqueteTrabajo, Vec<Sheet>), String> {
     let mut modos = Vec::new();
     let mut hojas = Vec::new();
     let mut columnas_por_fila = Vec::new();
+    let ultimas = ultimas_observaciones(&fuente);
     for modo in Mode::ALL {
         if let Some(filas) = grupos.remove(&modo) {
-            let (hoja, columnas) = hoja(modo, &filas)?;
+            let (hoja, columnas) = hoja(modo, &filas, ultimas.as_ref())?;
             modos.push(modo);
             hojas.push(hoja);
             columnas_por_fila.push(columnas);
@@ -150,9 +198,24 @@ pub fn abrir(bytes: &[u8]) -> Result<(PaqueteTrabajo, Vec<Sheet>), String> {
                 .into(),
         );
     }
+    let consultas_medidas: HashSet<&str> = fuente
+        .filas("consultas")
+        .filter(|q| q.get("screen") == "seguimiento" && q.get("tab") == "Cumplimiento")
+        .filter(|q| {
+            serde_json::from_str::<Value>(q.get("filters_json"))
+                .is_ok_and(|filtros| matches!(filtros["report"].as_str(), Some("4" | "5")))
+        })
+        .map(|q| q.get("query_id"))
+        .collect();
+    let correo_medidas = fuente
+        .filas("registros")
+        .filter(|r| consultas_medidas.contains(r.get("query_id")))
+        .map(|r| r.get("record_id").to_string())
+        .collect();
     Ok((
         PaqueteTrabajo {
             contextos: HashMap::new(),
+            correo_medidas,
             fuente,
             modos,
             columnas_por_fila,
@@ -162,7 +225,8 @@ pub fn abrir(bytes: &[u8]) -> Result<(PaqueteTrabajo, Vec<Sheet>), String> {
     ))
 }
 
-fn hoja(modo: Mode, filas: &[Fila<'_>]) -> Result<(Sheet, Vec<Cols>), String> {
+fn hoja(modo: Mode, filas: &[Fila<'_>], ultimas: Option<&UltimaObservacion>) -> Result<(Sheet, Vec<Cols>), String> {
+    let propias: &[&str] = if ultimas.is_some() { &[ULTIMA_OBS_CENTRO, ULTIMA_OBS_CENTRO_ESTADO] } else { &[] };
     let columnas = lectura::columnas_canonicas(modo);
     let mut mapas = Vec::with_capacity(filas.len());
     for &fila in filas {
@@ -177,6 +241,7 @@ fn hoja(modo: Mode, filas: &[Fila<'_>]) -> Result<(Sheet, Vec<Cols>), String> {
         .iter()
         .map(|&(_, titulo)| titulo)
         .chain(PROCEDENCIA.iter().map(|&(titulo, _)| titulo))
+        .chain(propias.iter().copied())
         .map(normalizar_titulo)
         .collect();
     let mut usados: HashSet<String> = HashSet::new();
@@ -199,6 +264,7 @@ fn hoja(modo: Mode, filas: &[Fila<'_>]) -> Result<(Sheet, Vec<Cols>), String> {
             .iter()
             .map(|&(_, titulo)| Cell::Text(titulo.into()))
             .chain(PROCEDENCIA.iter().map(|&(titulo, _)| Cell::Text(titulo.into())))
+            .chain(propias.iter().map(|t| Cell::Text(t.to_string())))
             .chain(extras.iter().map(|c| Cell::Text(c.clone())))
             .collect(),
     );
@@ -220,6 +286,13 @@ fn hoja(modo: Mode, filas: &[Fila<'_>]) -> Result<(Sheet, Vec<Cols>), String> {
                 .iter()
                 .map(|&(_, campo)| Cell::Text(fila.get(campo).into())),
         );
+        if let Some(ultimas) = ultimas {
+            // El mismo ingreso que vincula BIT-01; un ingreso sin consulta de bitácora no se consultó.
+            let id = INGRESO.map(|k| fila.get(k).to_string());
+            let (fecha, estado) = ultimas.get(&id).cloned().unwrap_or((None, "NO_CONSULTADA".into()));
+            valores.push(fecha.map_or(Cell::Empty, Cell::Date));
+            valores.push(Cell::Text(estado));
+        }
         valores.extend(extras.iter().map(|c| celda(mapa.get(c))));
         columnas_por_fila.push(disponibles);
         celdas.push(valores);
@@ -289,6 +362,8 @@ pub struct ResumenHistorico {
     pub verificada: bool,
     /// Programas vigentes: fecha de egreso «--» y causal «SIN INFORMACION» en la misma fila.
     pub vigentes: Vec<String>,
+    /// Derivaciones con una fecha de ingreso efectivo acreditada y sin egreso.
+    pub ingresos_vigentes: Vec<(String, NaiveDate)>,
     pub filas: usize,
     pub discordante: bool,
 }
@@ -664,6 +739,33 @@ fn fecha_evento(f: Fila<'_>) -> Option<NaiveDate> {
     dia_iso(f.get("event_at"))
 }
 
+/// BIT-01: los campos de la izquierda pertenecen al Centro, incluso cuando la respuesta es del tribunal.
+fn es_gestion_centro(f: Fila<'_>) -> bool {
+    f.get("identity_status") == "VERIFICADA"
+        && matches!(f.get("scope"), "" | "INGRESO")
+        // B6: el autor cuenta solo si tiene contenido (no «---»); los demás criterios no cambian.
+        && (["text", "event_type"].iter().any(|k| !f.get(k).trim().is_empty())
+            || flow_rust::captura::revision::autor_centro_valido(f.get("author"))
+            || (f.get("origin") == "CENTRO" && fecha_evento(f).is_some())
+            || serde_json::from_str::<Value>(f.get("raw_json")).is_ok_and(|raw| {
+                ["Tipo Observación", "Etapa", "Fecha Centro", "Usuario Centro", "Observación Centro"]
+                    .iter().any(|k| raw[k].as_str().is_some_and(|v| !v.trim().is_empty()))
+            }))
+}
+
+fn ingreso_vigente_sis(f: Fila<'_>) -> Option<NaiveDate> {
+    let sin_fecha = |s: &str| {
+        s.trim().chars().all(|c| "-\u{2010}\u{2011}\u{2012}\u{2013}\u{2014}\u{2212}".contains(c))
+    };
+    let raw: Value = serde_json::from_str(f.get("raw_json")).ok()?;
+    let egreso = raw["Fecha egreso"].as_str().or_else(|| raw["Fecha Egreso"].as_str()).unwrap_or_default();
+    if !sin_fecha(f.get("egreso_date")) || !sin_fecha(egreso) {
+        return None;
+    }
+    let fecha = raw["Fecha ingreso"].as_str().or_else(|| raw["Fecha Ingreso"].as_str())?.trim();
+    crate::util::parse_date_text(fecha)
+}
+
 fn dia_iso(fecha: &str) -> Option<NaiveDate> {
     fecha.get(..10)?.parse().ok()
 }
@@ -739,7 +841,6 @@ fn contextos(fuente: &Captura, corte: NaiveDate) -> HashMap<String, ContextoFila
         corte,
     );
     let fechas_calendario_91 = calendario_91(fuente, corte);
-    let revision = Revision::al_corte(fuente, corte);
     let solicitada = fuente.estado("bitacoras") != "NO_SOLICITADA";
     let mut eventos_bitacora: HashMap<_, Vec<_>> = HashMap::new();
     let mut notas_por_ingreso: HashMap<_, Vec<_>> = HashMap::new();
@@ -750,7 +851,7 @@ fn contextos(fuente: &Captura, corte: NaiveDate) -> HashMap<String, ContextoFila
         eventos_bitacora.entry(clave).or_default().push(evento);
         if let Some(fecha) = fecha_evento(evento).filter(|fecha| *fecha <= corte) {
             if dia_iso(evento.get("captured_at")).is_some_and(|dia| dia <= corte)
-                && revision.acredita_centro(evento)
+                && es_gestion_centro(evento)
             {
                 notas_por_ingreso
                     .entry(clave)
@@ -922,6 +1023,7 @@ fn contextos(fuente: &Captura, corte: NaiveDate) -> HashMap<String, ContextoFila
                 )
                 && filas.iter().all(|f| f.get("ownership") == "VERIFICADA");
             let mut vigentes: Vec<String> = Vec::new();
+            let mut ingresos_vigentes = Vec::new();
             for f in filas.iter().filter(|_| verificada) {
                 let fecha = f.get("egreso_date").trim();
                 let sin_fecha = fecha.chars().count() == 2
@@ -933,6 +1035,9 @@ fn contextos(fuente: &Captura, corte: NaiveDate) -> HashMap<String, ContextoFila
                     .split_whitespace()
                     .collect::<Vec<_>>()
                     .join(" ");
+                if let Some(ingreso) = ingreso_vigente_sis(*f).filter(|fecha| *fecha <= corte && !nombre.is_empty()) {
+                    ingresos_vigentes.push((nombre.clone(), ingreso));
+                }
                 if sin_fecha
                     && !nombre.is_empty()
                     && clave_texto(f.get("egreso_cause")) == "sin informacion"
@@ -946,6 +1051,7 @@ fn contextos(fuente: &Captura, corte: NaiveDate) -> HashMap<String, ContextoFila
                 leido: q.leido.clone(),
                 verificada,
                 vigentes,
+                ingresos_vigentes,
                 filas: filas.len(),
                 discordante: q.discordante,
             });
@@ -984,7 +1090,7 @@ fn contextos(fuente: &Captura, corte: NaiveDate) -> HashMap<String, ContextoFila
                         "COMPLETA" | "PARCIAL" | "VACIA_COMPROBADA"
                     )
                 });
-                Arc::new(cronologia::leer(filas, &revision, corte, leida))
+                Arc::new(cronologia::leer(filas, corte, leida))
             });
             ctx.cronologia = Some(Arc::clone(cronologia));
         }
@@ -1025,6 +1131,64 @@ fn contextos(fuente: &Captura, corte: NaiveDate) -> HashMap<String, ContextoFila
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R9: solo las filas de consultas de Cumplimiento con el filtro de medidas 4 o 5 dicen el correo al Tribunal.
+    #[test]
+    fn solo_las_consultas_de_medidas_4_y_5_marcan_el_correo() {
+        use sha2::{Digest, Sha256};
+        use std::io::{Read, Write};
+        let fixture = include_bytes!("../../contracts/csmp_capture_v1/fixtures/completa.zip");
+        let mut origen = zip::ZipArchive::new(std::io::Cursor::new(fixture.as_slice())).unwrap();
+        let leer = |origen: &mut zip::ZipArchive<_>, nombre: &str| {
+            let mut datos = Vec::new();
+            origen.by_name(nombre).unwrap().read_to_end(&mut datos).unwrap();
+            datos
+        };
+        // q1: reporte 4 · q2: reporte 5 · q3: Cumplimiento con todas las medidas · q4: Espera.
+        let filtros = [("q1", "Cumplimiento", r#"{"report": "4"}"#), ("q2", "Cumplimiento", r#"{"report": "5"}"#),
+                       ("q3", "Cumplimiento", r#"{"report": "0"}"#), ("q4", "Espera", r#"{"report": "4"}"#)];
+        let consultas = leer(&mut origen, "data/consultas.csv");
+        let mut lector = csv::Reader::from_reader(consultas.as_slice());
+        let cabecera = lector.headers().unwrap().clone();
+        let campo = |k| cabecera.iter().position(|h| h == k).unwrap();
+        let mut escritor = csv::Writer::from_writer(Vec::new());
+        escritor.write_record(&cabecera).unwrap();
+        for fila in lector.records() {
+            let mut fila: Vec<String> = fila.unwrap().iter().map(str::to_owned).collect();
+            let (_, tab, json) = filtros.iter().find(|(q, _, _)| fila[campo("query_id")] == *q).unwrap();
+            fila[campo("tab")] = tab.to_string();
+            fila[campo("filters_json")] = json.to_string();
+            escritor.write_record(&fila).unwrap();
+        }
+        let consultas = escritor.into_inner().unwrap();
+        let mut manifiesto: Value = serde_json::from_slice(&leer(&mut origen, "manifest.json")).unwrap();
+        for consulta in manifiesto["queries"].as_array_mut().unwrap() {
+            let (_, tab, json) = filtros.iter().find(|(q, _, _)| consulta["query_id"] == *q).unwrap();
+            consulta["tab"] = (*tab).into();
+            consulta["filters_json"] = (*json).into();
+        }
+        let ficha = manifiesto["files"].as_array_mut().unwrap().iter_mut().find(|f| f["path"] == "data/consultas.csv").unwrap();
+        ficha["bytes"] = consultas.len().into();
+        ficha["sha256"] = format!("{:x}", Sha256::digest(&consultas)).into();
+        let mut salida = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for i in 0..origen.len() {
+            let nombre = origen.by_index(i).unwrap().name().to_string();
+            let datos = match nombre.as_str() {
+                "manifest.json" => serde_json::to_vec(&manifiesto).unwrap(),
+                "data/consultas.csv" => consultas.clone(),
+                otro => leer(&mut origen, otro),
+            };
+            salida.start_file(nombre, zip::write::SimpleFileOptions::default()).unwrap();
+            salida.write_all(&datos).unwrap();
+        }
+        let bytes = salida.finish().unwrap().into_inner();
+        let (paquete, _) = abrir(&bytes).unwrap_or_else(|e| panic!("{e}"));
+        let mut marcadas: Vec<&str> = paquete.correo_medidas.iter().map(String::as_str).collect();
+        marcadas.sort_unstable();
+        assert_eq!(marcadas, ["r0", "r1"]);
+        let (sin_filtro, _) = abrir(fixture).unwrap_or_else(|e| panic!("{e}"));
+        assert!(sin_filtro.correo_medidas.is_empty());
+    }
 
     #[test]
     #[ignore = "requiere FLOW_E3_PAQUETE"]
@@ -1226,5 +1390,99 @@ mod tests {
         let ev = contexto_fila.evidencia_informe(vencimiento);
         // DOC-1 (trámite con contexto = true, folio 1) se ignora; solo se toma DOC-2 (folio 2)
         assert_eq!(ev.resolucion, Some("2"));
+    }
+}
+
+/// T13 (U01, B7b): la última observación del Centro del paquete llega a Trabajo, al XLSX nuevo y al plan de la copia
+/// preservada con el mismo valor; no es editable y una edición de FECHA_OBS no la altera.
+#[cfg(test)]
+mod pruebas_ultima_observacion {
+    use super::*;
+    use crate::config::Config;
+    use base64::Engine;
+
+    fn reconstruir(destino: &Path, archivos: &Value) {
+        for (ruta, b64) in archivos.as_object().unwrap() {
+            let ruta = destino.join(ruta);
+            std::fs::create_dir_all(ruta.parent().unwrap()).unwrap();
+            std::fs::write(ruta, base64::engine::general_purpose::STANDARD.decode(b64.as_str().unwrap()).unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn t13_la_ultima_observacion_llega_igual_a_trabajo_excel_y_copia() {
+        let (_candado, perfil) = crate::prueba_entorno::perfil_aislado();
+        let datos: Value = serde_json::from_str(include_str!("../tests/datos/paquete.json")).unwrap();
+        let e = datos["escenarios"].as_array().unwrap().iter().find(|e| e.get("bitacoras").is_some()).unwrap();
+        let base = perfil.join("t13b");
+        let carpeta = base.join("lotes").join(e["lote"]["carpeta"].as_str().unwrap());
+        reconstruir(&carpeta, &e["lote"]["archivos"]);
+        let bitacoras = base.join("bitacoras").join(e["bitacoras"]["carpeta"].as_str().unwrap());
+        reconstruir(&bitacoras, &e["bitacoras"]["archivos"]);
+        let zip = base.join("paquete.zip");
+        flow_rust::descargador::paquete::empaquetar_lote(&carpeta, &bitacoras.join("bitacoras.json"), &zip,
+            Some(&bitacoras.join("historia").join("historias.json")), Some(&bitacoras), 4, &[], false).unwrap();
+        let captura = flow_rust::captura::leer_captura(&std::fs::read(&zip).unwrap()).unwrap();
+        let esperado = ultimas_observaciones(&captura).expect("el paquete nuevo trae las columnas");
+        let mut w = crate::trabajo::Trabajo::abrir_archivo(zip.clone(), None, NaiveDate::from_ymd_opt(2026, 10, 13).unwrap(), &Config::default()).unwrap();
+        let col = |t: &str| w.headers.iter().position(|h| h == t).unwrap_or_else(|| panic!("{t}"));
+        let (c_fecha, c_estado) = (col(ULTIMA_OBS_CENTRO), col(ULTIMA_OBS_CENTRO_ESTADO));
+        assert!(c_fecha > col("ID_REGISTRO_CAPTURA"), "junto a la procedencia");
+        let mut con_fecha = 0;
+        for r in &w.registros {
+            let estado = r.values[c_estado].display();
+            assert!(["VERIFICADA", "PARCIAL", "SIN_OBSERVACIONES", "NO_CONSULTADA"].contains(&estado.as_str()), "{estado}");
+            if let Cell::Date(_) = r.values[c_fecha] {
+                con_fecha += 1;
+            }
+        }
+        let agosto = NaiveDate::from_ymd_opt(2026, 8, 12);
+        assert_eq!(esperado.len(), 2, "dos ingresos, cada uno con la suya");
+        assert!(esperado.values().all(|(f, _)| *f == agosto), "{esperado:?}");
+        assert_eq!(con_fecha, w.registros.len(), "cada registro recibe la fecha de su ingreso");
+        // meses < 4: los eventos anteriores a `desde` se recortan del paquete, pero la última observación sigue presente.
+        let corto = base.join("paquete_corto.zip");
+        flow_rust::descargador::paquete::empaquetar_lote(&carpeta, &bitacoras.join("bitacoras.json"), &corto,
+            Some(&bitacoras.join("historia").join("historias.json")), Some(&bitacoras), 1, &[], false).unwrap();
+        let recortada = flow_rust::captura::leer_captura(&std::fs::read(&corto).unwrap()).unwrap();
+        assert!(recortada.filas("bitacoras").count() < captura.filas("bitacoras").count(), "la ventana recorta eventos");
+        assert!(ultimas_observaciones(&recortada).unwrap().values().all(|(f, _)| *f == agosto));
+        // No editable ni sincronizada; FECHA_OBS es otra cosa.
+        assert!(!crate::sincronizar::CAMPOS.contains(&ULTIMA_OBS_CENTRO));
+        let antes: Vec<String> = w.registros.iter().map(|r| r.values[c_fecha].display()).collect();
+        w.registros[0].campos.insert("FECHA_OBS".into(), "01/01/2026".into());
+        assert_eq!(w.registros.iter().map(|r| r.values[c_fecha].display()).collect::<Vec<_>>(), antes);
+        // XLSX nuevo: la misma fecha (celda de fecha) y estado.
+        let h = crate::producto_excel::encabezados(&w);
+        let filas = crate::producto_excel::filas(&w);
+        let (x_fecha, x_estado) = (h.iter().position(|t| t == ULTIMA_OBS_CENTRO).unwrap(), h.iter().position(|t| t == ULTIMA_OBS_CENTRO_ESTADO).unwrap());
+        for (r, f) in w.registros.iter().zip(&filas) {
+            assert_eq!((f[x_fecha].display(), f[x_estado].display()), (r.values[c_fecha].display(), r.values[c_estado].display()));
+        }
+        // Plan de la copia preservada (si el paquete tiene consolidado): mismos valores.
+        if let Ok(b) = crate::copia_excel::base(&w) {
+            let plan = crate::copia_excel::instrucciones(&w, &b, Path::new("o"), Path::new("d"));
+            let esc = plan["escrituras"].as_array().unwrap().iter().find(|e| e["titulo"] == ULTIMA_OBS_CENTRO).unwrap();
+            for (celda, r) in esc["celdas"].as_array().unwrap().iter().zip(&w.registros) {
+                assert_eq!(celda["v"].as_str().unwrap(), r.values[c_fecha].display());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Un paquete sin las columnas nuevas (anterior a B7a o de Flow Python) no agrega nada: vacío = no disponible.
+    #[test]
+    fn t13_un_paquete_antiguo_no_agrega_columnas() {
+        let (_candado, perfil) = crate::prueba_entorno::perfil_aislado();
+        let datos: Value = serde_json::from_str(include_str!("../tests/datos/paquete.json")).unwrap();
+        let e = datos["escenarios"].as_array().unwrap().iter().find(|e| e["escenario"] == "listados_dos_pestanas").unwrap();
+        let base = perfil.join("t13c");
+        let carpeta = base.join("lote").join(e["lote"]["carpeta"].as_str().unwrap());
+        reconstruir(&carpeta, &e["lote"]["archivos"]);
+        let zip = base.join("Captura.zip");
+        flow_rust::descargador::paquete::exportar_con(&[carpeta], &zip, &Default::default()).unwrap();
+        let w = crate::trabajo::Trabajo::abrir_archivo(zip, None, NaiveDate::from_ymd_opt(2026, 11, 20).unwrap(), &Config::default()).unwrap();
+        assert!(!w.headers.iter().any(|h| h == ULTIMA_OBS_CENTRO));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -1,0 +1,7 @@
+/target/
+/dist/
+/entrega/
+/ensayo_excel/salida/
+# El .gitignore raíz excluye *.xlsx y *.zip. Estos son ficticios y las pruebas los necesitan.
+!tests/datos/*.xlsx
+!tests/datos/*.zip

@@ -59,6 +59,16 @@ fn clave_seleccion(seleccion: &Value) -> String {
 
 /// Reúne consultas completas sin modificar sus lotes de origen.
 pub fn reunir_fase(lotes: &[paquete::Lote], esperadas: &[Value], destino: &Path) -> Result<PathBuf, String> {
+    reunir_fase_con_fechas(lotes, esperadas, None, destino)
+}
+
+/// Reúne consultas completas de múltiples lotes parciales preservando el `filtro_fecha` acreditado.
+pub(super) fn reunir_fase_con_fechas(
+    lotes: &[paquete::Lote],
+    esperadas: &[Value],
+    fechas: Option<(NaiveDate, NaiveDate)>,
+    destino: &Path,
+) -> Result<PathBuf, String> {
     let esperado: BTreeSet<_> = esperadas.iter().map(clave_seleccion).collect();
     let nombre = format!("Reunido {}", chrono::Local::now().format("%Y%m%d_%H%M%S_%6f"));
     let carpeta = destino.join(nombre);
@@ -94,11 +104,12 @@ pub fn reunir_fase(lotes: &[paquete::Lote], esperadas: &[Value], destino: &Path)
         }
     }
     if vistas != esperado { return Err("La recuperación no contiene todas las consultas de la fase.".into()); }
+    let filtro_fecha = fechas.map(|(a, b)| json!({"desde": lote::fecha_sitfa(a), "hasta": lote::fecha_sitfa(b)}));
     escribir_json(&carpeta.join("resumen.json"), &json!({
         "version_contrato": 1, "estado": "VALIDADA", "consultas": consultas, "plan": plan,
         "consultas_esperadas": esperado.len(), "consultas_completadas": esperado.len(),
-        "otros_filtros": "todos los registros", "filtro_fecha": null,
-        "fecha_hora": chrono::Local::now().naive_local().to_string(),
+        "otros_filtros": "todos los registros", "filtro_fecha": filtro_fecha,
+        "fecha_hora": lote::ahora(),
     }))?;
     paquete::cargar_lote(&carpeta)?;
     Ok(carpeta)
@@ -160,7 +171,7 @@ fn guardar_estado(ruta: &Path, datos: &Value) -> Result<(), String> {
     bytes.push(b'\n');
     let temporal = ruta.with_extension(format!("{}-{}.tmp", std::process::id(), chrono::Local::now().timestamp_nanos_opt().unwrap_or_default()));
     lote::guardar_exclusivo(&temporal, &bytes)?;
-    std::fs::rename(&temporal, ruta).map_err(|e| {
+    lote::renombrar_con_reintento(&temporal, ruta).map_err(|e| {
         let _ = std::fs::remove_file(&temporal);
         e.to_string()
     })

@@ -35,6 +35,13 @@ pub fn mensaje(codigo: &str) -> String {
             "La respuesta no incluye la pestaña Escritos (otra versión de SITFA o no cargada): fuente no solicitada."
         }
         "HISTORICO_NO_VERIFICADA" => "La vista de Ingreso Histórico Protección no trae la tabla esperada; queda sin verificar.",
+        "HISTORICO_TIMEOUT" => "SITFA agotó el tiempo de espera del Ingreso Histórico.",
+        "HISTORICO_NETWORK" => "Falló la conexión al consultar el Ingreso Histórico.",
+        "HISTORICO_LINK" => "El listado actual no acredita el RUT completo para el Ingreso Histórico.",
+        "HISTORICO_CONTEXT" => "No se conserva el listado actual para abrir el Ingreso Histórico.",
+        "HISTORICO_IDENTITY" => "La identidad solicitada no coincide con la consulta vigente.",
+        "HISTORICO_RESPONSE" => "SITFA no devolvió una ventana válida de Ingreso Histórico.",
+        "HISTORICO_RUT" => "El NNA no registra RUT chileno válido para consultar el Ingreso Histórico.",
         "ESCRITOS_RESPUESTA_INCOMPLETA" => {
             "La respuesta llegó cortada (sin cierre del documento); se reintenta, no se lee como vacía."
         }
@@ -61,8 +68,17 @@ fn estado(carpeta: &Path) -> Result<Value, String> {
 fn escribir(ruta: &Path, valor: &Value) -> Result<(), String> {
     let temporal = ruta.with_extension("tmp");
     std::fs::write(&temporal, serde_json::to_vec_pretty(valor).map_err(|e| e.to_string())?)
-        .and_then(|_| std::fs::rename(&temporal, ruta))
-        .map_err(|e| format!("No se pudo guardar el control de histórico: {e}"))
+        .map_err(|e| format!("No se pudo guardar el control de histórico: {e}"))?;
+    for intento in 0..8 {
+        match std::fs::rename(&temporal, ruta) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && intento < 7 => {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+            Err(e) => return Err(format!("No se pudo guardar el control de histórico: {e}")),
+        }
+    }
+    Ok(())
 }
 
 /// `guardar_entrada`: la última captura de la persona manda; un ID remoto en conflicto solo respalda una incidencia.
@@ -173,8 +189,14 @@ pub fn capturar(carpeta: &Path, datos: &[u8], persona: &Value, capturada: &str, 
                 .as_array()
                 .map(|f| f
                     .iter()
-                    .map(|f| json!({"fila": f["fila"], "programa": f["Programa"], "fecha_egreso": f["Fecha egreso"],
-                        "causal_egreso": f["Causal egreso"]}))
+                    .map(|f| {
+                        let mut fila = json!({"fila": f["fila"], "programa": f["Programa"], "fecha_egreso": f["Fecha egreso"],
+                            "causal_egreso": f["Causal egreso"]});
+                        if let Some(fi) = f.get("Fecha ingreso").and_then(Value::as_str) {
+                            fila["fecha_ingreso"] = json!(fi);
+                        }
+                        fila
+                    })
                     .collect::<Vec<_>>())
                 .unwrap_or_default());
             entrada["advertencias"] =

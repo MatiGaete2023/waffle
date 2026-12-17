@@ -5,3 +5,8 @@ chrome.action.onClicked.addListener(async tab => {
   }
   await chrome.tabs.create({url:chrome.runtime.getURL("conexion.html")+"?tab="+tab.id});
 });
+// Puerto ligero mientras una pestaña está conectada: evita la congelación silenciosa en segundo plano.
+chrome.runtime.onConnect.addListener(port => {
+  if (port.name !== "flow-keepalive") return;
+  port.onMessage.addListener(() => { try { port.postMessage({ok:true}); } catch (_) {} });
+});

@@ -56,6 +56,9 @@ pub struct Descargador {
     conjunta: FlujoConjunto,
     piloto: piloto::Piloto,
     estaba_ejecutando: bool,
+    plan_cache_clave: Option<(Edicion, String, String, bool, SeleccionLote)>,
+    plan_cache: Option<Result<PlanLote, String>>,
+    ultimo_tope_puente: Option<usize>,
 }
 
 #[derive(Default)]
@@ -90,7 +93,11 @@ impl FlujoConjunto {
         self.mensajes.clear();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let opciones = lote::Opciones { pausa: Duration::from_secs_f64(preferencias::limitar_pausa(f64::from(pausa))), ..Default::default() };
+            let opciones = lote::Opciones {
+                pausa: Duration::from_secs_f64(preferencias::limitar_pausa(f64::from(pausa))),
+                reintentos_red: 2,
+                ..Default::default()
+            };
             let resultado = puente.verificar(Edicion::Integral).and_then(|_| flow_rust::descargador::flujo_csmp::ejecutar(conexion.as_ref(), &tribunales, &modalidades, &modo, &destino, fecha, dias, recuperar.as_deref(), &opciones, &cancelar, &mut |evento| {
                 let _ = envio.send(Ok(evento_conjunto(evento)));
                 ctx.request_repaint();
@@ -211,7 +218,7 @@ fn guardadas_contexto() -> Preferencias {
 enum MensajeFlujo {
     Evento(flujo_paquete::Evento),
     Termino(Result<flujo_paquete::Resultado, String>),
-    /// E-Q10: un paquete por hoja, en el orden de las pestaÃ±as.
+    /// E-Q10: un paquete por hoja, en el orden de las pestañas.
     TerminoPorHoja(Result<Vec<flujo_paquete::Resultado>, String>),
 }
 
@@ -219,7 +226,7 @@ enum MensajeFlujo {
 #[derive(Default)]
 struct Flujo {
     informes: bool,
-    /// E-Q10: Â«Un paquete por hojaÂ».
+    /// E-Q10: «Un paquete por hoja».
     por_hoja: bool,
     recepcion: Option<mpsc::Receiver<MensajeFlujo>>,
     cancelar: Option<Arc<AtomicBool>>,
@@ -228,9 +235,10 @@ struct Flujo {
     avisos: Vec<String>,
     error: Option<String>,
     resultado: Option<Value>,
-    /// Un resultado por hoja cuando se pide Â«Un paquete por hojaÂ».
+    /// Un resultado por hoja cuando se pide «Un paquete por hoja».
     resultados: Vec<Value>,
     abrir_en_trabajo: Option<PathBuf>,
+    abrir_en_residencia: Option<PathBuf>,
 }
 
 impl Flujo {
@@ -262,7 +270,13 @@ impl Flujo {
                     flujo_paquete::Evento::Origen { .. } => {}
                     flujo_paquete::Evento::Estado(texto) => self.avance.push(texto),
                     flujo_paquete::Evento::Avance(nombre, valor) => {
-                        let texto = |k: &str| valor[k].as_str().unwrap_or("").to_string();
+                        let texto = |k: &str| {
+                            valor
+                                .get(k)
+                                .filter(|v| !v.is_null())
+                                .map(texto_valor)
+                                .unwrap_or_default()
+                        };
                         match nombre.as_str() {
                             "query" => self.avance.push(format!(
                                 "Consulta {} de {} · {}",
@@ -342,7 +356,7 @@ impl Flujo {
         });
     }
 
-    /// E-Q10 Â· Â«Un paquete por hojaÂ»: un `run` por pestaÃ±a, con su propio ZIP y `proceso.json`.
+    /// E-Q10 · «Un paquete por hoja»: un `run` por pestaña, con su propio ZIP y `proceso.json`.
     #[allow(clippy::too_many_arguments)]
     fn lanzar_por_hoja(
         &mut self,
@@ -416,6 +430,38 @@ impl Flujo {
         });
     }
 
+    /// D-04: reconstruye `Captura_CSMP.zip` desde `respaldo/` sin conectar a SITFA ni re-descargar.
+    fn reempaquetar(
+        &mut self,
+        ctx: &egui::Context,
+        carpeta: PathBuf,
+        historia_en_paquete: bool,
+        consolidado: bool,
+    ) {
+        self.limpiar();
+        self.por_hoja = false;
+        let (envio, recepcion) = mpsc::channel();
+        self.recepcion = Some(recepcion);
+        let cancelar = Arc::new(AtomicBool::new(false));
+        self.cancelar = Some(cancelar.clone());
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let mut emitir = |evento: flujo_paquete::Evento| {
+                let _ = envio.send(MensajeFlujo::Evento(evento));
+                ctx.request_repaint();
+            };
+            let resultado = flujo_paquete::reempaquetar_desde_respaldo(
+                &carpeta,
+                historia_en_paquete,
+                consolidado,
+                &cancelar,
+                &mut emitir,
+            );
+            let _ = envio.send(MensajeFlujo::Termino(resultado));
+            ctx.request_repaint();
+        });
+    }
+
     /// Sección «Paquete en una acción»: la acción principal con Seguimiento, su avance y su resultado.
     #[allow(clippy::too_many_arguments)]
     fn mostrar(
@@ -423,7 +469,8 @@ impl Flujo {
         ui: &mut Ui,
         p: &Pal,
         conectado: bool,
-        catalogo: &Catalogo,
+        ocupado: bool,
+        catalogo: Option<&Catalogo>,
         lote: &SeleccionLote,
         plan: Option<&PlanLote>,
         destino: &str,
@@ -441,7 +488,7 @@ impl Flujo {
             .color(p.muted),
         );
         let activa = self.activa();
-        let seguimiento = catalogo.pantalla == Pantalla::Seguimiento;
+        let seguimiento = catalogo.is_some_and(|c| c.pantalla == Pantalla::Seguimiento);
         let plan = plan.filter(|_| seguimiento && !lote.pestanas.is_empty());
         let puede = conectado && plan.is_some() && !destino.trim().is_empty() && conexion.is_some();
         if activa {
@@ -463,7 +510,7 @@ impl Flujo {
                 }
                 let boton = ui.add_enabled_ui(puede, |ui| theme::primary(ui, p, "Consultar y crear paquete")).inner;
                 if boton.clicked() {
-                    if let (Some(conexion), Some(plan)) = (conexion.clone(), plan.cloned()) {
+                    if let (Some(conexion), Some(plan), Some(catalogo)) = (conexion.clone(), plan.cloned(), catalogo) {
                         let alcance = LoteBitacoras {
                             tribunales: lote.tribunales.clone(),
                             modalidades: lote.modalidades.clone(),
@@ -481,8 +528,9 @@ impl Flujo {
                     }
                 }
                 if ui.add_enabled(conectado, egui::Button::new("Retomar paquete…")).clicked() {
-                    if let (Some(conexion), Some(carpeta)) = (
+                    if let (Some(conexion), Some(catalogo), Some(carpeta)) = (
                         conexion.clone(),
+                        catalogo,
                         rfd::FileDialog::new().set_title("Carpeta «Paquete CSMP …» a retomar").pick_folder(),
                     ) {
                         let mut opciones = opciones.clone();
@@ -491,12 +539,23 @@ impl Flujo {
                         self.retomar(ui.ctx(), conexion, catalogo.clone(), carpeta, opciones);
                     }
                 }
-                if !seguimiento {
+                if ui
+                    .add_enabled(!ocupado, egui::Button::new("Re-empaquetar desde respaldo…"))
+                    .on_hover_text("Reconstruye Captura_CSMP.zip usando el respaldo/ local (sin conectar a SITFA), incluyendo historia si fue descargada")
+                    .clicked()
+                {
+                    if let Some(carpeta) =
+                        rfd::FileDialog::new().set_title("Carpeta «Paquete CSMP …» a re-empaquetar").pick_folder()
+                    {
+                        self.reempaquetar(ui.ctx(), carpeta, opciones.historia_en_paquete, opciones.consolidado);
+                    }
+                }
+                if catalogo.is_some() && !seguimiento {
                     ui.label(
                         RichText::new("Consultar y crear paquete requiere Seguimiento; las otras consultas siguen en Avanzado.")
                             .color(p.muted),
                     );
-                } else if !puede {
+                } else if catalogo.is_some() && !puede {
                     ui.label(RichText::new("Conecta la extensión Integral, elige el alcance y la carpeta de destino.").color(p.muted));
                 }
             });
@@ -528,6 +587,9 @@ impl Flujo {
                         if theme::primary(ui, p, "Abrir en Trabajo").clicked() {
                             self.abrir_en_trabajo = Some(ruta.clone());
                         }
+                        if ui.button("Abrir en Residencia").clicked() {
+                            self.abrir_en_residencia = Some(ruta.clone());
+                        }
                         if let Some(carpeta) = ruta.parent() {
                             if ui.button("Abrir carpeta").clicked() {
                                 crate::ui::abrir_en_sistema(carpeta);
@@ -557,6 +619,9 @@ impl Flujo {
                 if let Some(ruta) = r["path"].as_str().map(PathBuf::from) {
                     if theme::primary(ui, p, "Abrir en Trabajo").clicked() {
                         self.abrir_en_trabajo = Some(ruta.clone());
+                    }
+                    if ui.button("Abrir en Residencia").clicked() {
+                        self.abrir_en_residencia = Some(ruta.clone());
                     }
                     if let Some(carpeta) = ruta.parent() {
                         if ui.button("Abrir carpeta del paquete").clicked() {
@@ -589,6 +654,19 @@ enum Trabajo {
     Avance(String, Value),
 }
 
+/// D-04: al marcar «Historia de la causa» se marca también «Historia en el paquete»; desmarcarla después es decisión
+/// expresa del usuario y se respeta.
+fn historia_en_paquete_al_marcar(antes: bool, ahora: bool, en_paquete: bool) -> bool {
+    en_paquete || (ahora && !antes)
+}
+
+/// D-04: aviso ámbar si la historia se descarga pero no entra al paquete.
+fn aviso_historia_fuera_del_paquete(historia: bool, en_paquete: bool) -> Option<&'static str> {
+    (historia && !en_paquete).then_some(
+        "Las historias se guardarán en respaldo pero NO entrarán en Captura_CSMP.zip: el Asistente y Residencia no las verán.",
+    )
+}
+
 /// E-Q6 · Lecturas de contexto del lote (Integral, Seguimiento) y paquete del Asistente: `start_diary` y
 /// `create_package` de Flow Python. Lee con la sesión del usuario a través de la extensión; nada se escribe en SITFA.
 struct Contexto {
@@ -609,6 +687,7 @@ struct Contexto {
     paquete: Option<Value>,
     /// El paquete recién creado que la persona pidió abrir en Trabajo (lo recoge `App`).
     abrir_en_trabajo: Option<PathBuf>,
+    abrir_en_residencia: Option<PathBuf>,
     error: Option<String>,
     /// Filas revisadas (`diary_progress`: página, registros, «RIT · estado») y avisos del lote en curso.
     filas: Vec<(String, String)>,
@@ -634,6 +713,7 @@ impl Contexto {
             bitacoras: None,
             paquete: None,
             abrir_en_trabajo: None,
+            abrir_en_residencia: None,
             error: None,
             filas: Vec::new(),
             avisos: Vec::new(),
@@ -832,7 +912,10 @@ impl Contexto {
                     ui.checkbox(&mut self.calendarios, "Calendario de informes")
                         .on_hover_text("Calendario de cada ingreso de Cumplimiento e Informes; cuenta en el máximo de lecturas del lote")
                         .on_disabled_hover_text(REQUIEREN);
+                    let historia_antes = self.historia;
                     ui.checkbox(&mut self.historia, "Historia de la causa (prueba)").on_disabled_hover_text(REQUIEREN);
+                    // D-04: al pedir la historia, por omisión también entra al paquete.
+                    self.historia_en_paquete = historia_en_paquete_al_marcar(historia_antes, self.historia, self.historia_en_paquete);
                     if self.historia {
                         ui.checkbox(&mut self.historia_en_paquete, "Historia en el paquete").on_disabled_hover_text(REQUIEREN);
                     }
@@ -849,6 +932,10 @@ impl Contexto {
                         .response
                         .on_disabled_hover_text(REQUIEREN);
                 });
+                // D-04: aviso visible también cuando la combinación viene guardada de una sesión anterior.
+                if let Some(aviso) = aviso_historia_fuera_del_paquete(self.leer_bitacoras && self.historia, self.historia_en_paquete) {
+                    ui.colored_label(p.amber, aviso);
+                }
                 ui.checkbox(&mut self.consolidado, "XLSX consolidado")
                     .on_hover_text("El paquete lleva solo el XLSX «Para CSMP» (nunca HTML ni PDF); si el lote no es apto, se informa");
             });
@@ -924,11 +1011,16 @@ impl Contexto {
         });
         if !self.filas.is_empty() {
             ui.label(RichText::new(format!("{} filas revisadas en el lote", self.filas.len())).color(p.muted));
-            egui::ScrollArea::vertical().id_salt("avance de bitácoras").max_height(160.0).stick_to_bottom(true).show(ui, |ui| {
-                for (pagina, detalle) in &self.filas {
-                    ui.label(RichText::new(format!("Página {pagina} · {detalle}")).color(p.text));
-                }
-            });
+            let row_h = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
+            egui::ScrollArea::vertical()
+                .id_salt("avance de bitácoras")
+                .max_height(160.0)
+                .stick_to_bottom(true)
+                .show_rows(ui, row_h, self.filas.len(), |ui, rango| {
+                    for (pagina, detalle) in &self.filas[rango] {
+                        ui.label(RichText::new(format!("Página {pagina} · {detalle}")).color(p.text));
+                    }
+                });
         }
         for aviso in &self.avisos {
             ui.label(RichText::new(aviso).color(p.amber));
@@ -969,6 +1061,9 @@ impl Contexto {
                 if let Some(ruta) = r["path"].as_str().map(PathBuf::from) {
                     if theme::primary(ui, p, "Abrir en Trabajo").on_hover_text("Abre este paquete en Trabajo para analizarlo y exportar su Excel").clicked() {
                         self.abrir_en_trabajo = Some(ruta.clone());
+                    }
+                    if ui.button("Abrir en Residencia").clicked() {
+                        self.abrir_en_residencia = Some(ruta.clone());
                     }
                     if let Some(carpeta) = ruta.parent() {
                         if ui.button("Abrir carpeta del paquete").clicked() {
@@ -1067,6 +1162,12 @@ impl Ejecucion {
         }
     }
 
+    /// U12 (D14): el destino elegido se guarda en el momento, tras comprobar que se puede escribir.
+    fn fijar_destino(&mut self, destino: String) {
+        self.destino = destino;
+        self.error = Preferencias::guardar_destino(&Preferencias::ruta(), &self.destino).err();
+    }
+
     fn iniciar(
         &mut self,
         ctx: &egui::Context,
@@ -1105,6 +1206,7 @@ impl Ejecucion {
             conservar_filtros: conservar,
             evidencia: self.evidencia,
             pausa: if edicion == Edicion::Integral { self.contexto.rapido.pausa_lote(pausa_base) } else { pausa_base },
+            reintentos_red: 2,
         };
         let mut guardar = Preferencias::cargar(&Preferencias::ruta());
         guardar.destino = self.destino.trim().to_owned();
@@ -1193,21 +1295,49 @@ impl Ejecucion {
     ) {
         let solo_lite = self.salida_solo_lite(edicion, catalogo.pantalla);
         let conectado = puente.as_ref().is_some_and(|b| b.conectado());
-        let disponible_flujo = conectado && edicion == Edicion::Integral && remoto && !self.activa() && !self.contexto.activa();
-        self.flujo.mostrar(ui, p, disponible_flujo, catalogo, lote, plan_visible, &self.destino, f64::from(self.pausa), opciones_paquete, conexion.clone());
+        let ocupado = self.activa() || self.contexto.activa();
+        let disponible_flujo = conectado && edicion == Edicion::Integral && remoto && !ocupado;
+        // U12: la carpeta de destino (descargas y paquetes) a la vista en la tarjeta principal, no solo en Avanzado.
+        ui.add_enabled_ui(!ocupado, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Carpeta de destino:").color(p.muted));
+                ui.label(RichText::new(if self.destino.trim().is_empty() { "(sin elegir)" } else { self.destino.trim() }).monospace());
+                if ui.button("Cambiar…").on_hover_text("Se guarda al elegirla; los lotes anteriores se retoman en su propia carpeta.").clicked() {
+                    if let Some(carpeta) = rfd::FileDialog::new().set_title("Carpeta de destino de descargas y paquetes").pick_folder() {
+                        self.fijar_destino(carpeta.display().to_string());
+                    }
+                }
+                if !self.destino.trim().is_empty() && ui.button("Abrir").clicked() {
+                    crate::ui::abrir_en_sistema(std::path::Path::new(self.destino.trim()));
+                }
+            });
+            if let Some(e) = &self.error {
+                ui.label(RichText::new(e).color(p.amber).size(12.0));
+            }
+        });
+        self.flujo.mostrar(ui, p, disponible_flujo, ocupado, Some(catalogo), lote, plan_visible, &self.destino, f64::from(self.pausa), opciones_paquete, conexion.clone());
         ui.add_space(8.0);
         theme::seccion(ui, p, "Avanzado · pasos sueltos");
         let activa = self.activa();
         ui.add_enabled_ui(!activa, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Carpeta de destino");
-                ui.add(egui::TextEdit::singleline(&mut self.destino).desired_width(320.0));
+                let escrito = ui.add(egui::TextEdit::singleline(&mut self.destino).desired_width(320.0));
+                if escrito.lost_focus() {
+                    // Escrita a mano debe existir: una ruta a medio escribir no crea carpetas.
+                    let d = self.destino.clone();
+                    if std::path::Path::new(d.trim()).is_dir() {
+                        self.fijar_destino(d);
+                    } else if !d.trim().is_empty() {
+                        self.error = Some("La carpeta escrita no existe; créala o usa «Elegir…». No se guardó.".into());
+                    }
+                }
                 if ui.button("Elegir…").clicked() {
                     if let Some(carpeta) = rfd::FileDialog::new()
                         .set_title("Carpeta de destino del lote")
                         .pick_folder()
                     {
-                        self.destino = carpeta.display().to_string();
+                        self.fijar_destino(carpeta.display().to_string());
                     }
                 }
             });
@@ -1277,17 +1407,49 @@ impl Ejecucion {
             }
         });
         if !self.filas.is_empty() {
+            let n_ok = self.filas.iter().filter(|f| f.estado == EstadoFila::Lista).count();
+            let n_vacia = self.filas.iter().filter(|f| f.estado == EstadoFila::Vacia).count();
+            let n_curso = self.filas.iter().filter(|f| f.estado == EstadoFila::EnCurso).count();
+            theme::card_subtle(p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    theme::seccion(ui, p, "Mapa de avance por consulta");
+                    ui.label(RichText::new(format!("● {n_ok} listas")).size(11.5).color(p.green));
+                    if n_curso > 0 {
+                        ui.label(RichText::new(format!("● {n_curso} en curso")).size(11.5).color(p.accent));
+                    }
+                    if n_vacia > 0 {
+                        ui.label(RichText::new(format!("● {n_vacia} sin registros")).size(11.5).color(p.muted));
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                    for fila in &self.filas {
+                        let color = match fila.estado {
+                            EstadoFila::Lista => p.green,
+                            EstadoFila::EnCurso => p.accent,
+                            EstadoFila::Vacia => p.gray,
+                        };
+                        let (rect, resp) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                        ui.painter().rect_filled(rect, 3.0, color);
+                        resp.on_hover_text(format!("{}\n{}", fila.etiqueta, fila.detalle));
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            let row_h = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
             egui::ScrollArea::vertical()
                 .id_salt("avance del lote")
                 .max_height(180.0)
-                .show(ui, |ui| {
-                    for fila in &self.filas {
+                .show_rows(ui, row_h, self.filas.len(), |ui, rango| {
+                    for fila in &self.filas[rango] {
                         let color = match fila.estado {
                             EstadoFila::EnCurso => p.text,
                             EstadoFila::Lista => p.green,
                             EstadoFila::Vacia => p.muted,
                         };
-                        ui.horizontal_wrapped(|ui| {
+                        ui.horizontal(|ui| {
                             ui.label(RichText::new(&fila.etiqueta).color(color));
                             ui.label(RichText::new(format!("· {}", fila.detalle)).color(p.muted));
                         });
@@ -1511,6 +1673,17 @@ impl Descargador {
     }
 
     /// Antes de reiniciar Flow: detiene los puentes locales del Descargador.
+    /// U12: carpeta de destino de descargas y paquetes (para Ajustes > Carpetas).
+    pub fn destino(&self) -> String {
+        self.ejecucion.destino.clone()
+    }
+
+    /// U12: cambia y guarda el destino; `Some(error)` si no se puede escribir en la carpeta.
+    pub fn cambiar_destino(&mut self, destino: String) -> Option<String> {
+        self.ejecucion.fijar_destino(destino);
+        self.ejecucion.error.clone()
+    }
+
     pub fn detener_conexiones(&mut self) {
         self.piloto.detener();
         self.conexion.cerrar();
@@ -1548,11 +1721,18 @@ impl Descargador {
         self.plan_pendiente = None;
         self.ejecucion.flujo.por_hoja = false;
         self.plan = None;
+        self.plan_cache_clave = None;
+        self.plan_cache = None;
+        self.ultimo_tope_puente = None;
     }
 
     /// El paquete que la persona pidió abrir en Trabajo desde «Crear paquete de este lote…».
     pub fn paquete_para_trabajo(&mut self) -> Option<PathBuf> {
         self.ejecucion.contexto.abrir_en_trabajo.take().or_else(|| self.ejecucion.flujo.abrir_en_trabajo.take())
+    }
+
+    pub fn paquete_para_residencia(&mut self) -> Option<PathBuf> {
+        self.ejecucion.contexto.abrir_en_residencia.take().or_else(|| self.ejecucion.flujo.abrir_en_residencia.take())
     }
 
     /// Estado resumido de la conexión con Chrome para la barra de estado global.
@@ -1604,12 +1784,20 @@ impl Descargador {
         let terminada = self.ejecucion.terminada();
         self.resultados.ofrecer(ui.ctx(), terminada);
 
-        theme::titulo(
-            ui,
-            p,
-            "Descargador",
-            "Perfiles de consulta desde Chrome o un catálogo JSON",
+        let (chrome_ok, chrome_lbl) = self.estado_barra();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Descargador").size(22.0).strong().color(p.text));
+            theme::status_pill(ui, if chrome_ok { p.green } else { p.gray }, chrome_lbl, p, p.dark);
+            if let Some(act) = self.activo_barra() {
+                theme::shield_badge(ui, p.accent, &format!("⏳ {act}"), p.dark);
+            }
+        });
+        ui.label(
+            RichText::new("Centro de misión · perfiles de consulta desde Chrome o catálogo JSON · cola dinámica y recuperación de lotes grandes.")
+                .size(12.8)
+                .color(p.muted),
         );
+        ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             theme::segmented_tab(ui, &mut self.tab, TabDescargador::Alcance, "1. Conexión y Alcance", p);
             theme::segmented_tab(ui, &mut self.tab, TabDescargador::Ejecucion, "2. Ejecución y Paquete", p);
@@ -1785,9 +1973,34 @@ impl Descargador {
                     if catalogo.pantalla != Pantalla::Carga || self.edicion == Edicion::Integral {
                         theme::card(p).show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            let actual = plan_desde_campos(catalogo, self.edicion, &mut self.lote, &self.lote_desde, &self.lote_hasta, self.todas_las_fechas);
+                            let clave_plan = (
+                                self.edicion,
+                                self.lote_desde.clone(),
+                                self.lote_hasta.clone(),
+                                self.todas_las_fechas,
+                                self.lote.clone(),
+                            );
+                            if self.plan_cache_clave.as_ref() != Some(&clave_plan) || self.plan_cache.is_none() {
+                                let calculado = plan_desde_campos(
+                                    catalogo,
+                                    self.edicion,
+                                    &mut self.lote,
+                                    &self.lote_desde,
+                                    &self.lote_hasta,
+                                    self.todas_las_fechas,
+                                );
+                                self.plan_cache = Some(calculado);
+                                self.plan_cache_clave = Some((
+                                    self.edicion,
+                                    self.lote_desde.clone(),
+                                    self.lote_hasta.clone(),
+                                    self.todas_las_fechas,
+                                    self.lote.clone(),
+                                ));
+                            }
+                            let actual = self.plan_cache.as_ref().unwrap();
                             let plan_visible = actual.as_ref().ok();
-                            if let Err(e) = &actual {
+                            if let Err(e) = actual {
                                 ui.label(RichText::new(e).color(p.amber));
                             }
                             let rango = rango_visible(catalogo.pantalla, &self.lote_desde, &self.lote_hasta, self.todas_las_fechas);
@@ -1804,13 +2017,13 @@ impl Descargador {
                             let ext_rapida = self.conexion.puente.as_ref().is_some_and(|p| p.soporta_rapido());
                             ui.add_enabled_ui(!ejecutando && self.edicion == Edicion::Integral, |ui| {
                                 let rapido = &mut self.ejecucion.contexto.rapido;
-                                ui.checkbox(&mut rapido.activado, "Modo Rápido Seguro (pausa adaptativa + tope 2–3)");
+                                ui.checkbox(&mut rapido.activado, "Modo Rápido Seguro (pausa adaptativa + tope 2–4)");
                                 if rapido.activado {
                                     ui.horizontal_wrapped(|ui| {
                                         ui.label("Pausa sana (ms)");
-                                        ui.add(egui::DragValue::new(&mut rapido.pausa_ms).range(150..=350));
+                                        ui.add(egui::DragValue::new(&mut rapido.pausa_ms).range(preferencias::PAUSA_SANA_MIN_MS..=350));
                                         ui.label("Máximo de lecturas simultáneas");
-                                        for n in 1..=3 { ui.selectable_value(&mut rapido.concurrencia, n, n.to_string()); }
+                                        for n in 1..=preferencias::CONCURRENCIA_MAX { ui.selectable_value(&mut rapido.concurrencia, n, n.to_string()); }
                                     });
                                     if conectado && !ext_rapida {
                                         ui.label(
@@ -1831,8 +2044,20 @@ impl Descargador {
                                 self.ejecucion.contexto.rapido = self.ejecucion.contexto.rapido.limitado();
                                 if let Some(e) = self.ejecucion.contexto.guardar_preferencias() { ui.label(e); }
                             }
+                            // D13: el reparto baja el tope de la principal al límite global; al terminar se vuelve al elegido.
+                            if ejecutando {
+                                self.ultimo_tope_puente = None;
+                            }
                             if !ejecutando {
-                                if let Some(puente) = &self.conexion.puente { puente.configurar_concurrencia(self.ejecucion.contexto.rapido.tope()); }
+                                if let Some(puente) = &self.conexion.puente {
+                                    let tope = self.ejecucion.contexto.rapido.tope();
+                                    if self.ultimo_tope_puente != Some(tope) {
+                                        puente.configurar_concurrencia(tope);
+                                        self.ultimo_tope_puente = Some(tope);
+                                    }
+                                } else {
+                                    self.ultimo_tope_puente = None;
+                                }
                             }
                             let opciones_paquete = flujo_paquete::Opciones {
                                 consolidado: self.ejecucion.contexto.consolidado,
@@ -1849,6 +2074,7 @@ impl Descargador {
                                 reutilizar: self.ejecucion.contexto.reutilizar,
                                 reutilizar_horas: self.ejecucion.contexto.reutilizar_horas,
                                 rapido: self.ejecucion.contexto.rapido,
+                                solo_ingresos: None,
                             };
                             ui.add_enabled_ui(!self.piloto.activo() && self.conjunta.recepcion.is_none(), |ui| {
                                 self.ejecucion.mostrar(
@@ -1879,6 +2105,14 @@ impl Descargador {
                     theme::card(p).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(RichText::new("Carga un catálogo desde Chrome o un JSON en «1. Conexión y Alcance» para ejecutar lotes o crear paquetes.").color(p.muted));
+                        if self.edicion == Edicion::Integral {
+                            let opciones = flujo_paquete::Opciones {
+                                historia_en_paquete: self.ejecucion.contexto.historia_en_paquete,
+                                consolidado: self.ejecucion.contexto.consolidado,
+                                ..Default::default()
+                            };
+                            self.ejecucion.flujo.mostrar(ui, p, false, ejecutando, None, &self.lote, None, "", 0.0, opciones, None);
+                        }
                     });
                     ui.add_space(8.0);
                 }
@@ -2315,6 +2549,19 @@ fn opciones<'a>(
 mod pruebas_interfaz {
     use super::*;
 
+    /// C5 · D-04: marcar la historia la lleva al paquete; desmarcar el paquete después se respeta con aviso ámbar,
+    /// también cuando la combinación viene guardada de una sesión anterior.
+    #[test]
+    fn historia_marcada_entra_al_paquete_y_avisa_si_queda_fuera() {
+        assert!(historia_en_paquete_al_marcar(false, true, false), "al marcar la historia");
+        assert!(!historia_en_paquete_al_marcar(true, true, false), "el usuario la desmarcó después");
+        assert!(historia_en_paquete_al_marcar(true, true, true));
+        assert!(!historia_en_paquete_al_marcar(false, false, false));
+        assert!(aviso_historia_fuera_del_paquete(true, false).is_some_and(|t| t.contains("NO entrarán en Captura_CSMP.zip")));
+        assert!(aviso_historia_fuera_del_paquete(true, true).is_none());
+        assert!(aviso_historia_fuera_del_paquete(false, false).is_none());
+    }
+
     #[test]
     fn ui_flujo_csmp_ofrece_accion_sin_conexion() {
         use egui_kittest::{kittest::Queryable, Harness};
@@ -2325,6 +2572,8 @@ mod pruebas_interfaz {
         h.run();
         h.get_by_label("2. Ejecución y Paquete").click();
         h.run();
+        assert!(h.state().catalogo.is_none());
+        assert!(!h.get_by_label("Re-empaquetar desde respaldo…").is_disabled());
         assert!(h.get_by_label("Descarga conjunta CSMP").is_disabled());
         assert!(h.get_by_label("Retomar flujo…").is_disabled());
     }
@@ -2517,7 +2766,13 @@ mod pruebas_interfaz {
         let aviso = resultado.as_object_mut().unwrap().remove("aviso_cobertura").unwrap();
         assert_eq!(resultado, esperado, "resultado distinto de package_current_lot");
         let mut zip = zip::ZipArchive::new(std::fs::File::open(&destino).unwrap()).unwrap();
-        let mut manifiesto: Value = serde_json::from_reader(zip.by_name("manifest.json").unwrap()).unwrap();
+        let manifiesto: Value = serde_json::from_reader(zip.by_name("manifest.json").unwrap()).unwrap();
+        let mut consultas = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("data/consultas.csv").unwrap(), &mut consultas).unwrap();
+        // Diferencia declarada (D11): columnas opcionales de la última observación del Centro.
+        let mut partes = std::collections::BTreeMap::from([("manifest.json".to_string(), manifiesto), ("data/consultas.csv".to_string(), Value::String(consultas))]);
+        flow_rust::descargador::paquete::sin_ultima_observacion(&mut partes);
+        let mut manifiesto = partes.remove("manifest.json").unwrap();
         assert_eq!(manifiesto["downloader"]["version"], flow_rust::descargador::extension::version(Edicion::Integral));
         manifiesto["downloader"]["version"] = e["paquete"]["manifest.json"]["downloader"]["version"].clone();
         assert_eq!(manifiesto, e["paquete"]["manifest.json"], "el paquete de la interfaz difiere del de Flow Python");
@@ -2561,7 +2816,7 @@ mod pruebas_interfaz {
 
     /// E-Q9 · Con Seguimiento, «Paquete en una acción» es la acción principal: ofrece «Consultar y crear paquete» y
     /// «Retomar paquete…», muestra el error de la extensión y no deja hilos colgados.
-    /// E-Q10 Â· Con Â«Un paquete por hojaÂ» la secciÃ³n lista cada ZIP con Â«Abrir carpetaÂ» y Â«Abrir en TrabajoÂ».
+    /// E-Q10 · Con «Un paquete por hoja» la sección lista cada ZIP con «Abrir carpeta» y «Abrir en Trabajo».
     #[test]
     fn plan_vigente_sin_preparar_y_despues_de_editar() {
         let catalogo: Catalogo = serde_json::from_value(serde_json::json!({
@@ -2626,7 +2881,7 @@ mod pruebas_interfaz {
         let mut h = Harness::builder().with_size(egui::Vec2::new(1200.0, 700.0)).build_ui_state(
             move |ui, f: &mut Flujo| {
                 f.mostrar(
-                    ui, &pal, true, &catalogo_pantalla, &lote_pantalla, None, "C:/destino", 0.0,
+                    ui, &pal, true, false, Some(&catalogo_pantalla), &lote_pantalla, None, "C:/destino", 0.0,
                     flujo_paquete::Opciones::default(), None,
                 );
             },
@@ -2708,7 +2963,7 @@ mod pruebas_interfaz {
         };
         let mut h = Harness::builder().with_size(egui::Vec2::new(1200.0, 700.0)).build_ui_state(
             move |ui, f: &mut Flujo| {
-                f.mostrar(ui, &pal, true, &catalogo_pantalla, &lote_pantalla, None, "", 0.0, flujo_paquete::Opciones::default(), None);
+                f.mostrar(ui, &pal, true, false, Some(&catalogo_pantalla), &lote_pantalla, None, "", 0.0, flujo_paquete::Opciones::default(), None);
             },
             flujo,
         );

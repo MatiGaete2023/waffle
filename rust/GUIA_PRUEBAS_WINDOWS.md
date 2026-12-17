@@ -1,5 +1,7 @@
 # Guía de pruebas del usuario en Windows
 
+> **Aviso · Versión Python congelada (3-dic-2026).** La versión Python (Flow Python: `src/`, `descargador/`, `tests/`, `anonimizador/`, `META4_Bitacoras/`, `descargador_lite/` y la rama `flow-python`) **ya no recibe mejoras ni actualizaciones, salvo orden expresa del usuario**. Se conserva solo como referencia funcional y como oráculo de las pruebas de Flow Rust; todo desarrollo nuevo se hace en `app/` (Flow Rust). Ver [PYTHON_CONGELADO.md](../PYTHON_CONGELADO.md).
+
 Lo que sigue **no se ha podido probar fuera de Windows real** y solo lo puede confirmar el usuario. Usa primero
 datos ficticios (`docs/evidencia_p0/golden/Origen_ESPERA.xlsx`) y después un Excel real, sin compartir nunca el
 archivo ni capturas con datos reales.

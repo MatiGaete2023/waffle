@@ -347,7 +347,10 @@ mod pruebas {
             let mut filas = Vec::new();
             for fila in lector.records() {
                 let fila = fila.map_err(|e| e.to_string())?;
-                let valores: Map<String, Value> = cabeceras.iter().zip(fila.iter()).map(|(k, v)| (k.clone(), json!(v))).collect();
+                // Diferencia declarada frente a Python (D11): columnas opcionales de la última observación del Centro.
+                let propia = |k: &str| tabla == "consultas" && [paquete::CENTRO_ULTIMA_OBS, paquete::CENTRO_ULTIMA_OBS_ESTADO].contains(&k);
+                let valores: Map<String, Value> =
+                    cabeceras.iter().zip(fila.iter()).filter(|(k, _)| !propia(k)).map(|(k, v)| (k.clone(), json!(v))).collect();
                 filas.push(Value::Object(valores));
             }
             if !filas.is_empty() {

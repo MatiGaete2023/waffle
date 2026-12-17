@@ -112,57 +112,8 @@ fn construir_libro(hojas: &[(&str, Vec<String>, Vec<Vec<String>>)]) -> Result<Wo
     Ok(wb)
 }
 
-fn estado_export(r: &Registro) -> &'static str {
-    if r.excluido {
-        "EXCLUIDO"
-    } else if r.revisada {
-        "REVISADO"
-    } else if r.observacion().is_empty() {
-        "SIN_OBSERVACION"
-    } else {
-        "PROPUESTA"
-    }
-}
-
-/// Columnas de Trabajo y resultados vigentes del motor para las filas que se exportan.
-pub fn tabla_observaciones<'a>(
-    w: &Trabajo,
-    registros: impl IntoIterator<Item = &'a Registro>,
-) -> (Vec<String>, Vec<Vec<String>>) {
-    let mut headers = w.headers.clone();
-    let extra = ["OBSERVACION", "ESTADO_REVISION", "REGLAS", "AVISOS", "RES", "FILA_ORIGEN"];
-    let pos: Vec<usize> = extra
-        .iter()
-        .map(|t| match headers.iter().position(|h| normalizar(h) == normalizar(t)) {
-            Some(p) => p,
-            None => {
-                headers.push(t.to_string());
-                headers.len() - 1
-            }
-        })
-        .collect();
-    let mut rows = Vec::new();
-    for r in registros {
-        let mut row: Vec<String> = r.values.iter().map(|c| c.display()).collect();
-        row.resize(headers.len(), String::new());
-        let marcas: Vec<String> = r.marcas.iter().map(|m| format!("N{} {}", m.nivel, m.texto)).collect();
-        let vals = [
-            r.observacion().to_string(),
-            estado_export(r).to_string(),
-            r.eventos.join(", "),
-            r.avisos.iter().cloned().chain(marcas).collect::<Vec<_>>().join(" | "),
-            r.res.clone(),
-            r.fila_excel.to_string(),
-        ];
-        for (p, v) in pos.iter().zip(vals) {
-            row[*p] = v;
-        }
-        rows.push(row);
-    }
-    (headers, rows)
-}
-
 /// Producto Excel con la estructura de Flow Python (hojas de servicio, todas las columnas y las de revisión).
+#[cfg(test)]
 pub fn excel_observaciones(w: &Trabajo, dir: &Path) -> Result<PathBuf, String> {
     crate::producto_excel::exportar(w, dir, None)
 }
@@ -200,6 +151,16 @@ pub struct Borrador {
     /// Archivos adjuntos (ruta y huella de lo que se revisó), además de la nómina.
     #[serde(default)]
     pub adjuntos: Vec<(String, String)>,
+    #[serde(default)]
+    pub origen_personalizado: bool,
+}
+
+impl Borrador {
+    pub fn personalizado(&self) -> bool {
+        self.origen_personalizado || !matches!(self.kind.as_str(),
+            "programa_espera" | "programa_vencido" | "programa_por_vencer" | "medidas"
+            | "cumplimiento" | "espera" | "informes")
+    }
 }
 
 fn render_vars(t: &str, vars: &BTreeMap<&str, String>) -> String {
@@ -449,7 +410,7 @@ pub fn preparar_borradores(w: &Trabajo, cfg: &Config, o: &OpcionesCorreo) -> Vec
                 para,
                 cc: cfg.cc(),
                 asunto: render_vars(&tpl.asunto, &vars),
-                cuerpo: con_firma(&render_vars(&tpl.cuerpo, &vars), cfg),
+                cuerpo: con_firma(&aplicar_saludo(&render_vars(&tpl.cuerpo, &vars), cfg.saludo), cfg),
                 programa,
                 tribunal: trib_nombre,
                 nomina: Some(nomina_para(w, kind, &refs)),
@@ -459,6 +420,7 @@ pub fn preparar_borradores(w: &Trabajo, cfg: &Config, o: &OpcionesCorreo) -> Vec
                 incluir: true,
                 dependencia: String::new(),
                 adjuntos: Vec::new(),
+                origen_personalizado: false,
             });
         }
     }
@@ -491,7 +453,7 @@ pub fn preparar_borradores(w: &Trabajo, cfg: &Config, o: &OpcionesCorreo) -> Vec
                 para: para_trib,
                 cc: cfg.cc(),
                 asunto: render_vars(&tpl.asunto, &vars),
-                cuerpo: con_firma(&render_vars(&tpl.cuerpo, &vars), cfg),
+                cuerpo: con_firma(&aplicar_saludo(&render_vars(&tpl.cuerpo, &vars), cfg.saludo), cfg),
                 programa: String::new(),
                 tribunal: trib_nombre,
                 nomina: None,
@@ -501,6 +463,7 @@ pub fn preparar_borradores(w: &Trabajo, cfg: &Config, o: &OpcionesCorreo) -> Vec
                 incluir: true,
                 dependencia: String::new(),
                 adjuntos: Vec::new(),
+                origen_personalizado: false,
             });
         }
     }
@@ -511,34 +474,39 @@ pub fn preparar_borradores(w: &Trabajo, cfg: &Config, o: &OpcionesCorreo) -> Vec
 pub fn borrador_plantilla(w: Option<&Trabajo>, cfg: &Config, kind: &str, filas: &[usize]) -> Option<Borrador> {
     let tpl = cfg.plantillas.get(kind).filter(|t| !t.archivada)?;
     let fecha = crate::util::hoy().format("%d/%m/%Y").to_string();
-    let (trib, trib_nombre) = match (w, filas.first().and_then(|&i| w.and_then(|w| w.registros.get(i)))) {
-        (Some(w), Some(r)) => {
+    let refs: Vec<_> = w.iter().flat_map(|w| filas.iter().filter_map(|&i| w.registros.get(i))).collect();
+    let (trib, trib_nombre, programa) = match (w, refs.first()) {
+        (Some(w), Some(&r)) => {
             let k = w.tribunal_clave(r);
-            let n = cfg.tribunal_nombre(&k, &w.value(r, "tribunal"));
-            (k, n)
+            let programa = w.value(r, "programa");
+            let mismo_tribunal = refs.iter().all(|r| w.tribunal_clave(r) == k);
+            let mismo_programa = refs.iter().all(|r| clave(&w.value(r, "programa")) == clave(&programa));
+            let n = if mismo_tribunal { cfg.tribunal_nombre(&k, &w.value(r, "tribunal")) } else { "[TRIBUNAL]".into() };
+            (if mismo_tribunal { k } else { String::new() }, n, if mismo_tribunal && mismo_programa { programa } else { String::new() })
         }
-        _ => (String::new(), "[TRIBUNAL]".to_string()),
+        _ => (String::new(), "[TRIBUNAL]".to_string(), String::new()),
     };
     let mut vars = BTreeMap::new();
     vars.insert("TRIBUNAL", trib_nombre.clone());
     vars.insert("FECHA", fecha);
     vars.insert("PERIODO", cfg.periodo.clone());
     vars.insert("ALCANCE_MODALIDADES", "todas las modalidades".to_string());
-    vars.insert("PROGRAMA", String::new());
-    let nomina = w.filter(|_| !filas.is_empty()).map(|w| {
-        let refs: Vec<&Registro> = filas.iter().filter_map(|&i| w.registros.get(i)).collect();
-        nomina_para(w, "medidas", &refs)
-    });
-    let para_trib = tribunal_para(cfg, &trib, &trib_nombre);
+    vars.insert("PROGRAMA", programa.clone());
+    let nomina = w.filter(|_| !refs.is_empty()).map(|w| nomina_para(w, "medidas", &refs));
+    let para = match tpl.destino.as_str() {
+        "programa" if !programa.is_empty() => cfg.contacto_programa(&programa),
+        "tribunal" if !trib.is_empty() => tribunal_para(cfg, &trib, &trib_nombre),
+        _ => String::new(),
+    };
     Some(Borrador {
         kind: kind.into(),
         titulo: format!("{} · {}", tpl.nombre, trib_nombre),
-        para_automatico: Some(para_trib.clone()),
-        para: para_trib,
+        para_automatico: Some(para.clone()),
+        para,
         cc: cfg.cc(),
         asunto: render_vars(&tpl.asunto, &vars),
-        cuerpo: con_firma(&render_vars(&tpl.cuerpo, &vars), cfg),
-        programa: String::new(),
+        cuerpo: con_firma(&aplicar_saludo(&render_vars(&tpl.cuerpo, &vars), cfg.saludo), cfg),
+        programa,
         tribunal: trib_nombre,
         nomina,
         adjunto_obligatorio: tpl.adjunto,
@@ -547,7 +515,26 @@ pub fn borrador_plantilla(w: Option<&Trabajo>, cfg: &Config, kind: &str, filas: 
         incluir: true,
         dependencia: String::new(),
         adjuntos: Vec::new(),
+        origen_personalizado: true,
     })
+}
+
+const SALUDOS: [&str; 3] = ["Buen día:", "Buenos días:", "Buenas tardes:"];
+
+/// U07 (D16): aplica el saludo elegido sobre la primera línea si es «Buen día:», «Buenos días:» o «Buenas tardes:»;
+/// una plantilla sin esa línea no cambia. «Neutro» quita la línea (y las vacías que la siguen), así «Junto con
+/// saludar…» abre el correo sin repetirse.
+pub fn aplicar_saludo(cuerpo: &str, saludo: crate::config::Saludo) -> String {
+    use crate::config::Saludo;
+    let (primera, resto) = cuerpo.split_once('\n').unwrap_or((cuerpo, ""));
+    if saludo == Saludo::MantenerPlantilla || !SALUDOS.contains(&primera.trim()) {
+        return cuerpo.to_string();
+    }
+    match saludo {
+        Saludo::BuenosDias => format!("Buenos días:\n{resto}"),
+        Saludo::BuenasTardes => format!("Buenas tardes:\n{resto}"),
+        _ => resto.trim_start_matches(['\n', '\r']).to_string(),
+    }
 }
 
 fn con_firma(cuerpo: &str, cfg: &Config) -> String {
@@ -609,7 +596,7 @@ pub fn guardar_eml(b: &Borrador, dir: &Path) -> Result<PathBuf, String> {
     }
     out.push_str(&format!("--{boundary}--\r\n"));
     let path = nueva_ruta(dir, &b.asunto, "eml");
-    std::fs::write(&path, out).map_err(|e| e.to_string())?;
+    crate::util::guardar_atomico(&path, out.as_bytes()).map_err(|e| e.to_string())?;
     Ok(path)
 }
 
@@ -657,42 +644,86 @@ pub fn res_tipo(txt: &str) -> Option<&'static str> {
     }
 }
 
-fn nomenclatura(regs: &[&Registro]) -> String {
-    const INFORME: &str = "Ingreso Informe de Cumplimiento X";
-    const EGRESO: &str = "Egreso de servicio protección especializada y otras redes";
+const NOMENCLATURA_INFORME: &str = "Ingreso Informe de Cumplimiento X";
+const NOMENCLATURA_EGRESO: &str = "Egreso de servicio protección especializada y otras redes";
+
+/// Texto entre comillas tras «nomenclatura» («», “”, "", ‘’ o '').
+fn nomenclatura_entre_comillas(texto: &str) -> Option<String> {
     static ENTRE_COMILLAS: OnceLock<Regex> = OnceLock::new();
-    let entre_comillas = ENTRE_COMILLAS.get_or_init(|| {
-        Regex::new(r#"(?i)nomenclatura\s*[«"“]\s*([^»"”\n]+?)\s*[»"”]"#).unwrap()
-    });
-    let mut ordenadas = regs.to_vec();
-    ordenadas.sort_by_key(|r| {
-        if res_tipo(&r.res) == Some("NOMENCL") {
-            0
-        } else if r.acciones.contains(&"NOMENCL") {
-            1
-        } else {
-            2
-        }
-    });
-    for r in ordenadas {
-        if let Some(texto) = entre_comillas.captures(r.observacion()) {
-            return texto[1].split_whitespace().collect::<Vec<_>>().join(" ");
-        }
-        let texto = normalizar(r.observacion());
-        let egreso = texto.contains("egreso");
-        let informe = ["ingreso informe", "informe de cumplimiento", "informe de avance"]
-            .iter().any(|patron| texto.contains(patron));
-        match (egreso, informe) {
-            (true, true) => continue,
-            (true, false) => return EGRESO.into(),
-            (false, true) => return INFORME.into(),
-            (false, false) if r.eventos.iter().any(|e| e == "HISTORIA.C10_ESCRITO") => {
-                return INFORME.into();
-            }
-            _ => {}
+    let re = ENTRE_COMILLAS.get_or_init(|| Regex::new(r#"(?i)nomenclatura\s*[«"“‘']\s*([^»"”’'\n]+?)\s*[»"”’']"#).unwrap());
+    re.captures(texto).map(|c| c[1].split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty())
+}
+
+/// Heurística de Python sobre el texto de la propia fila.
+fn nomenclatura_heuristica(texto: &str) -> Option<String> {
+    let texto = normalizar(texto);
+    let egreso = texto.contains("egreso");
+    let informe = ["ingreso informe", "informe de cumplimiento", "informe de avance"].iter().any(|p| texto.contains(p));
+    match (egreso, informe) {
+        (true, false) => Some(NOMENCLATURA_EGRESO.into()),
+        (false, true) => Some(NOMENCLATURA_INFORME.into()),
+        _ => None,
+    }
+}
+
+/// D08 · nomenclatura de una fila, solo con datos de esa fila (H09: nunca del texto de otra persona del mismo RIT).
+/// Precedencia: la nomenclatura entrecomillada en la observación editada por la persona (decisión humana); el evento
+/// del motor (ingreso efectivo SIS, causa finalizada, informe C10); la entrecomillada en la propuesta o en el texto
+/// original del aviso CT-07; la heurística sobre el texto de la fila.
+pub fn nomenclatura_de(r: &Registro) -> Option<String> {
+    if let Some(t) = r.editada.as_deref().and_then(nomenclatura_entre_comillas) {
+        return Some(t);
+    }
+    let evento = |e: &str| r.eventos.iter().any(|x| x == e);
+    if evento(crate::motor::ESPERA_INGRESO_EFECTIVO_SIS) {
+        return Some("Ingreso Efectivo".into());
+    }
+    if evento("HISTORIA.P_FINALIZADA") {
+        return Some(NOMENCLATURA_EGRESO.into());
+    }
+    if evento("HISTORIA.C10_ESCRITO") {
+        return Some(NOMENCLATURA_INFORME.into());
+    }
+    let original_ct07 = r.avisos.iter().find_map(|a| a.split_once("Texto propuesto originalmente: ").map(|(_, t)| t));
+    [Some(r.propuesta.as_str()), original_ct07].into_iter().flatten().find_map(nomenclatura_entre_comillas)
+        .or_else(|| nomenclatura_heuristica(r.observacion()))
+}
+
+/// Variables que la plantilla de un tribunal y tipo usa (las demás no se muestran ni se exigen).
+pub fn plantilla_usa(trib: &str, tipo: &str, var: &str) -> bool {
+    match var {
+        "NOMENCLATURA" => tipo == "NOMENCL",
+        "DURACION" | "FECHA_RESOLUCION" => tipo == "PC_IE" && trib != "LAJA",
+        "FECHA" => trib != "LAJA",
+        "NOMBRE" | "RUT" | "PROGRAMA" => tipo != "NOMENCL",
+        _ => true,
+    }
+}
+
+/// Claves que `variables_proyecto` siempre llena.
+pub const CLAVES_PROYECTO: [&str; 10] =
+    ["RIT", "NOMBRE", "RUT", "PROGRAMA", "FECHA", "FECHA_RESOLUCION", "DURACION", "NOMENCLATURA", "PERSONAS", "DETALLE_PERSONAS"];
+
+/// CA1: un proyecto restaurado de una sesión antigua tiene todas las claves que su plantilla usa (vacías si faltan),
+/// así ninguna marca `{{CLAVE}}` queda sin sustituir.
+pub fn completar_claves(p: &mut Proyecto) {
+    for k in CLAVES_PROYECTO {
+        if plantilla_usa(&p.tribunal_clave, &p.tipo, k) {
+            p.vars.entry(k.to_string()).or_default();
         }
     }
-    String::new()
+}
+
+/// CA1/D09: motivo por el que un proyecto no se genera: texto con una marca `{{…}}` sin sustituir o sin nomenclatura.
+pub fn proyecto_bloqueado(p: &Proyecto) -> Option<String> {
+    let texto = texto_proyecto(p).join("\n");
+    if texto.contains("{{") {
+        return Some(format!("{} · {}: el texto conserva una marca {{{{…}}}} sin completar.", p.tipo, p.rit));
+    }
+    if texto.contains("[COMPLETAR NOMENCLATURA]") {
+        return Some(format!("{} · {}: falta la NOMENCLATURA.", p.tipo, p.rit));
+    }
+    None
 }
 
 const TIPOS_PROYECTO: [&str; 3] = ["PC_IE", "PC_INFO", "NOMENCL"];
@@ -742,23 +773,63 @@ fn tipos_efectivos(r: &Registro) -> Vec<&'static str> {
     }
 }
 
+/// La fuente trae su propia columna RES (Excel de RUS o paquete con RES por fila).
+fn tiene_res_origen(w: &Trabajo) -> bool {
+    match &w.paquete {
+        Some(p) => p.columnas_por_fila.get(w.sheet).is_some_and(|fs| fs.iter().any(|c| c.contains_key("res"))),
+        None => w.cols.contains_key("res"),
+    }
+}
+
+/// H07: con RES de origen y sin decisión estructurada rige la regla heredada de Python.
+fn heredada(r: &Registro, origen: bool) -> bool {
+    origen && !tiene_decision_estructurada(r)
+}
+
+fn efectivos_con(w: &Trabajo, r: &Registro, origen: bool) -> Vec<&'static str> {
+    if !heredada(r, origen) { return tipos_efectivos(r); }
+    let marcada = res_marcada(&r.res) || w.cols.get("res").and_then(|&c| r.values.get(c)).is_some_and(|c| matches!(c, Cell::Number(n) if *n != 0.0));
+    if !marcada { return Vec::new(); }
+    if let Some(t) = res_tipo(&r.res).or_else(|| tipo_observado(r)) { return vec![t]; }
+    let tipos: Vec<_> = r.acciones.iter().copied().filter(|a| TIPOS_PROYECTO.contains(a)).collect();
+    if tipos.is_empty() { vec!["PC_IE"] } else { tipos }
+}
+
+/// D07 · resolver único de RES: modo de la fila y tipos de proyecto que genera, en el orden de `r.acciones`. Lo usan
+/// la tabla de Trabajo, ambos exportadores, `preparar_proyectos` y la sincronización.
+pub fn res_efectiva<'a>(w: &Trabajo, r: &'a Registro) -> (&'a str, Vec<&'static str>) {
+    (modo_resolucion(r), efectivos_con(w, r, tiene_res_origen(w)))
+}
+
+fn sugerida_con(w: &Trabajo, r: &Registro, origen: bool) -> Option<&'static str> {
+    (r.res.trim().is_empty() && modo_resolucion(r) == "auto").then(|| efectivos_con(w, r, origen).first().copied()).flatten()
+}
+
+/// D07: tipo que se escribe en RES para una fila en modo automático (el primero de los efectivos), o `None` si la fila
+/// tiene una decisión o no genera proyectos. Una sugerencia nunca es aprobación: no cambia `r.res` ni `revisada`.
+#[cfg(test)]
+pub fn res_sugerida(w: &Trabajo, r: &Registro) -> Option<&'static str> {
+    sugerida_con(w, r, tiene_res_origen(w))
+}
+
+/// `res_sugerida` de todas las filas, en orden.
+pub fn res_sugeridas(w: &Trabajo) -> Vec<Option<&'static str>> {
+    let origen = tiene_res_origen(w);
+    w.registros.iter().map(|r| sugerida_con(w, r, origen)).collect()
+}
+
+/// Valor de la celda RES de la fila: la decisión, o la sugerencia automática.
+pub fn celda_res<'a>(r: &'a Registro, sugerida: Option<&'static str>) -> &'a str {
+    if r.res.trim().is_empty() { sugerida.unwrap_or("") } else { &r.res }
+}
+
 /// Un proyecto por tribunal, RIT y tipo. La decisión expresa de una fila no elimina proyectos de otras.
 pub fn preparar_proyectos(w: &Trabajo, cfg: &Config, solo_seleccionadas: bool) -> Vec<Proyecto> {
     let caso = |r: &Registro| (w.tribunal_clave(r), clave(&w.value(r, "rit")));
     let elegible = |r: &Registro| !r.excluido && (!solo_seleccionadas || r.seleccionada);
-    let tiene_res_origen = match &w.paquete {
-        Some(p) => p.columnas_por_fila.get(w.sheet).is_some_and(|fs| fs.iter().any(|c| c.contains_key("res"))),
-        None => w.cols.contains_key("res"),
-    };
-    let heredada = |r: &Registro| tiene_res_origen && !tiene_decision_estructurada(r);
-    let efectivos = |r: &Registro| -> Vec<&'static str> {
-        if !heredada(r) { return tipos_efectivos(r); }
-        let marcada = res_marcada(&r.res) || w.cols.get("res").and_then(|&c| r.values.get(c)).is_some_and(|c| matches!(c, Cell::Number(n) if *n != 0.0));
-        if !marcada { return Vec::new(); }
-        if let Some(t) = res_tipo(&r.res).or_else(|| tipo_observado(r)) { return vec![t]; }
-        let tipos: Vec<_> = r.acciones.iter().copied().filter(|a| TIPOS_PROYECTO.contains(a)).collect();
-        if tipos.is_empty() { vec!["PC_IE"] } else { tipos }
-    };
+    let tiene_res_origen = tiene_res_origen(w);
+    let heredada = |r: &Registro| heredada(r, tiene_res_origen);
+    let efectivos = |r: &Registro| efectivos_con(w, r, tiene_res_origen);
     let evidencia: BTreeSet<_> = w.registros.iter().filter(|r| r.eventos.iter().any(|e| RESUELTAS_POR_EVIDENCIA.contains(&e.as_str()))).map(caso).collect();
     let mut grupos: BTreeMap<(String, String, &'static str), Vec<usize>> = BTreeMap::new();
     for r in w.registros.iter().filter(|r| elegible(r)) {
@@ -773,76 +844,153 @@ pub fn preparar_proyectos(w: &Trabajo, cfg: &Config, solo_seleccionadas: bool) -
             if let Some(ids) = grupos.get_mut(&(trib.clone(), rit.clone(), t)) { ids.push(i); }
         }
     }
-    grupos
-        .into_iter()
-        .map(|((trib, _, tipo), ids)| {
-            let regs: Vec<&Registro> = ids.iter().map(|i| &w.registros[*i]).collect();
-            let junta = |k: &str| {
-                let mut v: Vec<String> = Vec::new();
-                for r in &regs {
-                    let x = if k == "nombre" { limpiar_nombre(&w.value(r, k)) } else { w.value(r, k) };
-                    if !x.is_empty() && !v.contains(&x) {
-                        v.push(x);
-                    }
+    let mut proyectos = Vec::new();
+    for ((trib, _, tipo), ids) in grupos {
+        // D09: un proyecto NOMENCL por nomenclatura distinta de sus filas NOMENCL; las demás filas del caso (hermanas o
+        // sin nomenclatura determinable) acompañan a cada parte, como hoy.
+        let mut partes: Vec<(Option<String>, Vec<usize>)> = vec![(None, ids.clone())];
+        if tipo == "NOMENCL" {
+            let nombres: Vec<(usize, Option<String>)> = ids
+                .iter()
+                .map(|&i| (i, efectivos(&w.registros[i]).contains(&"NOMENCL").then(|| nomenclatura_de(&w.registros[i])).flatten()))
+                .collect();
+            let mut distintos: Vec<String> = Vec::new();
+            for n in nombres.iter().filter_map(|(_, n)| n.clone()) {
+                if !distintos.contains(&n) {
+                    distintos.push(n);
                 }
-                lista_y(&v)
+            }
+            partes = match distintos.len() {
+                0 => vec![(Some(String::new()), ids.clone())],
+                1 => vec![(distintos.pop(), ids.clone())],
+                _ => distintos
+                    .into_iter()
+                    .map(|nombre| {
+                        let filas = nombres.iter().filter(|(_, n)| n.is_none() || n.as_ref() == Some(&nombre)).map(|(i, _)| *i).collect();
+                        (Some(nombre), filas)
+                    })
+                    .collect(),
             };
-            let mut vars = BTreeMap::new();
-            vars.insert("RIT".into(), w.value(regs[0], "rit"));
-            vars.insert("NOMBRE".into(), junta("nombre"));
-            vars.insert("RUT".into(), junta("rut"));
-            vars.insert("PROGRAMA".into(), {
-                let p: Vec<String> = regs.iter().map(|r| titulo_programa(&w.value(r, "programa"))).fold(vec![], |mut a, x| {
-                    if !a.contains(&x) {
-                        a.push(x)
-                    }
-                    a
-                });
-                lista_y(&p)
-            });
-            vars.insert("FECHA".into(), fecha_en_palabras(crate::util::hoy()));
-            let mut fechas: Vec<String> = Vec::new();
-            for f in regs.iter().filter_map(|r| w.date(r, "resolucion")).map(fecha_en_palabras) {
-                if !fechas.contains(&f) {
-                    fechas.push(f);
-                }
-            }
-            vars.insert("FECHA_RESOLUCION".into(), lista_y(&fechas));
-            vars.insert("DURACION".into(), junta("duracion"));
-            let nombre_nomenclatura = if tipo == "NOMENCL" { nomenclatura(&regs) } else { String::new() };
-            vars.insert("NOMENCLATURA".into(), nombre_nomenclatura);
-            // `grouped_values`: personas distintas por nombre y RUT, con sus programas.
-            let mut personas: Vec<(String, String, Vec<String>)> = Vec::new();
-            for r in &regs {
-                let (nombre, rut, programa) = (limpiar_nombre(&w.value(r, "nombre")), w.value(r, "rut"), w.value(r, "programa"));
-                match personas.iter_mut().find(|(n, u, _)| clave(n) == clave(&nombre) && clave(u) == clave(&rut)) {
-                    Some(p) => p.2.push(programa),
-                    None => personas.push((nombre, rut, vec![programa])),
-                }
-            }
-            let cedula = |n: &str, u: &str| format!("{n}, cédula de identidad N° {}", if u.is_empty() { "[COMPLETAR RUT]" } else { u });
-            vars.insert("PERSONAS".into(), lista_y(&personas.iter().map(|(n, u, _)| cedula(n, u)).collect::<Vec<_>>()));
-            vars.insert(
-                "DETALLE_PERSONAS".into(),
-                personas.iter().map(|(n, u, p)| format!("{}, programa {}", cedula(n, u), lista_y(p))).collect::<Vec<_>>().join("; "),
-            );
-            let programas: std::collections::BTreeSet<String> = regs.iter().map(|r| clave(&w.value(r, "programa"))).collect();
-            let marca = |b: bool| if b { "1".to_string() } else { String::new() };
-            vars.insert("_PLURAL".into(), marca(personas.len() > 1));
-            vars.insert("_VARIOS_PROGRAMAS".into(), marca(programas.len() > 1));
-            vars.insert("_VARIAS_FECHAS".into(), marca(fechas.len() > 1));
-            Proyecto {
-                tribunal: cfg.tribunal_nombre(&trib, &w.value(regs[0], "tribunal")),
-                tribunal_clave: trib,
-                rit: w.value(regs[0], "rit"),
+        }
+        for (nomenclatura, ids) in partes {
+            let vars = variables_proyecto(w, &ids, tipo, nomenclatura);
+            proyectos.push(Proyecto {
+                tribunal: cfg.tribunal_nombre(&trib, &w.value(&w.registros[ids[0]], "tribunal")),
+                tribunal_clave: trib.clone(),
+                rit: w.value(&w.registros[ids[0]], "rit"),
                 tipo: tipo.into(),
                 vars,
                 registros: ids,
                 incluir: true,
                 dependencia: String::new(),
+            });
+        }
+    }
+    proyectos
+}
+
+/// Nomenclatura de un proyecto armado: la de sus filas NOMENCL (o, si ninguna lo es, la de sus filas), la primera
+/// determinable. Vacía si no hay ninguna (la generación queda bloqueada hasta completarla).
+fn nomenclatura_de_proyecto(w: &Trabajo, ids: &[usize]) -> String {
+    let origen = tiene_res_origen(w);
+    let nomencl: Vec<usize> = ids.iter().copied().filter(|&i| efectivos_con(w, &w.registros[i], origen).contains(&"NOMENCL")).collect();
+    let candidatas = if nomencl.is_empty() { ids.to_vec() } else { nomencl };
+    candidatas.iter().find_map(|&i| nomenclatura_de(&w.registros[i])).unwrap_or_default()
+}
+
+/// Variables de un proyecto (las que lee la plantilla) a partir de sus filas. `nomenclatura`: la de la parte (D09);
+/// `None` la calcula de las filas.
+pub fn variables_proyecto(w: &Trabajo, ids: &[usize], tipo: &str, nomenclatura: Option<String>) -> BTreeMap<String, String> {
+    let regs: Vec<&Registro> = ids.iter().map(|i| &w.registros[*i]).collect();
+    let junta = |k: &str| {
+        let mut v: Vec<String> = Vec::new();
+        for r in &regs {
+            let x = if k == "nombre" { limpiar_nombre(&w.value(r, k)) } else { w.value(r, k) };
+            if !x.is_empty() && !v.contains(&x) {
+                v.push(x);
             }
-        })
-        .collect()
+        }
+        lista_y(&v)
+    };
+    let mut vars = BTreeMap::new();
+    vars.insert("RIT".into(), w.value(regs[0], "rit"));
+    vars.insert("NOMBRE".into(), junta("nombre"));
+    vars.insert("RUT".into(), junta("rut"));
+    vars.insert("PROGRAMA".into(), {
+        let p: Vec<String> = regs.iter().map(|r| titulo_programa(&w.value(r, "programa"))).fold(vec![], |mut a, x| {
+            if !a.contains(&x) {
+                a.push(x)
+            }
+            a
+        });
+        lista_y(&p)
+    });
+    // U02: la fecha masiva elegida para las resoluciones, o hoy.
+    vars.insert("FECHA".into(), fecha_en_palabras(w.preparados.fecha_resoluciones.unwrap_or_else(crate::util::hoy)));
+    let mut fechas: Vec<String> = Vec::new();
+    // U06 (decisión del propietario): la fecha de la resolución que se cita en el cuerpo va en números («22 de diciembre
+    // de 2026»); {{FECHA}} sigue en palabras. Diferencia declarada frente a Flow Python.
+    for f in regs.iter().filter_map(|r| w.date(r, "resolucion")).map(crate::util::fecha_es) {
+        if !fechas.contains(&f) {
+            fechas.push(f);
+        }
+    }
+    vars.insert("FECHA_RESOLUCION".into(), lista_y(&fechas));
+    vars.insert("DURACION".into(), junta("duracion"));
+    let nombre_nomenclatura = if tipo == "NOMENCL" {
+        nomenclatura.unwrap_or_else(|| nomenclatura_de_proyecto(w, ids))
+    } else {
+        String::new()
+    };
+    vars.insert("NOMENCLATURA".into(), nombre_nomenclatura);
+    // `grouped_values`: personas distintas por nombre y RUT, con sus programas.
+    let mut personas: Vec<(String, String, Vec<String>)> = Vec::new();
+    for r in &regs {
+        let (nombre, rut, programa) = (limpiar_nombre(&w.value(r, "nombre")), w.value(r, "rut"), w.value(r, "programa"));
+        match personas.iter_mut().find(|(n, u, _)| clave(n) == clave(&nombre) && clave(u) == clave(&rut)) {
+            Some(p) => p.2.push(programa),
+            None => personas.push((nombre, rut, vec![programa])),
+        }
+    }
+    let cedula = |n: &str, u: &str| format!("{n}, cédula de identidad N° {}", if u.is_empty() { "[COMPLETAR RUT]" } else { u });
+    vars.insert("PERSONAS".into(), lista_y(&personas.iter().map(|(n, u, _)| cedula(n, u)).collect::<Vec<_>>()));
+    vars.insert(
+        "DETALLE_PERSONAS".into(),
+        personas.iter().map(|(n, u, p)| format!("{}, programa {}", cedula(n, u), lista_y(p))).collect::<Vec<_>>().join("; "),
+    );
+    let programas: std::collections::BTreeSet<String> = regs.iter().map(|r| clave(&w.value(r, "programa"))).collect();
+    let marca = |b: bool| if b { "1".to_string() } else { String::new() };
+    vars.insert("_PLURAL".into(), marca(personas.len() > 1));
+    vars.insert("_VARIOS_PROGRAMAS".into(), marca(programas.len() > 1));
+    vars.insert("_VARIAS_FECHAS".into(), marca(fechas.len() > 1));
+    vars
+}
+
+/// U02: escribe la fecha elegida en {{FECHA}} de los proyectos incluidos y conserva lo demás. Devuelve cuántos cambió y
+/// cuántos de ellos son de Laja (su matriz no usa {{FECHA}}: la fecha va en el pie de firma).
+pub fn aplicar_fecha_masiva(proyectos: &mut [Proyecto], fecha: NaiveDate) -> (usize, usize) {
+    let texto = fecha_en_palabras(fecha);
+    let (mut n, mut laja) = (0, 0);
+    for p in proyectos.iter_mut().filter(|p| p.incluir) {
+        p.vars.insert("FECHA".into(), texto.clone());
+        n += 1;
+        laja += usize::from(!plantilla_usa(&p.tribunal_clave, &p.tipo, "FECHA"));
+    }
+    (n, laja)
+}
+
+/// B3: al cambiar el tipo de un proyecto se recalculan sus variables; los valores que la persona editó se conservan
+/// en las claves que la nueva plantilla sigue usando.
+pub fn recalcular_por_tipo(w: &Trabajo, p: &mut Proyecto, tipo_anterior: &str) {
+    let calculadas_antes = variables_proyecto(w, &p.registros, tipo_anterior, None);
+    let mut nuevas = variables_proyecto(w, &p.registros, &p.tipo, None);
+    for (k, v) in &p.vars {
+        let editada = calculadas_antes.get(k) != Some(v);
+        if editada && plantilla_usa(&p.tribunal_clave, &p.tipo, k) && !(k == "NOMENCLATURA" && v.trim().is_empty()) {
+            nuevas.insert(k.clone(), v.clone());
+        }
+    }
+    p.vars = nuevas;
 }
 
 fn ciudad(trib: &str) -> &'static str {
@@ -1128,6 +1276,8 @@ pub enum FormatoWord {
 pub struct ResultadoWord {
     pub carpeta: PathBuf,
     pub archivos: Vec<(PathBuf, Vec<usize>)>,
+    /// CA1/D09: proyectos incluidos que no se generaron y por qué.
+    pub bloqueados: Vec<String>,
 }
 
 /// Etiqueta legible de tipo de proyecto (`kind_label` de Python).
@@ -1226,8 +1376,19 @@ fn leer_zip_partes(paquete: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> 
 }
 
 fn extraer_attr(etiqueta: &str, attr: &str) -> Option<String> {
-    let pat = format!(r#"(?:^|\s){attr}="([^"]*)""#, attr = regex::escape(attr));
-    Regex::new(&pat).ok()?.captures(etiqueta).map(|c| c[1].to_string())
+    let bytes = etiqueta.as_bytes();
+    let ab = attr.as_bytes();
+    let mut i = 0;
+    while i + ab.len() + 2 <= bytes.len() {
+        let limite_izq = i == 0 || bytes[i - 1].is_ascii_whitespace();
+        if limite_izq && &bytes[i..i + ab.len()] == ab && bytes[i + ab.len()] == b'=' && bytes[i + ab.len() + 1] == b'"' {
+            let ini = i + ab.len() + 2;
+            let rel_fin = etiqueta[ini..].find('"')?;
+            return Some(etiqueta[ini..ini + rel_fin].to_string());
+        }
+        i += 1;
+    }
+    None
 }
 
 fn normalizar_ruta_zip(ruta: &str) -> String {
@@ -2174,20 +2335,37 @@ fn generar_word_interno(
         std::fs::write(&ruta, datos).map_err(|e| format!("No se pudo guardar {}: {e}", ruta.display()))?;
         archivos.push((ruta, indices));
     }
-    Ok(ResultadoWord { carpeta, archivos })
+    Ok(ResultadoWord { carpeta, archivos, bloqueados: Vec::new() })
 }
 
 /// Genera un .docx por tribunal con índice al inicio y salto de página entre proyectos (E-P1).
+#[cfg(test)]
 pub fn generar_word_por_tribunal(proyectos: &[Proyecto], dir: &Path, fecha: NaiveDate) -> Result<ResultadoWord, String> {
     generar_word_interno(proyectos, dir, fecha, FormatoWord::PorTribunal, None)
 }
 
-/// Genera proyectos Word según el formato elegido: uno por proyecto o uno por tribunal.
+/// Genera proyectos Word según el formato elegido: uno por proyecto o uno por tribunal. CA1/D09: un proyecto con una
+/// marca `{{…}}` sin sustituir o sin NOMENCLATURA no se genera; se informa en `bloqueados` (los índices de
+/// `archivos` siguen siendo los de `proyectos`).
 pub fn generar_word_formato(proyectos: &[Proyecto], dir: &Path, fecha: NaiveDate, formato: FormatoWord) -> Result<ResultadoWord, String> {
-    generar_word_interno(proyectos, dir, fecha, formato, None)
+    let mut bloqueados = Vec::new();
+    let mut aptos = proyectos.to_vec();
+    for p in aptos.iter_mut().filter(|p| p.incluir) {
+        if let Some(motivo) = proyecto_bloqueado(p) {
+            bloqueados.push(motivo);
+            p.incluir = false;
+        }
+    }
+    if !bloqueados.is_empty() && !aptos.iter().any(|p| p.incluir) {
+        return Err(format!("No se generó ningún proyecto: {}", bloqueados.join(" ")));
+    }
+    let mut res = generar_word_interno(&aptos, dir, fecha, formato, None)?;
+    res.bloqueados = bloqueados;
+    Ok(res)
 }
 
 /// Un .docx por proyecto, con la matriz institucional exacta de su tribunal y tipo, en una carpeta nueva.
+#[cfg(test)]
 pub fn generar_word(proyectos: &[Proyecto], dir: &Path, fecha: NaiveDate) -> Result<PathBuf, String> {
     generar_word_interno(proyectos, dir, fecha, FormatoWord::PorProyecto, None).map(|r| r.carpeta)
 }
@@ -2221,6 +2399,167 @@ pub fn escribir_xlsx(hojas: &[(&str, Vec<String>, Vec<Vec<String>>)], path: &Pat
 #[cfg(test)]
 mod pruebas_word {
     use super::*;
+
+    /// T11 (U07, D16): las cuatro opciones sobre las plantillas de fábrica con «Buen día:»; una plantilla propia sin
+    /// esa línea queda intacta; nunca se duplica «Junto con saludar».
+    #[test]
+    fn t11_saludo_por_lote_en_las_plantillas() {
+        use crate::config::Saludo;
+        let cfg = Config::default();
+        let fabrica: Vec<&String> = cfg.plantillas.values().map(|t| &t.cuerpo).filter(|c| c.starts_with("Buen día:\n")).collect();
+        // El plan contó 7 en config.rs; el informativo por pestaña genera tres, así que son 9.
+        assert_eq!(fabrica.len(), 9, "nueve plantillas de fábrica con «Buen día:»");
+        for cuerpo in fabrica {
+            assert_eq!(aplicar_saludo(cuerpo, Saludo::MantenerPlantilla), *cuerpo);
+            for (saludo, inicio) in [(Saludo::BuenosDias, "Buenos días:\n\nJunto con saludar"), (Saludo::BuenasTardes, "Buenas tardes:\n\nJunto con saludar"), (Saludo::Neutro, "Junto con saludar")] {
+                let texto = aplicar_saludo(cuerpo, saludo);
+                assert!(texto.starts_with(inicio), "{saludo:?}: {texto}");
+                assert_eq!(texto.matches("Junto con saludar").count(), 1, "{saludo:?}");
+                assert!(!texto.contains("Buen día:"), "{saludo:?}");
+                assert_eq!(texto.trim_start().lines().last(), cuerpo.lines().last(), "el cierre no cambia");
+            }
+        }
+        let propia = "Estimado programa:\n\nJunto con saludar, se remite la nómina.\n\nAtentamente,";
+        for saludo in Saludo::TODOS {
+            assert_eq!(aplicar_saludo(propia, saludo), propia, "una plantilla sin saludo inicial no cambia ({saludo:?})");
+        }
+        // Lo que se aplica una vez se puede volver a cambiar (re-render de un borrador sin guardar ya editado).
+        let tardes = aplicar_saludo(fabrica_primera(&cfg), Saludo::BuenasTardes);
+        assert!(aplicar_saludo(&tardes, Saludo::BuenosDias).starts_with("Buenos días:\n"));
+    }
+
+    fn fabrica_primera(cfg: &Config) -> &str {
+        cfg.plantillas.values().map(|t| t.cuerpo.as_str()).find(|c| c.starts_with("Buen día:")).unwrap()
+    }
+
+    fn caso_nomencl(filas: Vec<Registro>) -> Trabajo {
+        Trabajo { cols: HashMap::from([("rit", 0), ("tribunal", 1)]), registros: filas, ..Default::default() }
+    }
+
+    fn fila(i: usize, rit: &str, acciones: Vec<&'static str>, propuesta: &str) -> Registro {
+        Registro {
+            fila_excel: i,
+            values: vec![Cell::Text(rit.into()), Cell::Text("LAJA".into())],
+            acciones,
+            resolucion: "auto".into(),
+            propuesta: propuesta.into(),
+            ..Default::default()
+        }
+    }
+
+    /// T08 (U05, D08, D09, H09, CA1): nomenclatura por fila, sin contaminación de hermanas, una parte por nomenclatura,
+    /// recálculo al cambiar el tipo y ninguna marca `{{` en lo que se genera.
+    #[test]
+    fn t08_nomenclatura_por_fila_y_salvaguardas() {
+        // Plantillas propias del perfil (con prioridad sobre las empaquetadas) aisladas de las del usuario.
+        let (_candado, _perfil) = crate::prueba_entorno::perfil_aislado();
+        // Eventos del motor sin texto que nombre la nomenclatura.
+        let mut finalizada = fila(2, "X-1-2099", vec!["NOMENCL"], "");
+        finalizada.eventos.push("HISTORIA.P_FINALIZADA".into());
+        assert_eq!(nomenclatura_de(&finalizada).as_deref(), Some(NOMENCLATURA_EGRESO));
+        let mut c10 = fila(2, "X-1-2099", vec!["NOMENCL"], "");
+        c10.eventos.push("HISTORIA.C10_ESCRITO".into());
+        assert_eq!(nomenclatura_de(&c10).as_deref(), Some(NOMENCLATURA_INFORME));
+        // La edición humana entrecomillada prevalece (prueba existente de `trabajo.rs`).
+        c10.editada = Some("Aplicar nomenclatura “Ingreso informe de diagnóstico”.".into());
+        assert_eq!(nomenclatura_de(&c10).as_deref(), Some("Ingreso informe de diagnóstico"));
+        // CT-07: la propuesta reiterada ya no nombra la nomenclatura; se toma del texto original del aviso.
+        let mut reiterada = fila(2, "X-1-2099", vec!["NOMENCL"], "Persona: se reitera la sugerencia formulada en la observación del 1 de octubre de 2099.");
+        reiterada.avisos.push("CT-07: la observación propuesta repetía la del 01/10/2099; se consigna la reiteración. Texto propuesto originalmente: se remite proyecto que aplica nomenclatura 'Ingreso Efectivo Ficticio' a fin de regularizar.".into());
+        assert_eq!(nomenclatura_de(&reiterada).as_deref(), Some("Ingreso Efectivo Ficticio"));
+
+        // H09: una hermana del mismo RIT con «egreso» en su texto no da nombre al proyecto de otra persona.
+        let w = caso_nomencl(vec![
+            fila(2, "X-1-2099", vec!["NOMENCL"], "Sin texto que nombre la nomenclatura."),
+            fila(3, "X-1-2099", vec!["PC_IE"], "Se informa egreso del programa de otra persona."),
+        ]);
+        let proyectos = preparar_proyectos(&w, &Config::default(), false);
+        let nomencl = proyectos.iter().find(|p| p.tipo == "NOMENCL").unwrap();
+        assert_eq!(nomencl.vars["NOMENCLATURA"], "", "no se toma el texto de la hermana");
+        assert_eq!(nomencl.registros, [0, 1], "la hermana sigue vinculada como hoy");
+        assert!(proyecto_bloqueado(nomencl).is_some_and(|m| m.contains("falta la NOMENCLATURA")));
+
+        // D09: dos nomenclaturas en el mismo RIT ⇒ dos proyectos, cada uno con las filas hermanas del caso.
+        let w = caso_nomencl(vec![
+            fila(2, "X-1-2099", vec!["NOMENCL"], "Se aplica nomenclatura «Ingreso Efectivo»."),
+            fila(3, "X-1-2099", vec!["NOMENCL"], "Se aplica nomenclatura «Egreso de servicio protección especializada y otras redes»."),
+            fila(4, "X-1-2099", vec!["PC_IE"], "Hermana."),
+        ]);
+        let mut partes: Vec<(String, Vec<usize>)> = preparar_proyectos(&w, &Config::default(), false)
+            .into_iter()
+            .filter(|p| p.tipo == "NOMENCL")
+            .map(|p| (p.vars["NOMENCLATURA"].clone(), p.registros))
+            .collect();
+        partes.sort();
+        assert_eq!(partes, [(NOMENCLATURA_EGRESO.to_string(), vec![1, 2]), ("Ingreso Efectivo".to_string(), vec![0, 2])]);
+
+        // Cambio de tipo PC_IE → NOMENCL: la NOMENCLATURA se recalcula; lo editado que sigue aplicando se conserva.
+        let mut pc = preparar_proyectos(&w, &Config::default(), false).into_iter().find(|p| p.tipo == "PC_IE").unwrap();
+        pc.vars.insert("PERSONAS".into(), "personas editadas".into());
+        pc.vars.insert("FECHA".into(), "fecha editada".into());
+        pc.registros = vec![0];
+        pc.tipo = "NOMENCL".into();
+        recalcular_por_tipo(&w, &mut pc, "PC_IE");
+        assert_eq!((pc.vars["NOMENCLATURA"].as_str(), pc.vars["PERSONAS"].as_str()), ("Ingreso Efectivo", "personas editadas"));
+        assert_ne!(pc.vars["FECHA"], "fecha editada", "Laja no usa {{{{FECHA}}}}: se recalcula");
+
+        // CA1: un proyecto de una sesión antigua sin la clave NOMENCLATURA se completa y nunca deja `{{`.
+        let mut antiguo = pc.clone();
+        antiguo.vars.remove("NOMENCLATURA");
+        assert!(proyecto_bloqueado(&antiguo).is_some(), "sin la clave queda una marca sin sustituir");
+        completar_claves(&mut antiguo);
+        assert!(!texto_proyecto(&antiguo).iter().any(|t| t.contains("{{")));
+        assert!(proyecto_bloqueado(&antiguo).is_some_and(|m| m.contains("NOMENCLATURA")));
+        assert!(proyecto_bloqueado(&pc).is_none());
+        assert!(!texto_proyecto(&pc).iter().any(|t| t.contains("{{")));
+        // La generación del producto omite el bloqueado e informa el motivo; el docx generado no lleva `{{`.
+        let dir = std::env::temp_dir().join(format!("flow_t08_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for formato in [FormatoWord::PorProyecto, FormatoWord::PorTribunal] {
+            let r = generar_word_formato(&[pc.clone(), antiguo.clone()], &dir, NaiveDate::from_ymd_opt(2099, 12, 22).unwrap(), formato).unwrap();
+            assert_eq!(r.bloqueados.len(), 1, "{:?}", r.bloqueados);
+            assert_eq!(r.archivos.iter().map(|(_, i)| i.clone()).collect::<Vec<_>>(), [vec![0]]);
+            for (ruta, _) in &r.archivos {
+                let mut z = zip::ZipArchive::new(std::fs::File::open(ruta).unwrap()).unwrap();
+                let mut xml = String::new();
+                std::io::Read::read_to_string(&mut z.by_name("word/document.xml").unwrap(), &mut xml).unwrap();
+                assert!(!xml.contains("{{") && xml.contains("Ingreso Efectivo"));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        // H29: un cambio del motor que altera los tipos efectivos o la nomenclatura deja el proyecto desactualizado.
+        let mut w = w;
+        let mut sellado = preparar_proyectos(&w, &Config::default(), false).into_iter().find(|p| p.tipo == "NOMENCL").unwrap();
+        crate::preparados::sellar_proyecto(&w, &Config::default(), &mut sellado);
+        assert!(!crate::preparados::proyecto_obsoleto(&w, &Config::default(), &sellado));
+        w.registros[sellado.registros[0]].acciones = vec!["NOMENCL", "PC_INFO"];
+        assert!(crate::preparados::proyecto_obsoleto(&w, &Config::default(), &sellado));
+    }
+
+    /// T10 (U02): la fecha masiva cambia {{FECHA}} solo en los incluidos, avisa los de Laja y sobrevive a «Preparar»
+    /// de nuevo y a la sesión.
+    #[test]
+    fn t10_fecha_masiva_de_los_proyectos() {
+        let (_candado, _perfil) = crate::prueba_entorno::perfil_aislado();
+        let d = NaiveDate::from_ymd_opt(2026, 12, 22).unwrap();
+        let mut ps = vec![proyecto("MULCHEN", "PC_IE", false), proyecto("LAJA", "PC_INFO", false), proyecto("TOME", "NOMENCL", false)];
+        ps[2].incluir = false;
+        let antes = ps[2].vars["FECHA"].clone();
+        assert_eq!(aplicar_fecha_masiva(&mut ps, d), (2, 1));
+        assert_eq!(ps[0].vars["FECHA"], "veintidós de diciembre de dos mil veintiséis");
+        assert_eq!(ps[2].vars["FECHA"], antes, "un proyecto no incluido no cambia");
+        assert_eq!(ps[0].vars["RIT"], "P-1-2099", "las demás variables se conservan");
+        // Persistida en Trabajo: «Preparar» de nuevo la usa, y vuelve con la sesión.
+        let mut w = caso_nomencl(vec![fila(2, "X-1-2099", vec!["PC_IE"], "")]);
+        w.preparados.fecha_resoluciones = Some(d);
+        let p = preparar_proyectos(&w, &Config::default(), false).remove(0);
+        assert_eq!(p.vars["FECHA"], "veintidós de diciembre de dos mil veintiséis");
+        let json = serde_json::to_string(&w.preparados).unwrap();
+        let vuelta: crate::preparados::Preparados = serde_json::from_str(&json).unwrap();
+        assert_eq!(vuelta.fecha_resoluciones, Some(d));
+        let antigua: crate::preparados::Preparados = serde_json::from_str(r#"{"borradores":[],"proyectos":[],"recibos":{}}"#).unwrap();
+        assert_eq!(antigua.fecha_resoluciones, None, "una sesión anterior sin la fecha carga y usa hoy");
+    }
 
     #[test]
     fn proyectos_mezclados_precedencia_por_fila_y_evidencia() {
@@ -2326,12 +2665,13 @@ mod pruebas_word {
 
     #[test]
     fn usa_la_matriz_institucional_con_fecha_en_palabras_y_sin_variables_pendientes() {
+        let re_italic = regex::Regex::new(r"<w:i\s*/>").unwrap();
         for (trib, tipo) in [("LAJA", "PC_IE"), ("LAJA", "PC_INFO"), ("LAJA", "NOMENCL"), ("MULCHEN", "PC_IE"), ("MULCHEN", "PC_INFO"), ("TOME", "NOMENCL")] {
             let p = proyecto(trib, tipo, false);
             let xml = documento(&docx_desde_plantilla(&paquete_plantilla(trib, tipo).unwrap(), &p).unwrap());
             assert!(!xml.contains("{{"), "{trib} {tipo}");
             assert!(xml.contains("P-1-2099"), "{trib} {tipo}");
-            assert!(!regex::Regex::new(r"<w:i\s*/>").unwrap().is_match(&xml));
+            assert!(!re_italic.is_match(&xml));
         }
         let texto = texto_proyecto(&proyecto("MULCHEN", "PC_IE", false)).join("\n");
         assert!(texto.contains("catorce de septiembre de dos mil veintiséis"));
@@ -2479,6 +2819,8 @@ mod pruebas_word {
         let re_numpr = Regex::new(r"(?s)<w:numPr\b[^>]*>(.*?)</w:numPr>").unwrap();
         let re_nid = Regex::new(r#"<w:numId\b[^>]*\bw:val="([^"]+)""#).unwrap();
         let re_ilvl = Regex::new(r#"<w:ilvl\b[^>]*\bw:val="([^"]+)""#).unwrap();
+        let re_aid = Regex::new(r#"<w:abstractNumId\b[^>]*\bw:val="(\d+)""#).unwrap();
+        let re_num_fmt = Regex::new(r#"<w:numFmt\b[^>]*\bw:val="([^"]+)""#).unwrap();
         let mut out = Vec::new();
         let mut pendiente_salto = false;
         for m in rp.find_iter(&body) {
@@ -2504,8 +2846,7 @@ mod pruebas_word {
                                     regex::escape(nivel)
                                 );
                                 reinicia = Regex::new(&pat_ov).unwrap().is_match(&num_bloque);
-                                if let Some(aid) = Regex::new(r#"<w:abstractNumId\b[^>]*\bw:val="(\d+)""#)
-                                    .unwrap()
+                                if let Some(aid) = re_aid
                                     .captures(&num_bloque)
                                     .and_then(|c| c[1].parse::<u32>().ok())
                                 {
@@ -2515,8 +2856,7 @@ mod pruebas_word {
                                             regex::escape(nivel)
                                         );
                                         if let Some(cap_l) = Regex::new(&pat_lvl).unwrap().captures(&anum) {
-                                            num_fmt = Regex::new(r#"<w:numFmt\b[^>]*\bw:val="([^"]+)""#)
-                                                .unwrap()
+                                            num_fmt = re_num_fmt
                                                 .captures(&cap_l[1])
                                                 .map(|c| c[1].to_string());
                                         }
@@ -2546,7 +2886,16 @@ mod pruebas_word {
         }
     }
 
+    /// Diferencias declaradas frente a la referencia Python (tipo de proyecto, variable). Solo se ajusta ese valor en el
+    /// texto esperado; cualquier otra diferencia sigue fallando.
+    /// - U06 (decisión del propietario, 16-dic-2026): `FECHA_RESOLUCION` del cuerpo PC_IE (no Laja) en números.
+    const DIVERGENCIAS_WORD: &[(&str, &str)] = &[("PC_IE", "FECHA_RESOLUCION")];
+
     fn comparar_word_tribunal(datos: &serde_json::Value, caso: &serde_json::Value) -> Vec<String> {
+        comparar_word_tribunal_con(datos, caso, DIVERGENCIAS_WORD)
+    }
+
+    fn comparar_word_tribunal_con(datos: &serde_json::Value, caso: &serde_json::Value, divergencias: &[(&str, &str)]) -> Vec<String> {
         use crate::motor::Mode;
         let mut diffs = Vec::new();
         let cfg = Config::default();
@@ -2583,6 +2932,25 @@ mod pruebas_word {
             }
         }
         let ps = preparar_proyectos(&w, &cfg, false);
+        // Valor que Python escribe (en palabras) → valor de Rust, para cada divergencia declarada.
+        let mut reemplazos: Vec<(String, String)> = Vec::new();
+        for p in &ps {
+            for (tipo, var) in divergencias {
+                if p.tipo != *tipo || !plantilla_usa(&p.tribunal_clave, tipo, var) || *var != "FECHA_RESOLUCION" {
+                    continue;
+                }
+                let mut python: Vec<String> = Vec::new();
+                for f in p.registros.iter().filter_map(|&i| w.date(&w.registros[i], "resolucion")).map(fecha_en_palabras) {
+                    if !python.contains(&f) {
+                        python.push(f);
+                    }
+                }
+                let (antes, ahora) = (lista_y(&python), p.vars[*var].clone());
+                if !antes.is_empty() && antes != ahora {
+                    reemplazos.push((antes, ahora));
+                }
+            }
+        }
 
         let tmp = nueva_ruta_temporal("word_trib_oraculo");
         let dir_plantillas = tmp.join("plantillas");
@@ -2663,7 +3031,7 @@ mod pruebas_word {
                 .unwrap()
                 .iter()
                 .map(|v| ParrafoInspeccion {
-                    texto: v["texto"].as_str().unwrap().to_string(),
+                    texto: reemplazos.iter().fold(v["texto"].as_str().unwrap().to_string(), |t, (a, b)| t.replace(a, b)),
                     salto: v["salto"].as_bool().unwrap(),
                     num_id: v["num_id"].as_str().map(str::to_string),
                     ilvl: v["ilvl"].as_str().map(str::to_string),
@@ -2677,6 +3045,28 @@ mod pruebas_word {
         }
         let _ = std::fs::remove_dir_all(&tmp);
         diffs
+    }
+
+    /// T09 (U06): la divergencia declarada existe y es acotada. Sin la lista, el oráculo Python difiere justo en el
+    /// cuerpo de los casos PC_IE; con la lista coincide, y una alteración de otro párrafo se sigue detectando.
+    #[test]
+    fn divergencia_fecha_resolucion_explicita_y_acotada() {
+        let datos: serde_json::Value = serde_json::from_str(include_str!("../tests/datos/word_tribunal.json")).unwrap();
+        let hoy: NaiveDate = datos["hoy"].as_str().unwrap().parse().unwrap();
+        crate::util::HOY_FIJO.with(|c| c.set(Some(hoy)));
+        let casos = datos["casos"].as_array().unwrap();
+        let con_fecha: Vec<&serde_json::Value> = casos.iter().filter(|c| !comparar_word_tribunal_con(&datos, c, &[]).is_empty()).collect();
+        assert!(!con_fecha.is_empty(), "U06 debe cambiar al menos un caso PC_IE del oráculo");
+        for caso in &con_fecha {
+            let d = comparar_word_tribunal_con(&datos, caso, &[]);
+            assert!(d.iter().all(|x| x.contains("cuerpo distinto")), "{d:?}");
+            assert!(comparar_word_tribunal(&datos, caso).is_empty());
+        }
+        let mut alterado = (*con_fecha[0]).clone();
+        let trib = alterado["por_tribunal"].as_object().unwrap().keys().next().unwrap().clone();
+        alterado["por_tribunal"][&trib]["parrafos"][1]["texto"] = serde_json::json!("Párrafo alterado");
+        assert!(!comparar_word_tribunal(&datos, &alterado).is_empty(), "la lista de divergencias no oculta otras diferencias");
+        assert_eq!(crate::util::fecha_es(NaiveDate::from_ymd_opt(2026, 12, 22).unwrap()), "22 de diciembre de 2026");
     }
 
     #[test]
@@ -2868,13 +3258,15 @@ mod cotejo_correos {
     }
 
     fn configuracion(datos: &Value, caso: &Value) -> Config {
-        let mut cfg = Config::default();
-        cfg.contactos = datos["contactos"].as_object().unwrap().iter().map(|(k, v)| (k.clone(), texto(v))).collect();
+        let mut cfg = Config {
+            contactos: datos["contactos"].as_object().unwrap().iter().map(|(k, v)| (k.clone(), texto(v))).collect(),
+            firma: if caso["firma"].as_bool().unwrap() { texto(&datos["firma"]) } else { String::new() },
+            cc_adicional: if caso["cc_adicional"].as_bool().unwrap() { texto(&datos["cc_adicional"]) } else { String::new() },
+            ..Config::default()
+        };
         for (k, v) in datos["tribunales"].as_object().unwrap() {
             cfg.tribunales.get_mut(k).unwrap().para = texto(v);
         }
-        cfg.firma = if caso["firma"].as_bool().unwrap() { texto(&datos["firma"]) } else { String::new() };
-        cfg.cc_adicional = if caso["cc_adicional"].as_bool().unwrap() { texto(&datos["cc_adicional"]) } else { String::new() };
         cfg
     }
 
