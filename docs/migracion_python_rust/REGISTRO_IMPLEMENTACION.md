@@ -625,3 +625,4 @@ E-R3 · Meta 4: contraste ampliado (`92ab9c1`, CI Windows verde, run 45656558813
 - Pendientes §6 corte propuesto, §12 candidatos a Migrantes, §13 Y en ESPERA (REVISAR), §14 L en femenino y sexo en L.
 - `BLOQUEADO`: §9 Q (historia residencial) y §15 orden de altas (guion de Excel). Medición: usuario.
 - Pruebas: Residencia completa en verde (`brecha_…` ampliada, nacionalidad y corte); `probar_app.sh todo` 174 + 190 + 1.
+- CI en verde sobre `f2329b5`: Flow Rust `entrega=true` 50088625270 y Residencia 50088629107; `.exe` en el artefacto `Flow_Rust_Windows_exe`.
