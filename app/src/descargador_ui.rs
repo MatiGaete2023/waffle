@@ -1,5 +1,6 @@
 mod piloto;
 
+use crate::iconos::Icono;
 use crate::descargador_resultados_ui::Resultados;
 use crate::theme::{self, Pal};
 use crate::util::parse_date_text;
@@ -508,7 +509,7 @@ impl Flujo {
                 if self.por_hoja {
                     ui.label(format!("{} hojas / {} paquetes previstos", lote.pestanas.len(), lote.pestanas.len()));
                 }
-                let boton = ui.add_enabled_ui(puede, |ui| theme::primary(ui, p, "Consultar y crear paquete")).inner;
+                let boton = ui.add_enabled_ui(puede, |ui| theme::boton(ui, p, Icono::Paquete, "Consultar y crear paquete", theme::Estilo::Primario)).inner;
                 if boton.clicked() {
                     if let (Some(conexion), Some(plan), Some(catalogo)) = (conexion.clone(), plan.cloned(), catalogo) {
                         let alcance = LoteBitacoras {
@@ -584,7 +585,7 @@ impl Flujo {
                         .color(if parcial { p.amber } else { p.green }),
                     );
                     if let Some(ruta) = r["path"].as_str().map(PathBuf::from) {
-                        if theme::primary(ui, p, "Abrir en Trabajo").clicked() {
+                        if theme::boton(ui, p, Icono::Revisar, "Abrir en Trabajo", theme::Estilo::Primario).clicked() {
                             self.abrir_en_trabajo = Some(ruta.clone());
                         }
                         if ui.button("Abrir en Residencia").clicked() {
@@ -617,7 +618,7 @@ impl Flujo {
             cierre_bitacoras(ui, p, r);
             ui.horizontal_wrapped(|ui| {
                 if let Some(ruta) = r["path"].as_str().map(PathBuf::from) {
-                    if theme::primary(ui, p, "Abrir en Trabajo").clicked() {
+                    if theme::boton(ui, p, Icono::Revisar, "Abrir en Trabajo", theme::Estilo::Primario).clicked() {
                         self.abrir_en_trabajo = Some(ruta.clone());
                     }
                     if ui.button("Abrir en Residencia").clicked() {
@@ -1059,7 +1060,7 @@ impl Contexto {
             }
             ui.horizontal_wrapped(|ui| {
                 if let Some(ruta) = r["path"].as_str().map(PathBuf::from) {
-                    if theme::primary(ui, p, "Abrir en Trabajo").on_hover_text("Abre este paquete en Trabajo para analizarlo y exportar su Excel").clicked() {
+                    if theme::boton(ui, p, Icono::Revisar, "Abrir en Trabajo", theme::Estilo::Primario).on_hover_text("Abre este paquete en Trabajo para analizarlo y exportar su Excel").clicked() {
                         self.abrir_en_trabajo = Some(ruta.clone());
                     }
                     if ui.button("Abrir en Residencia").clicked() {
@@ -1395,7 +1396,7 @@ impl Ejecucion {
                 ui.label(&self.estado);
             } else {
                 let listo = impedimento.is_none();
-                let boton = ui.add_enabled_ui(listo, |ui| theme::primary(ui, p, "Descargar lote")).inner;
+                let boton = ui.add_enabled_ui(listo, |ui| theme::boton(ui, p, Icono::Descargar, "Descargar lote", theme::Estilo::Primario)).inner;
                 if boton.clicked() {
                     if let (Some(puente), Some(conexion), Some(plan)) = (puente.clone(), conexion.clone(), plan) {
                         self.iniciar(ui.ctx(), puente, conexion, edicion, catalogo.clone(), plan.clone());
@@ -1789,7 +1790,7 @@ impl Descargador {
             ui.label(RichText::new("Descargador").size(22.0).strong().color(p.text));
             theme::status_pill(ui, if chrome_ok { p.green } else { p.gray }, chrome_lbl, p, p.dark);
             if let Some(act) = self.activo_barra() {
-                theme::shield_badge(ui, p.accent, &format!("⏳ {act}"), p.dark);
+                theme::shield_badge(ui, p.accent, Icono::Reloj, act, p.dark);
             }
         });
         ui.label(
@@ -2265,7 +2266,7 @@ impl Descargador {
                             .color(p.muted)
                             .size(12.5),
                     );
-                    if theme::primary(ui, p, "Validar perfil").clicked() {
+                    if theme::boton(ui, p, Icono::Usuario, "Validar perfil", theme::Estilo::Primario).clicked() {
                         match catalogo.preparar(self.edicion, &self.seleccion) {
                             Ok(perfil) => {
                                 self.perfil = Some(perfil);
@@ -2434,7 +2435,7 @@ fn mostrar_lote(
     }
     if cambio { *plan = None; }
     ui.add_space(6.0);
-    if theme::primary(ui, p, "Preparar lote").clicked() {
+    if theme::boton(ui, p, Icono::Paquete, "Preparar lote", theme::Estilo::Primario).clicked() {
         *plan = Some(plan_desde_campos(catalogo, edicion, lote, desde, hasta, *todas));
         descartar_pendientes = true;
     }

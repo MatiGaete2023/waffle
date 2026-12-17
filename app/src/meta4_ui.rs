@@ -2,6 +2,7 @@
 //! desde un `Registros.xlsx` revisado. Solo lee carpetas locales; cada ejecución crea una carpeta nueva y no modifica
 //! los lotes ni los libros de origen. Equivale a `META4_Bitacoras/Meta4.py`.
 
+use crate::iconos::Icono;
 use crate::theme::{self, Pal};
 use chrono::NaiveDate;
 use egui::{RichText, Ui};
@@ -335,7 +336,7 @@ impl Meta4Vista {
         let ctx = ui.ctx().clone();
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Meta 4 · registros y bitácoras").size(22.0).strong().color(p.text));
-            theme::shield_badge(ui, p.green, "🛡 Solo lectura local · Carpeta nueva en cada ejecución", p.dark);
+            theme::shield_badge(ui, p.green, Icono::Escudo, "Solo lectura local · Carpeta nueva en cada ejecución", p.dark);
         });
         ui.label(
             RichText::new("Lee los lotes del Descargador y arma la planilla del mes. No se conecta a SITFA ni a RUS.")
@@ -402,7 +403,7 @@ impl Meta4Vista {
                             }
                         });
                 }
-                if ui.add_enabled(!self.ocupado, egui::Button::new("↻")).on_hover_text("Actualizar lista de lotes recientes").clicked() {
+                if ui.add_enabled_ui(!self.ocupado, |ui| theme::boton_icono(ui, p, Icono::Recargar, "Actualizar lista de lotes recientes")).inner.clicked() {
                     refrescar_recientes = true;
                 }
                 if refrescar_recientes {
@@ -424,9 +425,9 @@ impl Meta4Vista {
                 theme::seccion(ui, p, "Alcance de ingresos acreditado del lote (Descargador)");
                 if !self.lotes.is_empty() {
                     if sin_acreditar(&self.alcance_ingresos) {
-                        theme::shield_badge(ui, p.amber, "⚠ Sin acreditar", p.dark);
+                        theme::shield_badge(ui, p.amber, Icono::Alerta, "Sin acreditar", p.dark);
                     } else {
-                        theme::shield_badge(ui, p.green, "✔ Alcance acreditado", p.dark);
+                        theme::shield_badge(ui, p.green, Icono::Visto, "Alcance acreditado", p.dark);
                     }
                 }
             });
@@ -529,7 +530,7 @@ impl Meta4Vista {
             });
             ui.horizontal_wrapped(|ui| {
                 let listo = !self.ocupado && !self.lotes.is_empty() && (!sin_acreditar(&self.alcance_ingresos) || self.aceptar_sin_acreditar);
-                if ui.add_enabled_ui(listo, |ui| theme::primary(ui, p, "Generar Meta 4")).inner.clicked() {
+                if ui.add_enabled_ui(listo, |ui| theme::boton(ui, p, Icono::Meta4, "Generar Meta 4", theme::Estilo::Primario)).inner.clicked() {
                     self.lanzar_generar(&ctx);
                 }
                 if ui.add_enabled(!self.ocupado, egui::Button::new("Regenerar desde Registros revisado…")).clicked() {

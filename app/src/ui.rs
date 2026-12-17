@@ -1,5 +1,6 @@
 //! Ventana principal: navegación lateral y las pantallas del Asistente y del Anonimizador.
 
+use crate::iconos::Icono;
 use crate::anon;
 use crate::config::{self, Config, CC_OBLIGATORIO, UMBRALES};
 use crate::motor::Mode;
@@ -28,18 +29,20 @@ pub enum Vista {
     Ajustes,
 }
 
-pub(crate) const VISTAS: [(Vista, &str, &str); 10] = [
-    (Vista::Descargador, "↓", "Descargador"),
-    (Vista::Meta4, "📅", "Meta 4"),
+/// Vistas en el orden del riel (decisión del usuario, 17-12-2026): Ctrl+1…9 siguen este orden.
+/// Las cinco primeras son las estaciones de la jornada; Anonimizador (10.ª) se abre con Ctrl+K.
+pub(crate) const VISTAS: [(Vista, Icono, &str); 10] = [
+    (Vista::Descargador, Icono::Descargar, "Descargador"),
+    (Vista::Trabajo, Icono::Revisar, "Trabajo"),
+    (Vista::Correos, Icono::Comunicar, "Correos"),
+    (Vista::Resoluciones, Icono::Resolver, "Resoluciones"),
+    (Vista::Resultados, Icono::Cerrar, "Resultados"),
+    (Vista::Meta4, Icono::Meta4, "Meta 4"),
     // U11: Residencia junto a Meta 4 (ambas parten de paquetes del Descargador).
-    (Vista::Residencia, "⌂", "Residencia"),
-    (Vista::Trabajo, "📋", "Trabajo"),
-    (Vista::Correos, "✉", "Correos"),
-    (Vista::Resoluciones, "⚖", "Resoluciones"),
-    (Vista::Resultados, "📊", "Resultados"),
-    (Vista::Contactos, "👥", "Contactos"),
-    (Vista::Anonimizador, "🛡", "Anonimizador"),
-    (Vista::Ajustes, "⚙", "Ajustes"),
+    (Vista::Residencia, Icono::Residencia, "Residencia"),
+    (Vista::Contactos, Icono::Contactos, "Contactos"),
+    (Vista::Ajustes, Icono::Ajustes, "Ajustes"),
+    (Vista::Anonimizador, Icono::Anonimizador, "Anonimizador"),
 ];
 
 pub struct Producto {
@@ -1535,28 +1538,30 @@ impl App {
             Autodiagnostico,
             AbrirFila(usize),
         }
-        let mut items: Vec<(String, String, AccionPaleta)> = Vec::new();
-        for (v, icon, label) in VISTAS {
-            items.push((format!("{icon}  Ir a {label}"), "Vista".into(), AccionPaleta::IrVista(v)));
+        let mut items: Vec<(Icono, String, String, AccionPaleta)> = Vec::new();
+        for (i, (v, ico, label)) in VISTAS.iter().enumerate() {
+            let atajo = if i < 9 { format!("Ctrl+{}", i + 1) } else { "Vista".into() };
+            items.push((*ico, format!("Ir a {label}"), atajo, AccionPaleta::IrVista(*v)));
         }
-        items.push(("📂  Abrir Excel o ZIP…".into(), "Ctrl+O".into(), AccionPaleta::AbrirArchivo));
+        items.push((Icono::Abrir, "Abrir Excel o ZIP…".into(), "Ctrl+O".into(), AccionPaleta::AbrirArchivo));
         if self.work.is_some() {
-            items.push(("💾  Guardar observaciones en Excel".into(), "Ctrl+S".into(), AccionPaleta::GuardarExcel));
+            items.push((Icono::Guardar, "Guardar observaciones en Excel".into(), "Ctrl+S".into(), AccionPaleta::GuardarExcel));
         }
         if self.work.as_ref().is_some_and(|w| w.paquete.is_some()) {
-            items.push(("🧾  Revisión de bitácoras…".into(), "Paquete".into(), AccionPaleta::RevisionBitacoras));
+            items.push((Icono::Bitacora, "Revisión de bitácoras…".into(), "Paquete".into(), AccionPaleta::RevisionBitacoras));
         }
         items.push((
-            if self.cfg.tema_oscuro { "☀  Cambiar a tema claro" } else { "🌙  Cambiar a tema oscuro" }.into(),
+            if self.cfg.tema_oscuro { Icono::Sol } else { Icono::Luna },
+            if self.cfg.tema_oscuro { "Cambiar a tema claro" } else { "Cambiar a tema oscuro" }.into(),
             "Apariencia".into(),
             AccionPaleta::CambiarTema,
         ));
-        items.push(("🩺  Ejecutar autodiagnóstico".into(), "Ajustes".into(), AccionPaleta::Autodiagnostico));
+        items.push((Icono::Info, "Ejecutar autodiagnóstico".into(), "Ajustes".into(), AccionPaleta::Autodiagnostico));
 
         let q = clave(&self.paleta_query);
-        let mut filtrados: Vec<(String, String, AccionPaleta)> = items
+        let mut filtrados: Vec<(Icono, String, String, AccionPaleta)> = items
             .into_iter()
-            .filter(|(t, c, _)| q.is_empty() || clave(t).contains(&q) || clave(c).contains(&q))
+            .filter(|(_, t, c, _)| q.is_empty() || clave(t).contains(&q) || clave(c).contains(&q))
             .collect();
         if !q.is_empty() {
             if let Some(w) = &self.work {
@@ -1565,7 +1570,8 @@ impl App {
                     let nombre = limpiar_nombre(&w.value(r, "nombre"));
                     if clave(&rit).contains(&q) || clave(&nombre).contains(&q) {
                         filtrados.push((
-                            format!("⚖  {rit} · {nombre}"),
+                            Icono::Tribunal,
+                            format!("{rit} · {nombre}"),
                             w.tribunal_clave(r),
                             AccionPaleta::AbrirFila(idx),
                         ));
@@ -1587,7 +1593,7 @@ impl App {
         }
         let mut ejecutar: Option<AccionPaleta> = None;
         if ctx.input(|i| i.key_pressed(Key::Enter)) {
-            if let Some((_, _, acc)) = filtrados.get(self.paleta_sel) {
+            if let Some((_, _, _, acc)) = filtrados.get(self.paleta_sel) {
                 ejecutar = Some(acc.clone());
             }
         }
@@ -1609,7 +1615,7 @@ impl App {
                     .show(ui, |ui| {
                         ui.set_width(540.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("⌘").size(15.0).color(p.accent).strong());
+                            crate::iconos::icono(ui, Icono::Buscar, 18.0, p.accent);
                             let resp = ui.add(
                                 egui::TextEdit::singleline(&mut self.paleta_query)
                                     .id_source("paleta_buscador")
@@ -1625,7 +1631,7 @@ impl App {
                             ui.label(RichText::new("Sin coincidencias.").color(p.muted).size(12.5));
                         } else {
                             egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                                for (i, (titulo, tag, acc)) in filtrados.iter().enumerate() {
+                                for (i, (ico, titulo, tag, acc)) in filtrados.iter().enumerate() {
                                     let activo = i == self.paleta_sel;
                                     let fill = if activo { p.accent_soft } else { Color32::TRANSPARENT };
                                     let mut lbl_clicked = false;
@@ -1637,6 +1643,7 @@ impl App {
                                         .show(ui, |ui| {
                                             ui.set_width(ui.available_width());
                                             ui.horizontal(|ui| {
+                                                crate::iconos::icono(ui, *ico, 17.0, if activo { p.accent } else { p.muted });
                                                 let lbl = ui.add(
                                                     egui::Label::new(
                                                         RichText::new(titulo)
@@ -1648,7 +1655,11 @@ impl App {
                                                 lbl_clicked = lbl.clicked();
                                                 lbl_hovered = lbl.hovered();
                                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                    ui.label(RichText::new(tag).color(p.muted).size(11.5));
+                                                    if tag.starts_with("Ctrl+") {
+                                                        theme::keycap(ui, p, tag);
+                                                    } else {
+                                                        ui.label(RichText::new(tag).color(p.muted).size(11.5));
+                                                    }
                                                 });
                                             });
                                         });
@@ -1732,7 +1743,7 @@ impl App {
                 });
                 ui.add_space(10.0);
                 let cmd_btn = egui::Button::new(
-                    RichText::new("🔍  Ir rápido…     Ctrl+K").size(12.0).color(p.muted),
+                    RichText::new("Ir rápido…     Ctrl+K").size(12.0).color(p.muted),
                 )
                 .fill(p.card)
                 .stroke(egui::Stroke::new(1.0_f32, p.border))
@@ -1778,7 +1789,7 @@ impl App {
                     let r = frame.show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(icon).size(14.5).color(txt_color));
+                            crate::iconos::icono(ui, icon, 17.0, txt_color);
                             ui.label(RichText::new(label).size(13.5).color(txt_color).strong());
                             if !badge.is_empty() {
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1813,14 +1824,10 @@ impl App {
                     ui.add_space(2.0);
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                    theme::shield_badge(ui, p.green, "🛡 Solo lectura · CC fijo", p.dark);
+                    theme::shield_badge(ui, p.green, Icono::Escudo, "Solo lectura · CC fijo", p.dark);
                     ui.add_space(6.0);
-                    let t = if self.cfg.tema_oscuro { "☀  Tema claro" } else { "🌙  Tema oscuro" };
-                    let theme_btn = egui::Button::new(RichText::new(t).size(12.5).color(p.nav_text))
-                        .fill(p.card)
-                        .stroke(egui::Stroke::new(1.0_f32, p.border))
-                        .corner_radius(7);
-                    if ui.add_sized([ui.available_width(), 28.0], theme_btn).clicked() {
+                    let (ico, t) = if self.cfg.tema_oscuro { (Icono::Sol, "Tema claro") } else { (Icono::Luna, "Tema oscuro") };
+                    if theme::boton_tam(ui, p, ico, t, theme::Estilo::Secundario, Some(ui.available_width())).clicked() {
                         self.cfg.tema_oscuro = !self.cfg.tema_oscuro;
                         self.guardar_cfg();
                     }
@@ -1838,10 +1845,10 @@ impl App {
             .frame(egui::Frame::new().fill(p.panel).inner_margin(egui::Margin::symmetric(18, 10)).stroke(egui::Stroke::new(1.0_f32, p.border)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if theme::primary(ui, p, "📂  Abrir Excel o ZIP…").on_hover_text("Ctrl+O · Excel de RUS o paquete CSMP · también puedes arrastrar el archivo").clicked() {
+                    if theme::boton(ui, p, Icono::Abrir, "Abrir Excel o ZIP…", theme::Estilo::Primario).on_hover_text("Ctrl+O · Excel de RUS o paquete CSMP · también puedes arrastrar el archivo").clicked() {
                         self.abrir_dialogo();
                     }
-                    if ui.button("💾  Guardar observaciones").on_hover_text("Ctrl+S · copia del Excel original con la observación de cada fila (requiere Excel)").clicked() {
+                    if theme::boton(ui, p, Icono::Excel, "Guardar observaciones", theme::Estilo::Secundario).on_hover_text("Ctrl+S · copia del Excel original con la observación de cada fila (requiere Excel)").clicked() {
                         self.iniciar_excel(ctx);
                     }
                     ui.separator();
@@ -1872,7 +1879,7 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if let Some(w) = &self.work {
                             ui.label(RichText::new(format!("{} · {} filas", w.nombre, w.registros.len())).color(p.muted).size(12.5));
-                            ui.label(RichText::new("📄").color(p.muted));
+                            crate::iconos::icono(ui, Icono::Excel, 16.0, p.muted);
                         } else {
                             ui.label(RichText::new("Sin archivo abierto").color(p.muted).size(12.5));
                         }
@@ -1904,14 +1911,14 @@ impl App {
                     theme::status_pill(ui, if chrome_ok { p.green } else { p.gray }, chrome_lbl, p, dark);
                     ui.separator();
                     if let Some(err) = error_guardar.as_deref() {
-                        ui.label(RichText::new("⚠ Error al guardar").size(12.0).color(p.red)).on_hover_text(err);
+                        theme::etiqueta(ui, Icono::Alerta, "Error al guardar", p.red, 12.0).on_hover_text(err);
                         if ui.small_button("Reintentar").clicked() {
                             reintentar_guardar = true;
                         }
                     } else if sin_guardar {
                         ui.label(RichText::new("● Cambios sin guardar").size(12.0).color(p.amber));
                     } else {
-                        ui.label(RichText::new("✔ Guardado").size(12.0).color(p.green));
+                        theme::etiqueta(ui, Icono::Visto, "Guardado", p.green, 12.0);
                     }
                     if let Some(estado) = job_activo.as_deref().or(descarga_activa) {
                         ui.separator();
@@ -1961,9 +1968,9 @@ impl App {
                         .show(ui, |ui| {
                             ui.set_max_width(420.0);
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new(if *e { "⚠" } else { "ℹ" }).color(c));
+                                crate::iconos::icono(ui, if *e { Icono::Alerta } else { Icono::Info }, 17.0, c);
                                 ui.label(RichText::new(t).color(p.text).size(13.0));
-                                if ui.small_button("✕").clicked() {
+                                if theme::boton_icono(ui, p, Icono::Quitar, "Cerrar aviso").clicked() {
                                     cerrar = Some(i);
                                 }
                             });
@@ -2074,7 +2081,7 @@ impl App {
                         });
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        deshacer = ui.add_enabled(puede_deshacer, egui::Button::new("↶ Deshacer")).on_hover_text("Ctrl+Z · vuelve atrás la última edición masiva").clicked();
+                        deshacer = ui.add_enabled_ui(puede_deshacer, |ui| theme::boton(ui, p, Icono::Deshacer, "Deshacer", theme::Estilo::Secundario)).inner.on_hover_text("Ctrl+Z · vuelve atrás la última edición masiva").clicked();
                     });
                 });
             });
@@ -2101,11 +2108,11 @@ impl App {
             theme::card(p).show(ui, |ui| {
                 ui.set_max_width(620.0);
                 ui.vertical_centered(|ui| {
-                    ui.label(RichText::new("📋").size(42.0).color(p.accent));
+                    crate::iconos::icono(ui, Icono::Revisar, 44.0, p.accent);
                     ui.label(RichText::new("Abre un Excel de RUS o un paquete CSMP").size(22.0).strong());
                     ui.label(RichText::new("Puedes abrir los .xls de SITFA (también HTML o XML), .xlsx, .xlsm y paquetes ZIP del Descargador. Flow propone observaciones con las reglas de Laja, Mulchén y Tomé.").color(p.muted));
                     ui.add_space(12.0);
-                    if theme::primary(ui, p, "📂  Abrir Excel o ZIP…").clicked() {
+                    if theme::boton(ui, p, Icono::Abrir, "Abrir Excel o ZIP…", theme::Estilo::Primario).clicked() {
                         self.abrir_dialogo();
                     }
                     ui.add_space(14.0);
@@ -2188,7 +2195,7 @@ impl App {
             ui.label(RichText::new(format!("Trabajo · {}", modo.label())).size(20.0).strong().color(p.text));
             ui.label(RichText::new(format!("{ms} ms{}", cruce.map(|c| format!(" · cruce «{c}»")).unwrap_or_default())).color(p.muted).size(12.0));
             if let Some(ref est) = estado {
-                theme::shield_badge(ui, p.accent, &format!("📦 Paquete CSMP · {est}"), dark);
+                theme::shield_badge(ui, p.accent, Icono::Paquete, &format!("Paquete CSMP · {est}"), dark);
                 if ui.button("Revisión de bitácoras…").clicked() {
                     abrir_revision = true;
                 }
@@ -2208,7 +2215,7 @@ impl App {
                 }
             }
             if n_grupos_avisos > 0 {
-                let lbl = format!("⚠ {n_grupos_avisos} panel(es) de avisos");
+                let lbl = format!("{n_grupos_avisos} panel(es) de avisos");
                 let btn = egui::Button::new(RichText::new(lbl).color(p.amber).strong().size(12.0))
                     .fill(if self.avisos_trabajo_abiertos { p.amber.gamma_multiply(0.18) } else { p.card })
                     .stroke(egui::Stroke::new(1.0_f32, p.amber.gamma_multiply(0.5)))
@@ -2353,7 +2360,7 @@ impl App {
         let mut marcar_seleccion: Option<bool> = None;
         ui.horizontal_wrapped(|ui| {
             let foco = ui.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::F)));
-            let r = ui.add(egui::TextEdit::singleline(&mut self.filtro).id_source("filtro_trabajo").hint_text("🔍 Buscar RIT, nombre, RUT, programa u observación (Ctrl+F)").desired_width((ui.available_width() * 0.34).clamp(170.0, 340.0)));
+            let r = ui.add(egui::TextEdit::singleline(&mut self.filtro).id_source("filtro_trabajo").hint_text("Buscar RIT, nombre, RUT, programa u observación (Ctrl+F)").desired_width((ui.available_width() * 0.34).clamp(170.0, 340.0)));
             if foco { r.request_focus(); }
             egui::ComboBox::from_id_salt("ftrib")
                 .selected_text(if self.filtro_trib.is_empty() { "Todos los tribunales".to_string() } else { self.filtro_trib.clone() })
@@ -2365,16 +2372,16 @@ impl App {
                 });
             ui.checkbox(&mut self.solo_marcadas, "Solo filas marcadas");
             ui.separator();
-            if ui.button("☑ Marcar visibles").on_hover_text("Marca todas las filas que muestra el filtro actual").clicked() {
+            if theme::boton(ui, p, Icono::Visto, "Marcar visibles", theme::Estilo::Secundario).on_hover_text("Marca todas las filas que muestra el filtro actual").clicked() {
                 marcar_seleccion = Some(true);
             }
-            if ui.button("☐ Desmarcar todas").clicked() {
+            if theme::boton(ui, p, Icono::Quitar, "Desmarcar todas", theme::Estilo::Secundario).clicked() {
                 marcar_seleccion = Some(false);
             }
-            if ui.button("✔ Marcar visibles como revisadas").clicked() {
+            if theme::boton(ui, p, Icono::Sello, "Marcar visibles como revisadas", theme::Estilo::Secundario).clicked() {
                 marcar_visibles = true;
             }
-            if ui.button("↻ Volver a analizar…").on_hover_text("Descarta ediciones y marcas y aplica las reglas desde cero").clicked() {
+            if theme::boton(ui, p, Icono::Recargar, "Volver a analizar…", theme::Estilo::Secundario).on_hover_text("Descarta ediciones y marcas y aplica las reglas desde cero").clicked() {
                 self.confirmar_reinicio = true;
             }
         });
@@ -2562,10 +2569,10 @@ impl App {
                     });
                     row.col(|ui| {
                         if editada {
-                            ui.label(RichText::new("✎").color(p.amber)).on_hover_text("Editada por ti");
+                            crate::iconos::icono(ui, Icono::Editar, 14.0, p.amber).on_hover_text("Editada por ti");
                         }
                         if n_acc > 0 {
-                            ui.label(RichText::new(format!("✉{n_acc}")).color(p.accent).size(12.0)).on_hover_text("Genera correos o proyectos");
+                            theme::etiqueta(ui, Icono::Comunicar, &n_acc.to_string(), p.accent, 12.0).on_hover_text("Genera correos o proyectos");
                         }
                         let lbl = ui.label(RichText::new(obs).size(12.5));
                         if !obs_full.is_empty() {
@@ -2673,21 +2680,21 @@ impl App {
                 ui.add_space(4.0);
                 let atajo = ui.input_mut(|inp| inp.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Enter)));
                 ui.horizontal_wrapped(|ui| {
-                    let label = if r.revisada { "✔ Revisada" } else { "✔ Marcar revisada" };
+                    let label = if r.revisada { "Revisada" } else { "Marcar revisada" };
                     let b = if r.revisada {
-                        theme::success_button(ui, p, label)
+                        theme::boton(ui, p, Icono::Sello, label, theme::Estilo::Exito)
                     } else {
-                        theme::primary(ui, p, label)
+                        theme::boton(ui, p, Icono::Visto, label, theme::Estilo::Primario)
                     };
                     if b.on_hover_text("Ctrl+Enter (o Espacio en la tabla)").clicked() || atajo {
                         r.revisada = !r.revisada;
                         cambio = true;
                     }
-                    if r.editada.is_some() && ui.button("↺ Restaurar propuesta").clicked() {
+                    if r.editada.is_some() && theme::boton(ui, p, Icono::Deshacer, "Restaurar propuesta", theme::Estilo::Secundario).clicked() {
                         r.editada = None;
                         cambio = true;
                     }
-                    if ui.button("📋 Copiar").on_hover_text("Copia la observación para pegarla en la bitácora de RUS").clicked() {
+                    if theme::boton(ui, p, Icono::Copiar, "Copiar", theme::Estilo::Secundario).on_hover_text("Copia la observación para pegarla en la bitácora de RUS").clicked() {
                         ui.ctx().copy_text(r.observacion().to_string());
                     }
                 });
@@ -2724,16 +2731,16 @@ impl App {
                     theme::seccion(ui, p, "Genera");
                     ui.horizontal_wrapped(|ui| {
                         for a in &r.acciones {
-                            let t = match *a {
-                                "programa_espera" => "✉ Lista de espera",
-                                "programa_vencido" => "✉ Informe pendiente",
-                                "programa_por_vencer" => "✉ Informe por vencer",
-                                "medidas" => "✉ Nómina de medidas",
-                                "PC_IE" => "⚖ PC_IE",
-                                "PC_INFO" => "⚖ PC_INFO",
-                                _ => "⚖ NOMENCL",
+                            let (ico, t) = match *a {
+                                "programa_espera" => (Icono::Comunicar, "Lista de espera"),
+                                "programa_vencido" => (Icono::Comunicar, "Informe pendiente"),
+                                "programa_por_vencer" => (Icono::Comunicar, "Informe por vencer"),
+                                "medidas" => (Icono::Comunicar, "Nómina de medidas"),
+                                "PC_IE" => (Icono::Resolver, "PC_IE"),
+                                "PC_INFO" => (Icono::Resolver, "PC_INFO"),
+                                _ => (Icono::Resolver, "NOMENCL"),
                             };
-                            theme::chip(ui, t, p.accent, dark);
+                            theme::chip_icono(ui, ico, t, p.accent, dark);
                         }
                     });
                 }
@@ -2784,7 +2791,7 @@ impl App {
                     ui.add_space(4.0);
                     theme::seccion(ui, p, "Avisos");
                     for a in &r.avisos {
-                        ui.label(RichText::new(format!("⚠ {a}")).color(p.amber).size(12.5));
+                        theme::etiqueta(ui, Icono::Alerta, a, p.amber, 12.5);
                     }
                     for m in &r.marcas {
                         ui.label(RichText::new(format!("● Nivel {}: {}", m.nivel, m.texto)).color(if m.nivel >= 3 { p.red } else { p.amber }).size(12.5));
@@ -3055,7 +3062,7 @@ impl App {
         let obsoletos_b = self.obsoletos.1.clone();
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Correos").size(22.0).strong().color(p.text));
-            theme::shield_badge(ui, p.green, "🛡 Solo borradores · CC fijo ucc_concepcion@pjud.cl", p.dark);
+            theme::shield_badge(ui, p.green, Icono::Candado, "Solo borradores · CC fijo ucc_concepcion@pjud.cl", p.dark);
         });
         ui.label(RichText::new("Borradores listos para revisar: en Borradores de Outlook o como .eml sin enviar. Nunca se envían.").size(12.8).color(p.muted));
         ui.add_space(4.0);
@@ -3122,7 +3129,7 @@ impl App {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let hay = self.work.is_some();
-                if ui.add_enabled_ui(hay, |ui| theme::primary(ui, p, "✉  Preparar borradores")).inner.clicked() {
+                if ui.add_enabled_ui(hay, |ui| theme::boton(ui, p, Icono::Comunicar, "Preparar borradores", theme::Estilo::Primario)).inner.clicked() {
                     accion = Some("preparar");
                 }
                 let particulares: Vec<(String, String)> = self
@@ -3152,7 +3159,7 @@ impl App {
                 }
                 if !self.borradores.is_empty() {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::primary(ui, p, "💾  Guardar borradores marcados").clicked() {
+                        if theme::boton(ui, p, Icono::Guardar, "Guardar borradores marcados", theme::Estilo::Primario).clicked() {
                             accion = Some("guardar");
                         }
                     });
@@ -3198,7 +3205,7 @@ impl App {
             if ui.add_enabled(hay_no_marcados, egui::Button::new("Eliminar no marcados")).clicked() {
                 self.eliminar_borradores(|_, b| !b.incluir);
             }
-            if ui.add_enabled(!self.borradores_eliminados.is_empty(), egui::Button::new("↩ Deshacer eliminación")).clicked() {
+            if ui.add_enabled_ui(!self.borradores_eliminados.is_empty(), |ui| theme::boton(ui, p, Icono::Deshacer, "Deshacer eliminación", theme::Estilo::Secundario)).inner.clicked() {
                 self.deshacer_eliminacion_borradores();
             }
         });
@@ -3228,17 +3235,20 @@ impl App {
                                 }
                             });
                             let falta = b.para.trim().is_empty();
-                            let para = if falta { "⚠ Falta destinatario".to_string() } else { b.para.clone() };
-                            ui.add(egui::Label::new(RichText::new(para).size(12.0).color(if falta { p.amber } else { p.muted })).truncate());
+                            if falta {
+                                theme::etiqueta(ui, Icono::Alerta, "Falta destinatario", p.amber, 12.0);
+                            } else {
+                                ui.add(egui::Label::new(RichText::new(b.para.clone()).size(12.0).color(p.muted)).truncate());
+                            }
                             ui.horizontal(|ui| {
                                 if let Some(n) = &b.nomina {
-                                    ui.label(RichText::new(format!("📎 {} filas", n.incluir.iter().filter(|x| **x).count())).size(12.0).color(p.muted));
+                                    theme::etiqueta(ui, Icono::Adjunto, &format!("{} filas", n.incluir.iter().filter(|x| **x).count()), p.muted, 12.0);
                                 }
                                 if b.guardado.is_some() {
-                                    ui.label(RichText::new("✔ guardado").size(12.0).color(p.green));
+                                    theme::etiqueta(ui, Icono::Visto, "guardado", p.green, 12.0);
                                 }
                                 if obsoletos_b.get(j).copied().unwrap_or(false) {
-                                    ui.label(RichText::new("⚠ desactualizado").size(12.0).color(p.amber)).on_hover_text(crate::preparados::OBSOLETO);
+                                    theme::etiqueta(ui, Icono::Alerta, "desactualizado", p.amber, 12.0).on_hover_text(crate::preparados::OBSOLETO);
                                 }
                             });
                         }));
@@ -3294,13 +3304,13 @@ impl App {
                         }
                         correo_editado |= ui.add(egui::TextEdit::multiline(&mut b.cuerpo).id_source(("cuerpo", j)).desired_rows(9).desired_width(f32::INFINITY)).changed();
                         ui.horizontal(|ui| {
-                            if theme::primary(ui, p, "💾  Guardar este borrador").clicked() {
+                            if theme::boton(ui, p, Icono::Guardar, "Guardar este borrador", theme::Estilo::Primario).clicked() {
                                 guardar_uno = Some(j);
                             }
-                            if theme::danger_button(ui, p, "Eliminar borrador").clicked() {
+                            if theme::boton(ui, p, Icono::Basura, "Eliminar borrador", theme::Estilo::Peligro).clicked() {
                                 eliminar = Some(j);
                             }
-                            if b.nomina.is_some() && ui.button("📎 Guardar solo la nómina").clicked() {
+                            if b.nomina.is_some() && theme::boton(ui, p, Icono::Adjunto, "Guardar solo la nómina", theme::Estilo::Secundario).clicked() {
                                 guardar_nomina = Some(j);
                             }
                             if incierto && ui.button("Ya lo revisé en Outlook").on_hover_text("Outlook no confirmó el guardado: revisa Borradores y, si no está, permite guardarlo de nuevo").clicked() {
@@ -3673,13 +3683,13 @@ impl App {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let hay = self.work.is_some();
-                if ui.add_enabled_ui(hay, |ui| theme::primary(ui, p, "⚖  Preparar proyectos")).inner.clicked() {
+                if ui.add_enabled_ui(hay, |ui| theme::boton(ui, p, Icono::Resolver, "Preparar proyectos", theme::Estilo::Primario)).inner.clicked() {
                     preparar = true;
                 }
                 ui.checkbox(&mut self.solo_sel_res, "Solo filas marcadas");
                 if !self.proyectos.is_empty() {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::primary(ui, p, "📝  Generar Word").clicked() {
+                        if theme::boton(ui, p, Icono::Documento, "Generar Word", theme::Estilo::Primario).clicked() {
                             generar = true;
                         }
                         ui.label(RichText::new(format!("{} de {} marcados", self.proyectos.iter().filter(|x| x.incluir).count(), self.proyectos.len())).color(p.muted));
@@ -3777,7 +3787,7 @@ impl App {
                             ui.add(egui::Label::new(RichText::new(&pr.vars["NOMBRE"]).size(12.5)).truncate());
                             ui.label(RichText::new(&pr.tribunal).size(12.0).color(p.muted));
                             if obsoletos_p.get(j).copied().unwrap_or(false) {
-                                ui.label(RichText::new("⚠ desactualizado").size(12.0).color(p.amber)).on_hover_text(crate::preparados::OBSOLETO);
+                                theme::etiqueta(ui, Icono::Alerta, "desactualizado", p.amber, 12.0).on_hover_text(crate::preparados::OBSOLETO);
                             }
                             let faltan: Vec<&str> = pr
                                 .vars
@@ -3906,7 +3916,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Carpeta de productos:").color(p.muted));
                 ui.label(if self.cfg.carpeta_productos.is_empty() { "(se pide la primera vez que guardas)".to_string() } else { self.cfg.carpeta_productos.clone() });
-                if !self.cfg.carpeta_productos.is_empty() && ui.button("📁 Abrir carpeta").clicked() {
+                if !self.cfg.carpeta_productos.is_empty() && theme::boton(ui, p, Icono::Carpeta, "Abrir carpeta", theme::Estilo::Secundario).clicked() {
                     abrir_en_sistema(&PathBuf::from(&self.cfg.carpeta_productos));
                 }
                 if ui.button("Cambiar…").clicked() {
@@ -3930,7 +3940,7 @@ impl App {
                 ui.horizontal(|ui| {
                     theme::seccion(ui, p, "Estadísticas de constancias");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::primary(ui, p, "📊 Exportar resumen (Excel)").clicked() {
+                        if theme::boton(ui, p, Icono::Grafico, "Exportar resumen (Excel)", theme::Estilo::Primario).clicked() {
                             exportar_resumen = true;
                         }
                     });
@@ -4078,14 +4088,14 @@ impl App {
                         {
                             reimportar = true;
                         }
-                        ui.add(egui::TextEdit::singleline(&mut self.filtro_contactos).hint_text("🔍 Buscar").desired_width(180.0));
+                        ui.add(egui::TextEdit::singleline(&mut self.filtro_contactos).hint_text("Buscar").desired_width(180.0));
                     });
                 });
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut self.nuevo_prog).hint_text("Nombre del programa (como en DERIVACION)").desired_width(260.0));
                     ui.add(egui::TextEdit::singleline(&mut self.nuevo_mail).hint_text("correo@example.invalid").desired_width(220.0));
                     ui.add(egui::TextEdit::singleline(&mut self.nuevo_alias).hint_text("Alias (separados por coma)").desired_width(180.0));
-                    if ui.button("➕ Agregar").clicked() && !self.nuevo_prog.trim().is_empty() {
+                    if theme::boton(ui, p, Icono::Mas, "Agregar", theme::Estilo::Secundario).clicked() && !self.nuevo_prog.trim().is_empty() {
                         let alias: Vec<String> = self.nuevo_alias.split(',').map(str::to_string).collect();
                         match crate::personalizar::guardar_contacto(&self.cfg, &self.nuevo_prog, &self.nuevo_mail, &alias, None) {
                             Ok(c) => {
@@ -4131,7 +4141,7 @@ impl App {
                         if (a.lost_focus() || b.lost_focus()) && self.contactos_pendientes.contains(&k) {
                             cambio = Some((k.clone(), buf.0.clone(), buf.1.clone()));
                         }
-                        if ui.small_button("🗑").clicked() {
+                        if theme::boton_icono(ui, p, Icono::Basura, "Eliminar contacto").clicked() {
                             borrar = Some(k.clone());
                         }
                         ui.end_row();
@@ -4408,7 +4418,7 @@ impl App {
             guardar_p = theme::primary(ui, p, "Guardar plantilla").clicked();
             duplicar = ui.button("Duplicar").clicked();
             archivar = ui.button(if edicion.archivada { "Desarchivar" } else { "Archivar" }).clicked();
-            restaurar = ui.button("↺ Restaurar versión anterior").clicked();
+            restaurar = theme::boton(ui, p, Icono::Deshacer, "Restaurar versión anterior", theme::Estilo::Secundario).clicked();
         });
         ui.label(RichText::new("Variables: solo las del selector, sin formatos. Una copia sirve para «Gestión particular».").size(12.0).color(p.muted));
         let (clave, edicion) = (clave.clone(), edicion.clone());
@@ -4481,7 +4491,7 @@ impl App {
     fn v_anon(&mut self, ui: &mut egui::Ui, p: &Pal) {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Anonimizador").size(22.0).strong().color(p.text));
-            theme::shield_badge(ui, p.green, "🛡 100% local · Original intacto · Nada sale del equipo", p.dark);
+            theme::shield_badge(ui, p.green, Icono::Escudo, "100% local · Original intacto · Nada sale del equipo", p.dark);
         });
         ui.label(RichText::new("Copias con identidades ficticias de los archivos del Descargador o del Asistente.").size(12.8).color(p.muted));
         ui.add_space(6.0);
@@ -4492,7 +4502,7 @@ impl App {
             theme::card(p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    if theme::primary(ui, p, "➕  Agregar archivos…").clicked() {
+                    if theme::boton(ui, p, Icono::Mas, "Agregar archivos…", theme::Estilo::Primario).clicked() {
                         agregar = true;
                     }
                     if !self.anon_files.is_empty() && ui.button("Quitar todos").clicked() {
@@ -4503,9 +4513,9 @@ impl App {
                 let mut quitar = None;
                 for (i, f) in self.anon_files.iter().enumerate() {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("📄").color(p.muted));
+                        crate::iconos::icono(ui, Icono::Documento, 16.0, p.muted);
                         ui.label(f.display().to_string());
-                        if ui.small_button("✕").clicked() {
+                        if theme::boton_icono(ui, p, Icono::Quitar, "Quitar archivo").clicked() {
                             quitar = Some(i);
                         }
                     });
@@ -4544,7 +4554,7 @@ impl App {
                     ui.end_row();
                 });
                 ui.add_space(6.0);
-                if ui.add_enabled_ui(!self.anon_files.is_empty(), |ui| theme::primary(ui, p, "🛡  Crear copias anonimizadas")).inner.clicked() {
+                if ui.add_enabled_ui(!self.anon_files.is_empty(), |ui| theme::boton(ui, p, Icono::Anonimizador, "Crear copias anonimizadas", theme::Estilo::Primario)).inner.clicked() {
                     ejecutar = true;
                 }
             });
@@ -4555,7 +4565,7 @@ impl App {
                     theme::seccion(ui, p, "Resultado");
                     for c in &inf.creados {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("✔").color(p.green));
+                            crate::iconos::icono(ui, Icono::Visto, 16.0, p.green);
                             ui.label(c.display().to_string());
                             if ui.small_button("Abrir carpeta").clicked() {
                                 if let Some(d) = c.parent() {
@@ -4565,10 +4575,10 @@ impl App {
                         });
                     }
                     for e in &inf.errores {
-                        ui.label(RichText::new(format!("✕ {e}")).color(p.red));
+                        theme::etiqueta(ui, Icono::Quitar, e, p.red, 13.0);
                     }
                     for a in &inf.advertencias {
-                        ui.label(RichText::new(format!("⚠ {a}")).color(p.amber));
+                        theme::etiqueta(ui, Icono::Alerta, a, p.amber, 13.0);
                     }
                 });
             }
@@ -4648,7 +4658,7 @@ impl App {
                                 guardar = true;
                             }
                             if *v != base {
-                                if ui.small_button(format!("↺ {base}")).on_hover_text("Volver al valor base").clicked() {
+                                if theme::boton(ui, p, Icono::Deshacer, &base.to_string(), theme::Estilo::Secundario).on_hover_text("Volver al valor base").clicked() {
                                     *v = base;
                                     guardar = true;
                                 }
@@ -4673,7 +4683,7 @@ impl App {
                     theme::seccion(ui, p, "Textos de las observaciones");
                     egui::ComboBox::from_id_salt("txt").width(380.0).selected_text(self.texto_sel.clone()).show_ui(ui, |ui| {
                         for &(k, _) in config::TEXTOS.iter().chain(&config::TEXTOS_CORREO) {
-                            let marca = if self.cfg.textos.contains_key(k) { " ✎" } else { "" };
+                            let marca = if self.cfg.textos.contains_key(k) { " (editado)" } else { "" };
                             ui.selectable_value(&mut self.texto_sel, k.to_string(), format!("{k}{marca}"));
                         }
                     });
@@ -4697,7 +4707,7 @@ impl App {
                             }
                             guardar = true;
                         }
-                        if self.cfg.textos.contains_key(&k) && ui.button("↺ Texto base").clicked() {
+                        if self.cfg.textos.contains_key(&k) && theme::boton(ui, p, Icono::Deshacer, "Texto base", theme::Estilo::Secundario).clicked() {
                             self.cfg.textos.remove(&k);
                             guardar = true;
                         }
@@ -4782,11 +4792,11 @@ impl App {
                             }
                             Err(crate::outlook::ErrorOutlook::Incierto(msg)) => {
                                 ui.label(RichText::new(format!(
-                                    "⚠ Estado incierto: {msg}. El borrador pudo haberse guardado sin confirmación suficiente; revisa en Borradores de Outlook antes de intentar de nuevo.",
+                                    "Estado incierto: {msg}. El borrador pudo haberse guardado sin confirmación suficiente; revisa en Borradores de Outlook antes de intentar de nuevo.",
                                 )).color(p.amber).size(12.5));
                             }
                             Err(e) => {
-                                ui.label(RichText::new(format!("✗ Error al guardar el borrador de prueba: {}", e.mensaje())).color(p.red).size(12.5));
+                                theme::etiqueta(ui, Icono::Quitar, &format!("Error al guardar el borrador de prueba: {}", e.mensaje()), p.red, 12.5);
                             }
                         }
                     }
@@ -4933,12 +4943,12 @@ impl App {
                                 }
                             }
                         }
-                        if ui.button("📁 Plantillas Word propias").clicked() {
+                        if theme::boton(ui, p, Icono::Carpeta, "Plantillas Word propias", theme::Estilo::Secundario).clicked() {
                             let d = config::data_dir().join("plantillas");
                             let _ = std::fs::create_dir_all(&d);
                             abrir_en_sistema(&d);
                         }
-                        if ui.button("📁 Datos de Flow").on_hover_text("Configuración y sesiones (60 días, hasta 10 anteriores)").clicked() {
+                        if theme::boton(ui, p, Icono::Carpeta, "Datos de Flow", theme::Estilo::Secundario).on_hover_text("Configuración y sesiones (60 días, hasta 10 anteriores)").clicked() {
                             let d = config::data_dir();
                             let _ = std::fs::create_dir_all(&d);
                             abrir_en_sistema(&d);
@@ -5685,8 +5695,8 @@ mod pruebas_interfaz {
         app.paleta_query = "Descargador".into();
         let mut harness = interfaz(app);
         harness.run();
-        assert!(harness.query_by_label("↓  Ir a Descargador").is_some(), "la paleta debe ofrecer el salto a Descargador");
-        harness.get_by_label("↓  Ir a Descargador").click();
+        assert!(harness.query_by_label("Ir a Descargador").is_some(), "la paleta debe ofrecer el salto a Descargador");
+        harness.get_by_label("Ir a Descargador").click();
         harness.run();
         assert_eq!(harness.state().vista, Vista::Descargador);
         assert!(!harness.state().paleta_abierta);

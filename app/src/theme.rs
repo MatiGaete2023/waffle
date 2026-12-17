@@ -1,5 +1,6 @@
 //! Apariencia «Cuaderno de Jornada»: papel, verde DP2 e hilo dorado; tarjetas, chips y fuentes incrustadas.
 
+use crate::iconos::{self, Icono};
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, Shadow, Stroke, Ui};
 
 #[derive(Clone, Copy)]
@@ -25,11 +26,9 @@ pub struct Pal {
     pub nav_text: Color32,
     pub nav_active_bg: Color32,
     pub nav_active_text: Color32,
-    /// Hilo dorado: decorativo (3:1 sobre el riel), nunca lleva texto. Lo usa el riel del PR 3.
-    #[allow(dead_code)]
+    /// Hilo dorado: decorativo (3:1 sobre el riel), nunca lleva texto.
     pub hilo: Color32,
     /// Fondo de «Siguiente paso» y de la miga «Paso n de 5».
-    #[allow(dead_code)]
     pub hilo_soft: Color32,
     pub dark: bool,
 }
@@ -326,15 +325,19 @@ pub fn danger_button(ui: &mut Ui, p: &Pal, text: &str) -> egui::Response {
     )
 }
 
-pub fn shield_badge(ui: &mut Ui, color: Color32, text: &str, dark: bool) {
+pub fn shield_badge(ui: &mut Ui, color: Color32, ico: Icono, text: &str, dark: bool) {
     let fill = if dark { color.gamma_multiply(0.20) } else { color.gamma_multiply(0.10) };
     Frame::new()
         .fill(fill)
         .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.38)))
         .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::symmetric(10, 3))
+        .inner_margin(Margin::symmetric(9, 3))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).size(12.0).color(color).strong());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                iconos::icono(ui, ico, 14.0, color);
+                ui.label(RichText::new(text).size(12.0).color(color).strong());
+            });
         });
 }
 
@@ -420,6 +423,159 @@ pub fn titulo(ui: &mut Ui, p: &Pal, t: &str, sub: &str) {
 
 pub fn seccion(ui: &mut Ui, p: &Pal, t: &str) {
     ui.label(RichText::new(t.to_uppercase()).size(11.0).strong().color(p.muted));
+}
+
+// ── Componentes con ícono (PR 2) ────────────────────────────────────────────
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Estilo {
+    Primario,
+    Secundario,
+    Exito,
+    Peligro,
+}
+
+/// Botón con ícono propio a la izquierda. El rótulo accesible es solo el texto, así que `egui_kittest` lo
+/// encuentra igual que a un `Button` con ese texto.
+pub fn boton(ui: &mut Ui, p: &Pal, ico: Icono, texto: &str, estilo: Estilo) -> egui::Response {
+    boton_tam(ui, p, ico, texto, estilo, None)
+}
+
+/// Igual que `boton`, con ancho mínimo (para botones que llenan una columna).
+pub fn boton_tam(ui: &mut Ui, p: &Pal, ico: Icono, texto: &str, estilo: Estilo, ancho_min: Option<f32>) -> egui::Response {
+    let lado = 16.0;
+    let pad = ui.spacing().button_padding;
+    let habilitado = ui.is_enabled();
+    let rt = match estilo {
+        Estilo::Secundario => RichText::new(texto),
+        _ => RichText::new(texto).strong(),
+    };
+    let galley = egui::WidgetText::from(rt).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
+    let alto = (galley.size().y.max(lado) + 2.0 * pad.y).max(ui.spacing().interact_size.y);
+    let ancho = (2.0 * pad.x + lado + 6.0 + galley.size().x).max(ancho_min.unwrap_or(0.0));
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ancho, alto), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, habilitado, texto));
+    if ui.is_rect_visible(rect) {
+        let v = ui.style().interact(&resp);
+        let (fondo, borde, tinta) = match estilo {
+            Estilo::Primario => (p.primary_bg, Stroke::NONE, Color32::WHITE),
+            Estilo::Exito => (p.reviewed_bg, Stroke::NONE, Color32::WHITE),
+            Estilo::Peligro => (p.danger_bg, Stroke::NONE, Color32::WHITE),
+            Estilo::Secundario => (v.weak_bg_fill, v.bg_stroke, p.text),
+        };
+        let fondo = if estilo != Estilo::Secundario && resp.hovered() { fondo.gamma_multiply(0.88) } else { fondo };
+        let (fondo, tinta) = if habilitado { (fondo, tinta) } else { (fondo.gamma_multiply(0.55), tinta.gamma_multiply(0.6)) };
+        let pintor = ui.painter();
+        pintor.rect(rect, CornerRadius::same(8), fondo, borde, egui::StrokeKind::Inside);
+        let contenido = lado + 6.0 + galley.size().x;
+        let x0 = rect.center().x - contenido / 2.0;
+        let r_ico = egui::Rect::from_min_size(egui::pos2(x0, rect.center().y - lado / 2.0), egui::vec2(lado, lado));
+        iconos::pintar(pintor, r_ico, ico, tinta, 1.7);
+        pintor.galley(egui::pos2(r_ico.right() + 6.0, rect.center().y - galley.size().y / 2.0), galley, tinta);
+    }
+    resp
+}
+
+/// Botón cuadrado de solo ícono; `ayuda` es su rótulo accesible y el texto al pasar el puntero.
+pub fn boton_icono(ui: &mut Ui, p: &Pal, ico: Icono, ayuda: &str) -> egui::Response {
+    let lado = 24.0;
+    let habilitado = ui.is_enabled();
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(lado, lado), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, habilitado, ayuda));
+    if ui.is_rect_visible(rect) {
+        if resp.hovered() {
+            ui.painter().rect_filled(rect, CornerRadius::same(6), p.accent_soft);
+        }
+        let c = if habilitado { if resp.hovered() { p.accent } else { p.muted } } else { p.muted.gamma_multiply(0.5) };
+        iconos::pintar(ui.painter(), rect.shrink(4.0), ico, c, 1.7);
+    }
+    resp.on_hover_text(ayuda)
+}
+
+/// Ícono y texto en una línea, del mismo color.
+pub fn etiqueta(ui: &mut Ui, ico: Icono, texto: &str, color: Color32, size: f32) -> egui::Response {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        iconos::icono(ui, ico, size + 2.0, color);
+        ui.label(RichText::new(texto).size(size).color(color));
+    })
+    .response
+}
+
+/// Chip con ícono (estado, producto que genera una fila).
+pub fn chip_icono(ui: &mut Ui, ico: Icono, text: &str, color: Color32, dark: bool) {
+    Frame::new()
+        .fill(fondo_chip(color, dark))
+        .stroke(Stroke::new(1.0_f32, color.gamma_multiply(if dark { 0.38 } else { 0.24 })))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(7, 2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                iconos::icono(ui, ico, 13.0, color);
+                ui.label(RichText::new(text).size(11.8).color(color).strong());
+            });
+        });
+}
+
+/// Tecla en relieve: borde inferior de 2 px y monoespaciada pequeña.
+pub fn keycap(ui: &mut Ui, p: &Pal, tecla: &str) {
+    let galley = egui::WidgetText::from(RichText::new(tecla).monospace().size(10.5).color(p.muted))
+        .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Monospace);
+    let tam = galley.size() + egui::vec2(10.0, 6.0);
+    let (rect, _) = ui.allocate_exact_size(tam, egui::Sense::hover());
+    let pintor = ui.painter();
+    pintor.rect(rect, CornerRadius::same(4), p.card, Stroke::new(1.0_f32, p.border), egui::StrokeKind::Inside);
+    pintor.line_segment([rect.left_bottom() + egui::vec2(2.0, -0.5), rect.right_bottom() + egui::vec2(-2.0, -0.5)], Stroke::new(2.0_f32, p.border));
+    pintor.galley(rect.min + egui::vec2(5.0, 2.5), galley, p.muted);
+}
+
+/// Cabecera de vista: miga «PASO n DE 5 · estación» en dorado si la vista es una estación del riel, título en
+/// Fraunces y subtítulo.
+pub fn cabecera(ui: &mut Ui, p: &Pal, paso: Option<(u8, &str)>, t: &str, sub: &str) {
+    if let Some((n, estacion)) = paso {
+        ui.horizontal(|ui| {
+            Frame::new()
+                .fill(p.hilo_soft)
+                .stroke(Stroke::new(1.0_f32, p.hilo.gamma_multiply(0.45)))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::symmetric(8, 1))
+                .show(ui, |ui| {
+                    ui.label(RichText::new(format!("PASO {n} DE 5 · {}", estacion.to_uppercase())).monospace().size(10.5).color(if p.dark { p.hilo } else { p.amber }));
+                });
+        });
+        ui.add_space(2.0);
+    }
+    titulo(ui, p, t, sub);
+}
+
+/// Recuadro «Siguiente paso»: una sola acción concreta. Devuelve `true` si se pulsó su botón.
+pub fn siguiente_paso(ui: &mut Ui, p: &Pal, ico: Icono, que: &str, detalle: &str, accion: &str) -> bool {
+    let mut pulsado = false;
+    Frame::new()
+        .fill(p.hilo_soft)
+        .stroke(Stroke::new(1.0_f32, p.hilo.gamma_multiply(0.35)))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                iconos::icono(ui, ico, 20.0, if p.dark { p.hilo } else { p.amber });
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(RichText::new(format!("Siguiente paso: {que}")).color(p.text).strong());
+                    if !detalle.is_empty() {
+                        ui.label(RichText::new(detalle).size(12.3).color(p.muted));
+                    }
+                });
+                if !accion.is_empty() {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        pulsado = boton(ui, p, Icono::Siguiente, accion, Estilo::Secundario).clicked();
+                    });
+                }
+            });
+        });
+    pulsado
 }
 
 #[cfg(test)]

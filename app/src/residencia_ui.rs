@@ -1,5 +1,6 @@
 //! Informe de Residencia integrado al flujo de trabajo local de Flow Studio.
 
+use crate::iconos::Icono;
 use crate::theme::{self, Pal};
 use crate::ui::{abrir_en_sistema, BackgroundJob};
 use flow_residencia::{
@@ -294,7 +295,7 @@ impl ResidenciaVista {
                 .color(p.muted),
         );
         if !self.fuentes.base.as_os_str().is_empty()
-            && theme::primary(ui, p, "Comprobar fuentes").clicked()
+            && theme::boton(ui, p, Icono::Visto, "Comprobar fuentes", theme::Estilo::Primario).clicked()
         {
             self.invalidar_fuentes();
             let fuentes = self.fuentes.clone();
@@ -360,7 +361,7 @@ impl ResidenciaVista {
         });
         if let Some(corte) = flow_residencia::texto::fecha(&self.corte).filter(|_| self.confirmado)
         {
-            if theme::primary(ui, p, "Calcular vista previa").clicked() {
+            if theme::boton(ui, p, Icono::Ojo, "Calcular vista previa", theme::Estilo::Primario).clicked() {
                 self.invalidar_revision();
                 self.tarea = Some(BackgroundJob::iniciar(
                     ui.ctx(),
