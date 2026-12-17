@@ -282,11 +282,16 @@ impl ResidenciaVista {
         }
         if elegir_libro(
             ui,
-            "Elegir Control Residencia anterior…",
+            "Elegir Control Residencia anterior (opcional)…",
             &mut self.fuentes.control_previo,
         ) {
             self.invalidar_fuentes();
         }
+        ui.label(
+            egui::RichText::new("Opcional: el Excel que exportó Residencia en el informe anterior (trae la hoja «Resumen»). No es la planilla base; si no lo tienes, déjalo vacío.")
+                .small()
+                .color(p.muted),
+        );
         if !self.fuentes.base.as_os_str().is_empty()
             && theme::primary(ui, p, "Comprobar fuentes").clicked()
         {

@@ -131,7 +131,7 @@ pub fn leer(ruta: &Path) -> Result<ControlPrevio, String> {
     // Cada fila como encabezado normalizado → valor.
     let mut registros = |nombre: &str| -> Result<Vec<BTreeMap<String, Valor>>, String> {
         if !nombres.iter().any(|n| n == nombre) {
-            return Err(format!("El archivo no es un control de esta aplicación: falta la hoja «{nombre}»."));
+            return Err(format!("El archivo elegido como «Control Residencia anterior» no es un control de esta aplicación: falta la hoja «{nombre}». Ese campo es opcional y espera el Excel que exportó Residencia en el informe anterior, no la planilla base: quítalo con «Quitar» para continuar."));
         }
         let f = filas(nombre)?;
         let Some((encabezado, resto)) = f.split_first() else { return Ok(Vec::new()) };

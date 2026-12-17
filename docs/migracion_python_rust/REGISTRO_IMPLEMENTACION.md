@@ -616,4 +616,5 @@ E-R3 · Meta 4: contraste ampliado (`92ab9c1`, CI Windows verde, run 45656558813
 - Piloto: motivo y pestaña origen en `flujo.json`. Meta 4: avisos agrupados. Telemetría sin «informes».
 - D1 migración única; D2 en el diagnóstico (paquete conserva PARCIAL); D3 en la telemetría (contrato Python).
 - Pruebas: `probar_app.sh todo` 174 + 190 + 1; textos/umbrales y RUT reales en verde.
+- Residencia: «Control anterior (opcional)» con explicación; mensaje claro si se elige la planilla base.
 - Pendiente: CI, orden de compilación `.exe`, recargar la extensión y acta del usuario.

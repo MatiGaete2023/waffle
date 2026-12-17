@@ -9,6 +9,7 @@ Rama `claude/upbeat-dijkstra-qgavz7` (desde `6251569`). Pruebas locales en verde
 - **Decisiones D1–D3.** D1: «Historia en el paquete» se reactiva una vez en preferencias antiguas. D2: en `diagnostico_cobertura` la bitácora con solo ventana verificada cuenta como completa (`bitacoras_cobertura_efectiva`); el paquete conserva `coverage` PARCIAL porque lo usan el motor y Trabajo. D3: la telemetría cuenta consultas por código; el paquete conserva una incidencia por registro (contrato Python; la UI ya agrupa).
 - Meta 4 agrupa avisos repetidos. «EN EL MES» no cambia: es texto del oráculo Python. Telemetría sin la tabla inexistente «informes».
 - Diferencia declarada: el historial del proceso agrega «; historias {…}» (el comparador Python lo omite).
+- **Residencia.** «Control Residencia anterior» no es nuevo (existe desde `7874950`) y es opcional. El rótulo ahora lo dice. Si en esa casilla se elige la planilla base, el mensaje explica qué archivo espera y que basta «Quitar».
 - **Pendiente del usuario:** recargar la Integral 2.13.4, orden de compilación y acta.
 
 ## Auditoría consolidada v2 · 16 de diciembre de 2026
