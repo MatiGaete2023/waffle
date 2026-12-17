@@ -74,6 +74,7 @@ Actualizado: 4 de diciembre de 2026. Este archivo es la única fuente del estado
 - I en filas sin enlace; valores por defecto de altas (L, S, T, U, V, X, Y); X en PROGRAMA MI ABOGADO, NAD o NO POSEE; grafía del catálogo en C.
 - Envío conserva Migrantes, RES-CUPOS y RESUMEN OB (B2–E2 recalculados).
 - Pendiente: medición del usuario con el comparador, Q (historia en el Descargador), corte por defecto y candidatos a Migrantes. Sin `.exe` de entrega (falta la orden).
+- [Traspaso](informes/RESIDENCIA_BRECHA_FINAL_20261217.md) con parche sobre `6251569`. **[CONFLICTO_ABIERTO]** R-BF-09 (hojas conservadas) frente a 2.C: decide el usuario.
 
 ## Descargador · varias pestañas
 
