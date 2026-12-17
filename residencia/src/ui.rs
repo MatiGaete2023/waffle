@@ -4,6 +4,9 @@ mod exportar;
 mod importar;
 mod revisar;
 
+#[path = "../../app/src/iconos.rs"]
+#[allow(dead_code)]
+mod iconos;
 #[path = "../../app/src/theme.rs"]
 #[allow(dead_code)]
 mod theme;

@@ -1,6 +1,7 @@
 //! Apariencia «Cuaderno de Jornada»: papel, verde DP2 e hilo dorado; tarjetas, chips y fuentes incrustadas.
 
-use crate::iconos::{self, Icono};
+// `super` y no `crate`: el crate `residencia` incluye este archivo dentro de su módulo `ui`.
+use super::iconos::{self, Icono};
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, Shadow, Stroke, Ui};
 
 #[derive(Clone, Copy)]

@@ -121,7 +121,8 @@ mod pruebas {
 
     #[test]
     fn sin_glifos_de_texto() {
-        let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        // La carpeta de este archivo (`app/src`), también cuando otro crate lo incluye con `#[path]`.
+        let raiz = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(file!()).parent().unwrap().to_path_buf();
         let mut hallados = Vec::new();
         let mut pila = vec![raiz.clone()];
         while let Some(dir) = pila.pop() {
@@ -134,7 +135,8 @@ mod pruebas {
                 if ruta.extension().is_none_or(|x| x != "rs") || ruta.ends_with("iconos.rs") {
                     continue;
                 }
-                let texto = std::fs::read_to_string(&ruta).unwrap();
+                // En Windows el clon trae CRLF: se normaliza para cortar en el módulo de pruebas.
+                let texto = std::fs::read_to_string(&ruta).unwrap().replace("\r\n", "\n");
                 // Solo el código de la app: se corta en el primer módulo de pruebas.
                 let codigo = texto.split("#[cfg(test)]\nmod ").next().unwrap_or("");
                 for (n, linea) in codigo.lines().enumerate() {
