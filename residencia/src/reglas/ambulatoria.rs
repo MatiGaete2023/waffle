@@ -102,6 +102,9 @@ pub fn evaluar(e: &Entrada) -> Resultado {
     let motivo = format!("Programa adicional vigente: {nombres}.");
     let mut r = if e.base.texto().trim().eq_ignore_ascii_case("SI") {
         Resultado::conservar(e.base, REGLA, motivo)
+    } else if !e.es_alta && e.base.texto().trim().eq_ignore_ascii_case("NO") {
+        // La planilla institucional no pasa un NO a SI por el histórico: queda como propuesta.
+        Resultado::revisar(e.base, si(), REGLA, format!("{motivo} V registra NO; revisar si corresponde cambiarlo a SI."))
     } else {
         Resultado::escribir(e.base, si(), REGLA, motivo)
     };

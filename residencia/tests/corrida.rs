@@ -1000,3 +1000,150 @@ fn regla_n_rit_autocompletado_gestion_overrides_y_depuracion_ordenes() {
     assert_eq!(f1_adj.valores[&Columna::Orden].texto(), "NO");
     assert_eq!(c2.ordenes.as_ref().unwrap().0.filas.len(), 1, "sin Q=SI solo queda el encabezado");
 }
+
+/// Brecha con la planilla institucional (análisis del 17-12-2026): enlace por RUT y RIT con otra residencia,
+/// comuna al final del nombre, grafía del catálogo, curador por categoría, W sin autoría acreditada, I en filas
+/// sin enlace y valores por defecto de las altas.
+#[test]
+fn brecha_planilla_final_enlace_residencia_curador_w_i_y_altas() {
+    let dir = temporal("brecha_final");
+    let ruta_base = dir.join("base.xlsx");
+    let enc = vec![
+        "NOMBRE NNA", "RUT NNA", "RIT CAUSA", "TRIBUNAL COMPETENTE", "NOMBRE RESIDENCIA", "COD/ MEJOR NINEZ",
+        "TIPO RESIDENCIA", "UBICACION JURISDICCIONAL DE LA RESIDENCIA", "NACIONALIDAD", "FECHA NACIMIENTO", "EDAD",
+        "CURADOR AD LITEM", "POSEE ORDEN DE BUSQUEDA", "POSEE MEDIDA AMBULATORIA (SI - NO)",
+        "ULTIMA REVISION DE MEDIDA POR EL CSMP (fecha bitacora)", "NNA EN PROCESO DE SUSCEPTIBILIDAD O ADOPCION (SI - NO)",
+        "RIT CAUSA A", "NNA CON PRE-EGRESO",
+    ];
+    let fila = |nombre: &'static str, rut: &'static str, rit: &'static str, res: &'static str, curador: &'static str| {
+        vec![nombre, rut, rit, "JF CONCEPCION", res, "", "OCA", "CONCEPCION", "CHILENA", "01-12-2010", "14", curador, "NO", "NO", "28-10-2026", "NO", "N/A", "NO"]
+    };
+    libro(&ruta_base, &[
+        ("CUMPLIMIENTO", vec![
+            enc.clone(),
+            fila("Persona Ficticia Comuna", "11111111-2", "X-1-2099", "RVA - Aurora Central", "PROGRAMA MI ABOGADO"),
+            fila("Persona Ficticia Traslado", "22222222-3", "X-2-2099", "RTA - Boreal", "PROGRAMA MI ABOGADO"),
+            fila("Persona Ficticia Sin Enlace", "33333333-4", "X-3-2099", "RTA - Boreal", "PROGRAMA MI ABOGADO"),
+            fila("Persona Ficticia Grafia", "44444444-5", "X-4-2099", "REM - Ayelen", "(12345678-9)ABOGADA FICTICIA"),
+        ]),
+        ("ESPERA", vec![enc.clone()]),
+        ("RES-CUPOS-M.EDAD-EMB. PEND", vec![
+            vec!["NOMBRE RESIDENCIA", "CÓDIGO MEJOR NIÑEZ", "TIPO RESIDENCIA"],
+            vec!["RVA - Aurora Central", "000101", "OCA"],
+            vec!["RTA - Boreal", "000102", "OCA"],
+            vec!["RTA - Austral", "000103", "AADD"],
+            vec!["REM - Ayelén", "000104", "OCA"],
+        ]),
+    ]);
+
+    const REG_ENC: &str = "capture_id,query_id,source_system,court_code,court_name,rit_original,cause_id,ingreso_id,person_id,program_id,modality_raw,modality_code,tab,captured_at,original_file,original_sheet,original_row,source_sha256,coverage,record_id,record_type,identity_status,raw_json,normalized_json";
+    const BIT_ENC: &str = "capture_id,query_id,source_system,court_code,court_name,rit_original,cause_id,ingreso_id,person_id,program_id,modality_raw,modality_code,tab,captured_at,original_file,original_sheet,original_row,source_sha256,coverage,event_id,event_at,time_precision,time_zone,origin,origin_verified,author,event_type,text,response,response_at,identity_status";
+    let sha = "e".repeat(64);
+    let cap = "cap-brecha";
+    let capturada = "2026-11-30T15:00:00-03:00";
+    let tribunal = "Juzgado de Familia Concepción";
+    let mk_reg = |rit: &str, causa: &str, ing: &str, nom: &str, rut: &str, deriv: &str, curador: &str| {
+        let raw = serde_json::json!({"RIT": rit, "TRIBUNAL": tribunal, "RUT": rut, "NOMBRE": nom, "DERIVACIÓN": deriv, "CURADOR": curador}).to_string();
+        vec![cap, "q-cump", "RUS", "49", tribunal, rit, causa, ing, "", "p1", "1", "1", "Cumplimiento", capturada, "f.xls", "H1", "2", &sha, "COMPLETA", ing, "CUMPLIMIENTO", "VERIFICADA", &raw, &raw]
+            .into_iter().map(String::from).collect::<Vec<_>>()
+    };
+    let registros = vec![
+        mk_reg("X-1-2099", "c-1", "ing-1", "Persona Ficticia Comuna", "11111111-2", "RVA AURORA CENTRAL CONCEPCION", "PROGRAMA MI ABOGADO"),
+        mk_reg("X-2-2099", "c-2", "ing-2", "Persona Ficticia Traslado", "22222222-3", "RTA - Austral", "LA NIÑEZ Y ADOLESCENCIA SE DEFIENDE"),
+        // Mismo RUT, otro RIT: aparece en la fuente pero no se enlaza.
+        mk_reg("X-9-2099", "c-9", "ing-9", "Persona Ficticia Sin Enlace", "33333333-4", "RTA - Boreal", ""),
+        mk_reg("X-4-2099", "c-4", "ing-4", "Persona Ficticia Grafia", "44444444-5", "REM - Ayelén", ""),
+        mk_reg("X-5-2099", "c-5", "ing-5", "Persona Ficticia Alta", "55555555-6", "RTA - Austral", ""),
+    ];
+    let bitacoras = vec![
+        // Sin origen ni autoría comprobados: igual cuenta como la revisión del mes.
+        vec![cap, "diary-1", "RUS", "49", tribunal, "X-1-2099", "c-1", "ing-1", "", "", "", "", "BITACORAS", capturada, "b.html", "TablaInforme", "2", &sha, "COMPLETA", "diary-1-1", "2026-11-25", "DIA", "America/Santiago", "DESCONOCIDO", "false", "", "Al tribunal", "Revisión mensual de la medida.", "", "", "VERIFICADA"]
+            .into_iter().map(String::from).collect::<Vec<_>>(),
+    ];
+    let listado = |tab: &str, cobertura: &str| serde_json::json!({
+        "query_id": if tab == "Espera" { "q-esp" } else { "q-cump" },"source_system":"RUS","screen":"seguimiento","tab":tab,"court_code":"49","court_name":tribunal,"modality_code":"1","coverage":cobertura,"captured_at":capturada,
+        "filters_json":format!(r#"{{"tribunal":"49","tab":"{tab}","modality":"1","screen":"seguimiento","state":"1","tribunal_nombre":"{tribunal}","modalidad_nombre":"Residencia","fecha_descarga":"{capturada}"}}"#),
+        "expected_pages":"1","saved_pages":"1","period_from":"","period_to":"","time_zone":"America/Santiago","history_complete":"false","institutional_verified":"false","error":""
+    });
+    let consultas = vec![
+        listado("Cumplimiento", "COMPLETA"),
+        listado("Espera", "VACIA_COMPROBADA"),
+        serde_json::json!({"query_id":"diary-1","source_system":"RUS","screen":"bitacoras","tab":"BITACORAS","court_code":"49","court_name":tribunal,"modality_code":"","coverage":"COMPLETA","captured_at":capturada,"filters_json":r#"{"remote_identity":{"source_system":"RUS","court_code":"49","cause_id":"c-1","ingreso_id":"ing-1"}}"#,"expected_pages":"1","saved_pages":"1","period_from":"","period_to":"","time_zone":"America/Santiago","history_complete":"false","institutional_verified":"false","error":""}),
+    ];
+    let zip = dir.join("brecha.zip");
+    std::fs::write(&zip, construir_zip(&[("registros", REG_ENC, registros), ("bitacoras", BIT_ENC, bitacoras)], consultas, vec![], cap)).unwrap();
+
+    let insumos = corrida::cargar(&Fuentes { base: ruta_base, capturas: vec![zip], legado: None, control_previo: None }).unwrap();
+    let c = corrida::evaluar(&insumos, "2026-11-30".parse().unwrap(), &Operador::default()).unwrap();
+    let fila_de = |nombre: &str| c.filas.iter().find(|f| f.valores[&Columna::Nombre].texto() == nombre).unwrap_or_else(|| panic!("{nombre}: {:#?}", c.alertas));
+    let enlazadas = |nombre: &str| c.cotejos.iter().any(|x| x.tipo == "EXACTO" && x.detalle.contains(nombre));
+
+    assert_eq!(c.filas.len(), 5, "4 de la base y 1 alta");
+    assert!(!c.alertas.iter().any(|a| a.codigo == "RESIDENCIA_SIN_EQUIVALENCIA"), "{:#?}", c.alertas);
+    // Comuna al final del nombre de la derivación.
+    let comuna = fila_de("Persona Ficticia Comuna");
+    assert!(enlazadas("Persona Ficticia Comuna"), "{:#?}", c.cotejos);
+    assert_eq!(comuna.valores[&Columna::Residencia].texto(), "RVA - Aurora Central");
+    // W: la última bitácora del mes, sin autoría acreditada.
+    assert_eq!(comuna.valores[&Columna::Revision].texto(), "25-11-2026");
+    // Mismo RUT y RIT en otra residencia: se enlaza y se escribe la residencia de la fuente.
+    let traslado = fila_de("Persona Ficticia Traslado");
+    assert!(enlazadas("Persona Ficticia Traslado"), "{:#?}", c.cotejos);
+    assert_eq!(traslado.valores[&Columna::Residencia].texto(), "RTA - Austral");
+    assert_eq!(traslado.valores[&Columna::TipoResidencia].texto(), "AADD");
+    assert_eq!(traslado.valores[&Columna::Codigo].texto(), "000103");
+    assert_eq!(traslado.valores[&Columna::Curador].texto(), "NAD");
+    // Sin enlace: I se recalcula con la H de la planilla (01-12-2010 → 15 al 30-11-2026).
+    let sin_enlace = fila_de("Persona Ficticia Sin Enlace");
+    assert_eq!(sin_enlace.valores[&Columna::Edad].texto(), "15");
+    // Grafía del catálogo y curador persona natural.
+    let grafia = fila_de("Persona Ficticia Grafia");
+    assert_eq!(grafia.valores[&Columna::Residencia].texto(), "REM - Ayelén");
+    assert_eq!(grafia.valores[&Columna::Curador].texto(), "NAD");
+    // Alta con los valores habituales de la planilla.
+    let alta = fila_de("Persona Ficticia Alta");
+    for (col, esperado) in [
+        (Columna::Nacionalidad, "CHILENA"),
+        (Columna::Adopcion, "NO"),
+        (Columna::RitA, "N/A"),
+        (Columna::PreEgreso, "NO"),
+        (Columna::Ambulatoria, "NO"),
+        (Columna::Curador, "NO POSEE"),
+        (Columna::TipoMedida, ""),
+    ] {
+        if col == Columna::TipoMedida {
+            continue;
+        }
+        assert_eq!(alta.valores[&col].texto(), esperado, "{col:?}");
+    }
+    assert_eq!(
+        c.alertas.iter().filter(|a| a.codigo == "VALOR_POR_DEFECTO" && a.mensaje.contains("CURADOR=NO POSEE")).count(),
+        1,
+        "{:#?}",
+        c.alertas
+    );
+}
+
+#[test]
+fn categorias_de_curador_de_la_planilla() {
+    use flow_residencia::corrida::categoria_curador;
+    for (entrada, esperado) in [
+        ("Programa Mi Abogado", Some("PROGRAMA MI ABOGADO")),
+        ("NAD", Some("NAD")),
+        ("Línea de Representación Jurídica Especializada La Niñez y Adolescencia se Defiende", Some("NAD")),
+        ("(12345678-9)ABOGADA FICTICIA", Some("NAD")),
+        ("No posee", Some("NO POSEE")),
+        ("Otro curador", None),
+        ("", None),
+    ] {
+        assert_eq!(categoria_curador(entrada).as_deref(), esperado, "{entrada}");
+    }
+}
+
+#[test]
+fn encabezados_de_codigo_de_la_planilla_institucional() {
+    for encabezado in ["COD/ MEJOR NINEZ", "COD. MEJOR NINEZ", "CÓDIGO MEJOR NIÑEZ"] {
+        assert_eq!(Columna::reconocer(encabezado), Some(Columna::Codigo), "{encabezado}");
+    }
+    assert_eq!(Columna::reconocer("TIPO RESIDENCIA"), Some(Columna::TipoResidencia));
+}

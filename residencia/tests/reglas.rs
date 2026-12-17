@@ -261,7 +261,11 @@ fn v(h: Option<Historico>, base: &str, actual: &str) -> Resultado {
 fn p09_cada_sigla_inicial_completa_acredita_si() {
     for sigla in ["AFT", "PRM", "PRI", "PDC", "PEE", "PPF", "PIE"] {
         for nombre in [format!("{sigla} Ejemplo"), format!("{sigla}-PF Ejemplo"), sigla.to_lowercase() + " ejemplo"] {
-            es(&v(Some(historico(vec![programa(&nombre, "--", "SIN INFORMACIÓN")])), "NO", "Residencia X"), Accion::Escribir, "SI");
+            es(&v(Some(historico(vec![programa(&nombre, "--", "SIN INFORMACIÓN")])), "", "Residencia X"), Accion::Escribir, "SI");
+            // Un NO registrado no pasa solo a SI (brecha con la planilla final): queda propuesto.
+            let r = v(Some(historico(vec![programa(&nombre, "--", "SIN INFORMACIÓN")])), "NO", "Residencia X");
+            es(&r, Accion::Revisar, "NO");
+            assert_eq!(r.propuesto.texto(), "SI");
         }
     }
     // Guiones tipográficos también reconocidos.
@@ -301,7 +305,8 @@ fn p10_ficha_en_altas_historico_parcial_pertenencia_y_discordancia() {
     let bueno = programa("PRM E", "--", "SIN INFORMACIÓN");
     let mut parcial = historico(vec![bueno.clone()]);
     parcial.cobertura = "PARCIAL".into();
-    es(&v(Some(parcial), "NO", "R"), Accion::Escribir, "SI");
+    es(&v(Some(parcial.clone()), "", "R"), Accion::Escribir, "SI");
+    es(&v(Some(parcial), "NO", "R"), Accion::Revisar, "NO");
     let mut ajeno = programa("OTRO", "--", "x");
     ajeno.pertenencia_verificada = false;
     es(&v(Some(historico(vec![bueno.clone(), ajeno])), "NO", "R"), Accion::Revisar, "NO");
@@ -321,7 +326,7 @@ fn i(fecha: &str) -> Intervencion {
 fn w(base: Valor, propios: &[&str], otros: &[&str]) -> Resultado {
     let propios: Vec<_> = propios.iter().map(|s| i(s)).collect();
     let otros: Vec<_> = otros.iter().map(|s| i(s)).collect();
-    bitacora::evaluar(&bitacora::Entrada { corte: d(CORTE), base: &base, propias: &propios, otros_ingresos: &otros, completa: true, inciertas: 0, con_fuente: true })
+    bitacora::evaluar(&bitacora::Entrada { corte: d(CORTE), base: &base, propias: &propios, otros_ingresos: &otros, completa: true, inciertas: &[], con_fuente: true })
 }
 
 #[test]
@@ -349,13 +354,23 @@ fn p12_conserva_la_fecha_previa_cuando_corresponde() {
 #[test]
 fn p12_sin_tabla_o_con_origen_incierto_queda_constancia() {
     let base = f("2026-10-01");
-    let sin = bitacora::evaluar(&bitacora::Entrada { corte: d(CORTE), base: &base, propias: &[], otros_ingresos: &[], completa: false, inciertas: 0, con_fuente: false });
+    let sin = bitacora::evaluar(&bitacora::Entrada { corte: d(CORTE), base: &base, propias: &[], otros_ingresos: &[], completa: false, inciertas: &[], con_fuente: false });
     es(&sin, Accion::Conservar, "01-10-2026");
     assert!(sin.motivo.contains("fuente"), "{}", sin.motivo);
-    let incierta = bitacora::evaluar(&bitacora::Entrada { corte: d(CORTE), base: &base, propias: &[], otros_ingresos: &[], completa: true, inciertas: 2, con_fuente: true });
-    es(&incierta, Accion::Revisar, "01-10-2026");
+    // Brecha con la planilla final: la última bitácora del mes cuenta aunque su autoría no esté acreditada.
+    let dudosas = [i("2026-10-12"), i("2026-10-25")];
+    let incierta = bitacora::evaluar(&bitacora::Entrada { corte: d(CORTE), base: &base, propias: &[], otros_ingresos: &[], completa: true, inciertas: &dudosas, con_fuente: true });
+    es(&incierta, Accion::Escribir, "25-10-2026");
+    assert_eq!(incierta.alertas.len(), 1, "{:?}", incierta.alertas);
+    let acreditada_antes = [i("2026-10-20")];
+    let mixta = bitacora::evaluar(&bitacora::Entrada { corte: d(CORTE), base: &base, propias: &acreditada_antes, otros_ingresos: &[], completa: true, inciertas: &dudosas, con_fuente: true });
+    es(&mixta, Accion::Escribir, "25-10-2026");
+    let acreditada_despues = [i("2026-10-30")];
+    let gana_propia = bitacora::evaluar(&bitacora::Entrada { corte: d(CORTE), base: &base, propias: &acreditada_despues, otros_ingresos: &[], completa: true, inciertas: &dudosas, con_fuente: true });
+    es(&gana_propia, Accion::Escribir, "30-10-2026");
+    assert!(gana_propia.alertas.is_empty(), "{:?}", gana_propia.alertas);
     let propia = [i("2026-10-20")];
-    let parcial = bitacora::evaluar(&bitacora::Entrada { corte: d(CORTE), base: &base, propias: &propia, otros_ingresos: &[], completa: false, inciertas: 0, con_fuente: true });
+    let parcial = bitacora::evaluar(&bitacora::Entrada { corte: d(CORTE), base: &base, propias: &propia, otros_ingresos: &[], completa: false, inciertas: &[], con_fuente: true });
     es(&parcial, Accion::Escribir, "20-10-2026");
     // Esta limitación afectaría a todas las filas: no se emite como alerta.
     assert!(parcial.alertas.is_empty(), "{:?}", parcial.alertas);

@@ -129,6 +129,12 @@ impl Catalogo {
         if let Some(r) = self.mapa.get(&clave) {
             return (!self.conflictos.contains(&clave)).then_some(r);
         }
+        // «RVA CASA CENTRAL HUALPEN» = «RVA - CASA CENTRAL»: la comuna al final no distingue residencias.
+        if let Some(sin_comuna) = crate::texto::sin_localidad_final(&clave) {
+            if let Some(r) = self.mapa.get(&sin_comuna) {
+                return (!self.conflictos.contains(&sin_comuna)).then_some(r);
+            }
+        }
         let mut puntajes: Vec<(f64, &Residencia)> =
             self.mapa.values().map(|r| (similitud_palabras(&clave, &self.clave_canonica(&r.nombre)), r)).collect();
         puntajes.sort_by(|a, b| b.0.total_cmp(&a.0));

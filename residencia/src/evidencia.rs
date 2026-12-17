@@ -37,6 +37,8 @@ pub struct Bitacora {
     pub extractos_orden: Vec<String>,
     pub senales: Vec<SenalBitacora>,
     pub inciertas: usize,
+    /// Entradas con fecha sin origen o autoría comprobados.
+    pub fechas_inciertas: Vec<Intervencion>,
     pub completa: bool,
     pub con_fuente: bool,
 }
@@ -268,6 +270,7 @@ pub fn bitacoras(i: &Importacion, ingresos: &[ClaveIngreso], corte: NaiveDate) -
                 b.intervenciones.push(Intervencion { fecha, fuente });
             } else if !(e.get("origin") == "OTRO" && e.get("origin_verified") == "true") {
                 b.inciertas += 1;
+                b.fechas_inciertas.push(Intervencion { fecha, fuente: format!("{} · bitacoras {}", f.nombre, e.get("event_id")) });
             }
         }
     }

@@ -51,6 +51,14 @@ const LOCALIDADES: [&str; 27] = [
     "CURANILAHUE", "ANGOL", "SAN CARLOS", "BULNES", "COELEMU", "QUIRIHUE", "YUNGAY", "HUALPEN",
 ];
 
+/// La clave sin una comuna al final («RVA CASA CENTRAL HUALPEN» → «RVA CASA CENTRAL»), si la trae y algo queda.
+pub fn sin_localidad_final(clave: &str) -> Option<String> {
+    LOCALIDADES.iter().find_map(|l| {
+        let resto = clave.strip_suffix(l)?.strip_suffix(' ')?.trim();
+        (resto.split(' ').count() >= 2).then(|| resto.to_owned())
+    })
+}
+
 pub fn tribunal(s: &str) -> String {
     let n = format!(" {} ", normalizar(s)).replace(" STA ", " SANTA ");
     LOCALIDADES

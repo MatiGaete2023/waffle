@@ -1,0 +1,766 @@
+diff --git a/residencia/src/catalogo.rs b/residencia/src/catalogo.rs
+index 825d53e..5b2dd61 100644
+--- a/residencia/src/catalogo.rs
++++ b/residencia/src/catalogo.rs
+@@ -129,6 +129,12 @@ impl Catalogo {
+         if let Some(r) = self.mapa.get(&clave) {
+             return (!self.conflictos.contains(&clave)).then_some(r);
+         }
++        // «RVA CASA CENTRAL HUALPEN» = «RVA - CASA CENTRAL»: la comuna al final no distingue residencias.
++        if let Some(sin_comuna) = crate::texto::sin_localidad_final(&clave) {
++            if let Some(r) = self.mapa.get(&sin_comuna) {
++                return (!self.conflictos.contains(&sin_comuna)).then_some(r);
++            }
++        }
+         let mut puntajes: Vec<(f64, &Residencia)> =
+             self.mapa.values().map(|r| (similitud_palabras(&clave, &self.clave_canonica(&r.nombre)), r)).collect();
+         puntajes.sort_by(|a, b| b.0.total_cmp(&a.0));
+diff --git a/residencia/src/corrida.rs b/residencia/src/corrida.rs
+index fa80121..8ea86a0 100644
+--- a/residencia/src/corrida.rs
++++ b/residencia/src/corrida.rs
+@@ -835,6 +835,30 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
+                 t.fuentes = origen.clone();
+                 decidir(&mut c, "TRASLADO", t);
+             }
++            // C · cambio de residencia acreditado por la fuente en una fila existente enlazada.
++            if !es_alta && tiene(Columna::Residencia) {
++                let previa_c = actual(&valores, Columna::Residencia);
++                let canon_previa = catalogo.clave_canonica(&previa_c.texto());
++                if let Some(nueva) = catalogo.resolver(&r.derivacion()).filter(|x| !x.nombre.trim().is_empty()).cloned() {
++                    let canon_nueva = catalogo.clave_canonica(&nueva.nombre);
++                    let previa_resuelta = catalogo.resolver(&previa_c.texto()).map(|x| catalogo.clave_canonica(&x.nombre));
++                    if canon_nueva != canon_previa && previa_resuelta.as_ref() != Some(&canon_nueva) {
++                        let motivo = format!("La fuente sitúa el ingreso en «{}» (derivación «{}»).", nueva.nombre, r.derivacion());
++                        let res = Resultado::escribir(&previa_c, Valor::Texto(nueva.nombre.clone()), "C · residencia de la fuente", motivo.clone())
++                            .con_alerta(format!("Cambio de residencia: «{}» → «{}».", previa_c.texto(), nueva.nombre))
++                            .con_fuentes(origen.clone());
++                        aplicar(&mut c, &mut valores, &mut cambios, Columna::Residencia, "C", res);
++                        for (col, dato) in [(Columna::TipoResidencia, &nueva.tipo), (Columna::Ubicacion, &nueva.ubicacion)] {
++                            let previo = actual(&valores, col);
++                            if tiene(col) && !dato.trim().is_empty() && previo.texto().trim() != dato.trim() {
++                                let res = Resultado::escribir(&previo, Valor::Texto(dato.clone()), "C · residencia de la fuente", motivo.clone())
++                                    .con_fuentes(origen.clone());
++                                aplicar(&mut c, &mut valores, &mut cambios, col, col.titulo(), res);
++                            }
++                        }
++                    }
++                }
++            }
+             // H e I
+             let nacimiento: Vec<Valor> = r.dato(&["FEC. NACIMIENTO", "FECHA NACIMIENTO", "FECHA DE NACIMIENTO"]).cloned().into_iter().collect();
+             if tiene(Columna::Nacimiento) || tiene(Columna::Edad) {
+@@ -973,7 +997,7 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
+                             .filter_map(|o| bitacoras.get(o.clave.as_ref()?))
+                             .flat_map(|b| b.intervenciones.clone())
+                             .collect();
+-                        bitacora::evaluar(&bitacora::Entrada { corte, base: &previa, propias: &b.intervenciones, otros_ingresos: &otros, completa: b.completa, inciertas: b.inciertas, con_fuente: b.con_fuente })
++                        bitacora::evaluar(&bitacora::Entrada { corte, base: &previa, propias: &b.intervenciones, otros_ingresos: &otros, completa: b.completa, inciertas: &b.fechas_inciertas, con_fuente: b.con_fuente })
+                     }
+                     None => sin_fuente(&previa, "W · última intervención acreditada del Centro", "La fuente no trae bitácora de un ingreso identificado."),
+                 };
+@@ -982,7 +1006,7 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
+             // Autocompletado rutinario silencioso en filas existentes cuando el campo base falta o es marcador.
+             if !es_alta {
+                 let autocompletar = [
+-                    (Columna::Curador, "Curador", normalizar_curador(r), false, "CURADOR vacío o marcador en la base; completado desde Waffle."),
++                    (Columna::Curador, "Curador", normalizar_curador(r), false, "CURADOR según la fuente, en las categorías de la planilla (PROGRAMA MI ABOGADO, NAD, NO POSEE)."),
+                     (Columna::Ochenta, "80 BIS", normalizar_ochenta(r), true, "80 BIS completado o actualizado a SI desde Waffle."),
+                     (Columna::Nacionalidad, "Nacionalidad", normalizar_nacionalidad(r), false, "NACIONALIDAD vacía o marcador en la base; completada desde Waffle."),
+                     (Columna::Sexo, "Sexo", normalizar_sexo(r), false, "SEXO vacío o marcador en la base; completado desde Waffle."),
+@@ -993,7 +1017,8 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
+                     }
+                     let prev = actual(&valores, col);
+                     let elegible = vacio_o_marcador_celda(&prev)
+-                        || (mejora_no_si && normalizar(&prev.texto()) == "NO" && nuevo == "SI");
++                        || (mejora_no_si && normalizar(&prev.texto()) == "NO" && nuevo == "SI")
++                        || (col == Columna::Curador && categoria_curador(&prev.texto()).as_deref() != Some(nuevo.as_str()));
+                     if elegible && prev.texto().trim() != nuevo {
+                         let r_auto = Resultado::escribir(&prev, Valor::Texto(nuevo), "Autocompletado desde registro", motivo)
+                             .con_fuentes(origen.clone());
+@@ -1001,6 +1026,34 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
+                     }
+                 }
+             }
++            // Altas: valores habituales de la planilla institucional para lo que la fuente no trae.
++            if es_alta {
++                let q_si = normalizar(&actual(&valores, Columna::Orden).texto()) == "SI";
++                let justificacion = if q_si { "OB VIGENTE" } else { "FALTA APLICAR NOMENCLATURA" };
++                let defectos = [
++                    (Columna::Nacionalidad, "CHILENA"),
++                    (Columna::Adopcion, "NO"),
++                    (Columna::RitA, "N/A"),
++                    (Columna::PreEgreso, "NO"),
++                    (Columna::Ambulatoria, "NO"),
++                    (Columna::Curador, "NO POSEE"),
++                    (Columna::Justificacion, justificacion),
++                ];
++                let mut puestos = Vec::new();
++                for (col, defecto) in defectos {
++                    let previo = actual(&valores, col);
++                    if !tiene(col) || !vacio_o_marcador_celda(&previo) {
++                        continue;
++                    }
++                    let res = Resultado::escribir(&previo, Valor::Texto(defecto.into()), "Alta · valor por defecto", format!("La fuente no trae {}; se usa «{defecto}», como en la planilla institucional.", col.titulo()))
++                        .con_fuentes(vec!["Planilla institucional".into()]);
++                    aplicar(&mut c, &mut valores, &mut cambios, col, col.titulo(), res);
++                    puestos.push(format!("{}={defecto}", col.titulo()));
++                }
++                if !puestos.is_empty() {
++                    alerta(&mut c, "VALOR_POR_DEFECTO", format!("Alta de {}: {}.", r.nombre(), puestos.join(", ")), Some(id_final), &referencia);
++                }
++            }
+             // Extractos textuales acreditados, señales de bitácora y gestión operativa de la fila.
+             let mut extractos_fila: Vec<String> = Vec::new();
+             let mut senales_fila: Vec<evidencia::SenalBitacora> = Vec::new();
+@@ -1113,6 +1166,15 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
+                 }
+             }
+         } else {
++            // I es función de H y del corte: también se recalcula en filas sin enlace.
++            if !es_alta && tiene(Columna::Edad) && tiene(Columna::Nacimiento) {
++                let base_h = actual(&valores, Columna::Nacimiento);
++                let base_i = actual(&valores, Columna::Edad);
++                if base_h.fecha().is_some() {
++                    let (_, i) = edad::evaluar(&edad::Entrada { corte, fuente: &[], base_nacimiento: &base_h, base_edad: &base_i, edad_informada: "" });
++                    aplicar(&mut c, &mut valores, &mut cambios, Columna::Edad, "I", i.con_fuentes(vec!["Fecha de nacimiento de la planilla".into()]));
++                }
++            }
+             if tiene(Columna::Orden) {
+                 if let Some((val, motivo)) = operador.ajustes.get(&(id_ajuste.clone(), "Q".into())) {
+                     let previa = actual(&valores, Columna::Orden);
+@@ -1175,10 +1237,22 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
+         if !es_alta {
+             let residencia = valores.get(&Columna::Residencia).map(Valor::texto).unwrap_or_default();
+             let cupo = catalogo.resolver(&residencia).filter(|r| !r.codigo.is_empty());
+-            for campo in [Columna::Nombre, Columna::Rut, Columna::Codigo] {
++            let grafia = catalogo
++                .resolver(&residencia)
++                .filter(|r| !r.codigo.is_empty() && catalogo.clave_canonica(&r.nombre) == catalogo.clave_canonica(&residencia))
++                .map(|r| r.nombre.clone());
++            for campo in [Columna::Residencia, Columna::Nombre, Columna::Rut, Columna::Codigo, Columna::Curador] {
+                 let Some(previo) = valores.get(&campo) else { continue };
+                 let anterior = previo.texto();
+                 let (nuevo, regla, fuente) = match campo {
++                    Columna::Residencia => {
++                        let Some(n) = grafia.clone() else { continue };
++                        (n.clone(), "Escribir la residencia como en el catálogo de cupos", format!("RES-CUPOS-M.EDAD-EMB. PEND · {n}"))
++                    }
++                    Columna::Curador => {
++                        let Some(n) = categoria_curador(&anterior) else { continue };
++                        (n, "Curador en las categorías de la planilla (PROGRAMA MI ABOGADO, NAD, NO POSEE)", referencia.clone())
++                    }
+                     Columna::Nombre => (texto::sin_parentesis(&anterior), "Retirar las anotaciones entre paréntesis del nombre", referencia.clone()),
+                     Columna::Rut if texto::es_marcador(&anterior) || anterior.chars().all(|c| c == '0' || !c.is_alphanumeric()) => {
+                         ("0-0".into(), "Representar el RUT ausente como 0-0", referencia.clone())
+@@ -1485,11 +1559,30 @@ fn normalizar_curador(r: &Registro) -> String {
+     let curador = r.texto(&["CURADOR"]);
+     if texto::es_marcador(&curador) {
+         String::new()
+-    } else if normalizar(&curador).contains("MI ABOGADO") {
+-        "PROGRAMA MI ABOGADO".into()
+     } else {
+-        curador.trim().to_owned()
++        categoria_curador(&curador).unwrap_or_else(|| curador.trim().to_owned())
++    }
++}
++
++/// Categoría de la planilla para un curador: PROGRAMA MI ABOGADO, NAD (Línea de Representación Jurídica
++/// Especializada «La Niñez y Adolescencia se Defiende») o NO POSEE. Un curador persona natural, «(RUT)NOMBRE»,
++/// se registra como NAD, como en la planilla institucional. `None` si el texto está vacío o no se reconoce.
++pub fn categoria_curador(curador: &str) -> Option<String> {
++    let n = normalizar(curador);
++    if n.is_empty() {
++        return None;
+     }
++    let persona = curador.trim_start().starts_with('(') && curador.chars().filter(char::is_ascii_digit).count() >= 7;
++    let categoria = if n.contains("MI ABOGADO") {
++        "PROGRAMA MI ABOGADO"
++    } else if n == "NAD" || n.contains("SE DEFIENDE") || n.contains("REPRESENTACION JURIDICA ESPECIALIZADA") || persona {
++        "NAD"
++    } else if matches!(n.as_str(), "NO POSEE" | "NO TIENE" | "SIN CURADOR" | "NO") {
++        "NO POSEE"
++    } else {
++        return None;
++    };
++    Some(categoria.to_owned())
+ }
+ 
+ /// Q sin historia: un SI heredado se conserva y se explica.
+diff --git a/residencia/src/cotejo.rs b/residencia/src/cotejo.rs
+index 238b7cf..8b0bc53 100644
+--- a/residencia/src/cotejo.rs
++++ b/residencia/src/cotejo.rs
+@@ -90,8 +90,14 @@ pub fn cotejar(filas: &[(IdFila, Identidad)], fuentes: &[Identidad], fijos: &BTr
+         }
+         posibles.retain(|(_, r)| {
+             let rit = contradice(&f.rit, &r.rit);
+-            // Con paquetes, otra residencia puede ser otro ingreso: no se enlaza solo.
+-            let residencia = f.clave.is_some() && contradice(&f.residencia, &r.residencia);
++            // Con paquetes, otra residencia puede ser otro ingreso: no se enlaza solo, salvo que RUT y RIT
++            // coincidan y ningún otro registro de la misma causa esté en la residencia de la fila.
++            let misma_causa = igual(&f.rut, &r.rut) && igual(&f.rit, &r.rit);
++            let otro_en_su_residencia = fuentes.iter().any(|g| {
++                g.clave.is_some() && igual(&g.rut, &r.rut) && igual(&g.rit, &r.rit) && igual(&g.residencia, &r.residencia)
++            });
++            let residencia =
++                f.clave.is_some() && contradice(&f.residencia, &r.residencia) && !(misma_causa && !otro_en_su_residencia);
+             if rit {
+                 motivos.push("RIT distinto");
+             }
+diff --git a/residencia/src/entrada/plantilla.rs b/residencia/src/entrada/plantilla.rs
+index 750c6e2..ce16d25 100644
+--- a/residencia/src/entrada/plantilla.rs
++++ b/residencia/src/entrada/plantilla.rs
+@@ -58,7 +58,8 @@ impl Columna {
+             _ if tiene("UBICACION") => Ubicacion,
+             _ if tiene("JURISDICCION") => Jurisdiccion,
+             _ if tiene("NOMBRE") && tiene("RESIDENCIA") => Residencia,
+-            _ if tiene("CODIGO") => Codigo,
++            // «COD/ MEJOR NINEZ» y «COD. MEJOR NINEZ» en la planilla institucional.
++            _ if tiene("CODIGO") || n.starts_with("COD MEJOR") => Codigo,
+             _ if tiene("TIPO") && tiene("RESIDENCIA") => TipoResidencia,
+             _ if tiene("TRIBUNAL") => Tribunal,
+             _ if es(&["RIT CAUSA A", "RIT A"]) => RitA,
+@@ -163,6 +164,8 @@ pub struct Base {
+     pub hojas: Vec<Hoja>,
+     pub ordenes: Option<Auxiliar>,
+     pub catalogo: Option<Auxiliar>,
++    /// Hojas de la planilla institucional que el envío conserva tal como vienen (Migrantes, cupos, RESUMEN OB).
++    pub conservadas: Vec<String>,
+ }
+ 
+ /// Filas de una hoja con posiciones absolutas desde A1.
+@@ -185,6 +188,15 @@ pub fn es_hoja_catalogo(nombre: &str) -> bool {
+     normalizar(nombre).contains("CUPOS")
+ }
+ 
++pub fn es_hoja_resumen_ob(nombre: &str) -> bool {
++    normalizar(nombre).starts_with("RESUMEN OB")
++}
++
++/// Hojas de la planilla institucional que viajan sin cambios en el envío.
++pub fn es_hoja_conservada(nombre: &str) -> bool {
++    normalizar(nombre).contains("MIGRANTE") || es_hoja_catalogo(nombre) || es_hoja_resumen_ob(nombre)
++}
++
+ fn leer_hoja(estado: Estado, nombre: &str, filas: &[Vec<Valor>]) -> Result<Hoja, String> {
+     use Columna::*;
+     let obligatorias = [Nombre, Rut, Tribunal, Residencia];
+@@ -254,5 +266,6 @@ pub fn leer(ruta: &Path) -> Result<Base, String> {
+     };
+     let ordenes = auxiliar(es_hoja_ordenes)?;
+     let catalogo = auxiliar(es_hoja_catalogo)?;
+-    Ok(Base { ruta: ruta.into(), hojas, ordenes, catalogo })
++    let conservadas = nombres.iter().filter(|n| es_hoja_conservada(n) && !es_hoja_ordenes(n)).cloned().collect();
++    Ok(Base { ruta: ruta.into(), hojas, ordenes, catalogo, conservadas })
+ }
+diff --git a/residencia/src/evidencia.rs b/residencia/src/evidencia.rs
+index 80f21f6..b01b2c0 100644
+--- a/residencia/src/evidencia.rs
++++ b/residencia/src/evidencia.rs
+@@ -37,6 +37,8 @@ pub struct Bitacora {
+     pub extractos_orden: Vec<String>,
+     pub senales: Vec<SenalBitacora>,
+     pub inciertas: usize,
++    /// Entradas con fecha sin origen o autoría comprobados.
++    pub fechas_inciertas: Vec<Intervencion>,
+     pub completa: bool,
+     pub con_fuente: bool,
+ }
+@@ -268,6 +270,7 @@ pub fn bitacoras(i: &Importacion, ingresos: &[ClaveIngreso], corte: NaiveDate) -
+                 b.intervenciones.push(Intervencion { fecha, fuente });
+             } else if !(e.get("origin") == "OTRO" && e.get("origin_verified") == "true") {
+                 b.inciertas += 1;
++                b.fechas_inciertas.push(Intervencion { fecha, fuente: format!("{} · bitacoras {}", f.nombre, e.get("event_id")) });
+             }
+         }
+     }
+diff --git a/residencia/src/reglas/ambulatoria.rs b/residencia/src/reglas/ambulatoria.rs
+index 9ae3889..1fcd0ba 100644
+--- a/residencia/src/reglas/ambulatoria.rs
++++ b/residencia/src/reglas/ambulatoria.rs
+@@ -102,6 +102,9 @@ pub fn evaluar(e: &Entrada) -> Resultado {
+     let motivo = format!("Programa adicional vigente: {nombres}.");
+     let mut r = if e.base.texto().trim().eq_ignore_ascii_case("SI") {
+         Resultado::conservar(e.base, REGLA, motivo)
++    } else if !e.es_alta && e.base.texto().trim().eq_ignore_ascii_case("NO") {
++        // La planilla institucional no pasa un NO a SI por el histórico: queda como propuesta.
++        Resultado::revisar(e.base, si(), REGLA, format!("{motivo} V registra NO; revisar si corresponde cambiarlo a SI."))
+     } else {
+         Resultado::escribir(e.base, si(), REGLA, motivo)
+     };
+diff --git a/residencia/src/reglas/bitacora.rs b/residencia/src/reglas/bitacora.rs
+index 8531b9d..a3d167e 100644
+--- a/residencia/src/reglas/bitacora.rs
++++ b/residencia/src/reglas/bitacora.rs
+@@ -19,17 +19,21 @@ pub struct Entrada<'a> {
+     pub otros_ingresos: &'a [Intervencion],
+     /// La bitácora del ingreso se leyó completa hasta el corte.
+     pub completa: bool,
+-    /// Entradas del ingreso sin origen o autoría comprobados.
+-    pub inciertas: usize,
++    /// Entradas del ingreso sin origen o autoría comprobados (cuentan como revisión del mes, con alerta).
++    pub inciertas: &'a [Intervencion],
+     /// Alguna fuente trae bitácora de este ingreso.
+     pub con_fuente: bool,
+ }
+ 
+ const REGLA: &str = "W · última intervención acreditada del Centro";
++const AVISO_INCIERTA: &str = "La última bitácora del mes no tiene origen o autoría comprobados; se usa igual, como en la planilla institucional.";
+ 
+ pub fn evaluar(e: &Entrada) -> Resultado {
+     let dmy = |d: NaiveDate| d.format("%d-%m-%Y").to_string();
+-    let maxima = e.propias.iter().filter(|i| i.fecha <= e.corte).map(|i| i.fecha).max();
++    let propia = e.propias.iter().filter(|i| i.fecha <= e.corte).map(|i| i.fecha).max();
++    let incierta = e.inciertas.iter().filter(|i| i.fecha <= e.corte).map(|i| i.fecha).max();
++    let usa_incierta = incierta.is_some_and(|x| propia.is_none_or(|p| x > p));
++    let maxima = if usa_incierta { incierta } else { propia };
+     let otra = e
+         .otros_ingresos
+         .iter()
+@@ -37,7 +41,10 @@ pub fn evaluar(e: &Entrada) -> Resultado {
+         .map(|i| i.fecha)
+         .max();
+     let aviso_otro = otra.map(|o| format!("Hay una intervención más nueva ({}) en otro ingreso de la misma persona; no se usó.", dmy(o)));
+-    let mut r = decidir(e, maxima);
++    let mut r = decidir(e, maxima, usa_incierta);
++    if usa_incierta && r.cambia() {
++        r = r.con_alerta(AVISO_INCIERTA);
++    }
+     if let Some(aviso) = aviso_otro {
+         if maxima.is_none() && e.base.es_vacio() {
+             r = Resultado::revisar(e.base, Valor::Vacio, REGLA, aviso);
+@@ -48,21 +55,13 @@ pub fn evaluar(e: &Entrada) -> Resultado {
+     r
+ }
+ 
+-fn decidir(e: &Entrada, maxima: Option<NaiveDate>) -> Resultado {
++fn decidir(e: &Entrada, maxima: Option<NaiveDate>, incierta: bool) -> Resultado {
+     let dmy = |d: NaiveDate| d.format("%d-%m-%Y").to_string();
+     let previa = e.base.fecha();
+     let Some(nueva) = maxima else {
+         if !e.con_fuente {
+             return Resultado::conservar(e.base, REGLA, "Ninguna fuente trae la bitácora de este ingreso.");
+         }
+-        if e.inciertas > 0 {
+-            return Resultado::revisar(
+-                e.base,
+-                Valor::Vacio,
+-                REGLA,
+-                format!("{} entrada(s) sin origen o autoría comprobados; no se acredita intervención del Centro.", e.inciertas),
+-            );
+-        }
+         let motivo = if e.completa {
+             "Sin intervenciones del Centro hasta el corte en la bitácora leída."
+         } else {
+@@ -70,7 +69,8 @@ fn decidir(e: &Entrada, maxima: Option<NaiveDate>) -> Resultado {
+         };
+         return Resultado::conservar(e.base, REGLA, motivo);
+     };
+-    let fuentes: Vec<String> = e.propias.iter().filter(|i| i.fecha == nueva).map(|i| i.fuente.clone()).collect();
++    let origen = if incierta { e.inciertas } else { e.propias };
++    let fuentes: Vec<String> = origen.iter().filter(|i| i.fecha == nueva).map(|i| i.fuente.clone()).collect();
+     let valor = Valor::Fecha(nueva);
+     let r = if !e.base.es_vacio() && previa.is_none() {
+         Resultado::revisar(e.base, valor, REGLA, format!("El dato previo no es una fecha legible: «{}».", e.base.texto()))
+@@ -84,6 +84,8 @@ fn decidir(e: &Entrada, maxima: Option<NaiveDate>) -> Resultado {
+         );
+         r.propuesto = valor;
+         r
++    } else if incierta {
++        Resultado::escribir(e.base, valor, REGLA, format!("Última bitácora del mes, sin autoría acreditada: {}.", dmy(nueva)))
+     } else {
+         Resultado::escribir(e.base, valor, REGLA, format!("Última intervención del Centro acreditada: {}.", dmy(nueva)))
+     };
+diff --git a/residencia/src/salida/operativo.ps1 b/residencia/src/salida/operativo.ps1
+index fc8de2b..0308bc6 100644
+--- a/residencia/src/salida/operativo.ps1
++++ b/residencia/src/salida/operativo.ps1
+@@ -2,7 +2,8 @@
+ <#
+   Aplica con Excel de escritorio un plan JSON sobre una COPIA de la planilla (nunca sobre el original):
+   inserta filas, traslada (con formato y notas), escribe las celdas autorizadas, elimina las filas salientes,
+-  repone los resaltados propios como formato condicional y deja solo las dos hojas operativas.
++  repone los resaltados propios como formato condicional y deja las dos hojas operativas, ordenes y las
++  hojas institucionales que viajan sin cambios (Migrantes, cupos y RESUMEN OB, con B a E recalculados).
+ #>
+ $ErrorActionPreference = 'Stop'
+ $ProgressPreference = 'SilentlyContinue'
+@@ -198,11 +199,24 @@ try {
+       [void]$h.Range($h.Cells.Item([int]$x.encabezado, 1), $h.Cells.Item([int]$x.ultima, [int]$x.columnas)).AutoFilter()
+     }
+   }
+-  # 7. Solo las hojas operativas, ordenes (si existe) y Resumen.
++  # 7. Solo las hojas operativas, ordenes (si existe), las institucionales conservadas y Resumen.
+   $nombreOrdenes = if ($p.ordenes) { [string]$p.ordenes.nombre } else { '' }
++  $conservar = @{}
++  foreach ($nombre in @($p.conservar)) { if ($nombre) { $conservar[[string]$nombre] = $true } }
+   for ($i = $libro.Worksheets.Count; $i -ge 1; $i--) {
+     $h = $libro.Worksheets.Item($i)
+-    if (-not $hoja.ContainsKey($h.Name) -and $h.Name -cne $nombreOrdenes) { $h.Visible = -1; [void]$h.Delete() }
++    if (-not $hoja.ContainsKey($h.Name) -and $h.Name -cne $nombreOrdenes -and -not $conservar.ContainsKey($h.Name)) { $h.Visible = -1; [void]$h.Delete() }
++  }
++  $conservadas = 0
++  for ($i = 1; $i -le $libro.Worksheets.Count; $i++) { if ($conservar.ContainsKey($libro.Worksheets.Item($i).Name)) { $conservadas++ } }
++  # RESUMEN OB: B a E con los conteos de esta entrega; una celda con formula se respeta.
++  if ($p.resumen_ob -and $conservar.ContainsKey([string]$p.resumen_ob.hoja)) {
++    $hr = $libro.Worksheets.Item([string]$p.resumen_ob.hoja)
++    $valoresOb = @($p.resumen_ob.valores)
++    for ($ci = 0; $ci -lt $valoresOb.Count; $ci++) {
++      $celdaOb = $hr.Cells.Item([int]$p.resumen_ob.fila, $ci + 2)
++      if (-not $celdaOb.HasFormula) { Set-Celda $celdaOb ([double]$valoresOb[$ci]) }
++    }
+   }
+   if ($p.ordenes) {
+     $ho = $null
+@@ -304,14 +318,14 @@ try {
+   $libro = $xl.Workbooks.Open([string]$p.copia, 0, $true)
+   $conOrdenes = [int][bool]$p.ordenes
+   $conElim = [int][bool]$p.eliminados
+-  $esperadas = 2 + $conOrdenes + $conElim + [int][bool]$p.resumen + [int][bool]$p.incluir_duplicados
++  $esperadas = 2 + $conOrdenes + $conservadas + $conElim + [int][bool]$p.resumen + [int][bool]$p.incluir_duplicados
+   if ($libro.Worksheets.Count -ne $esperadas) { throw "El operativo no quedo con $esperadas hojas." }
+   for ($i = 0; $i -lt 2; $i++) {
+     if ($libro.Worksheets.Item($i + 1).Name -cne [string]$p.hojas[$i]) { throw 'El orden de las hojas operativas no es el esperado.' }
+   }
+   if ($p.ordenes -and $libro.Worksheets.Item(3).Name -cne $nombreOrdenes) { throw 'Falta la hoja de ordenes.' }
+-  if ($p.eliminados -and $libro.Worksheets.Item(3 + $conOrdenes).Name -cne 'Registros Eliminados') { throw 'Falta la hoja Registros Eliminados.' }
+-  if ($p.resumen -and $libro.Worksheets.Item(3 + $conOrdenes + $conElim).Name -cne 'Resumen') { throw 'Falta la hoja Resumen.' }
++  if ($p.eliminados -and $libro.Worksheets.Item(3 + $conOrdenes + $conservadas).Name -cne 'Registros Eliminados') { throw 'Falta la hoja Registros Eliminados.' }
++  if ($p.resumen -and $libro.Worksheets.Item(3 + $conOrdenes + $conservadas + $conElim).Name -cne 'Resumen') { throw 'Falta la hoja Resumen.' }
+   if ($p.incluir_duplicados -and $libro.Worksheets.Item($esperadas).Name -cne 'Duplicados') { throw 'Falta la hoja Duplicados.' }
+   $notasDespues = Get-Notas $libro
+   if ($notasDespues -ne $notasAntes) { throw "El numero de notas cambio de $notasAntes a $notasDespues." }
+@@ -325,7 +339,7 @@ catch {
+ }
+ finally {
+   if ($libro) { try { $libro.Close($false) } catch {} }
+-  foreach ($objeto in @($primera,$segunda,$tercera,$ho,$he,$r,$dup,$h,$a,$de,$rango,$celda,$regla,$condiciones,$formulas,$used)) {
++  foreach ($objeto in @($primera,$segunda,$tercera,$ho,$hr,$celdaOb,$he,$r,$dup,$h,$a,$de,$rango,$celda,$regla,$condiciones,$formulas,$used)) {
+     if ($objeto -and [Runtime.InteropServices.Marshal]::IsComObject($objeto)) { try { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($objeto) } catch {} }
+   }
+   if ($xl) { try { $xl.Quit() } catch {}; [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($xl) }
+diff --git a/residencia/src/salida/operativo.rs b/residencia/src/salida/operativo.rs
+index 16bdc29..1b09b77 100644
+--- a/residencia/src/salida/operativo.rs
++++ b/residencia/src/salida/operativo.rs
+@@ -214,12 +214,27 @@ pub(super) fn plan(
+         filas.iter().map(|f| f.iter().map(valor_json).collect::<Vec<Value>>()).collect::<Vec<Vec<Value>>>()
+     });
+     let nombres: Vec<&str> = hojas.values().map(|h| h.nombre.as_str()).collect();
++    let resumen_ob = insumos
++        .base
++        .conservadas
++        .iter()
++        .find(|n| crate::entrada::plantilla::es_hoja_resumen_ob(n))
++        .map(|n| json!({"hoja": n, "fila": 2, "valores": resumen_ob(c)}));
+     let duplicados = if incluir_duplicados { crate::duplicados::detectar(c).iter().map(|d| json!([d.grupo_id,d.criterio,d.alcance,d.hoja,d.fila,d.tribunal,d.rit,d.rut,d.nombre,d.residencia,d.clave,d.observacion])).collect::<Vec<_>>() } else { Vec::new() };
+     json!({"copia": copia, "origen": if extras.origen_xls { copia.with_file_name(super::ENTRADA_XLS) } else { copia.to_path_buf() }, "origen_xls": extras.origen_xls, "incluir_regla_alerta": incluir_regla_alerta, "incluir_duplicados": incluir_duplicados, "duplicados": duplicados, "duplicados_encabezados": ["GRUPO_ID","CRITERIO","ALCANCE","HOJA","FILA FINAL","TRIBUNAL","RIT","RUT","NOMBRE NNA","RESIDENCIA","CLAVE INGRESO","OBSERVACIÓN"], "hojas": nombres, "insertar": insertar, "altas": altas, "copiar": copiar,
+         "celdas": celdas, "borrar": borrar, "eliminados_origen": eliminados_origen,
+         "numeracion": numeracion, "columnas_alerta": columnas_alerta,
+         "colores": colores, "filtros": filtros, "formato_fechas": fechas, "ordenes": ordenes,
+-        "eliminados": eliminados_json, "resumen": resumen})
++        "eliminados": eliminados_json, "resumen": resumen,
++        "conservar": insumos.base.conservadas, "resumen_ob": resumen_ob})
++}
++
++/// RESUMEN OB, B a E de la fila 2: total de NNA, con orden de búsqueda, y de esas, causas P y X.
++pub(crate) fn resumen_ob(c: &Corrida) -> [u32; 4] {
++    let texto = |f: &FilaSalida, col: Columna| f.valores.get(&col).map(|v| crate::texto::normalizar(&v.texto())).unwrap_or_default();
++    let con_ob: Vec<_> = c.filas.iter().filter(|f| texto(f, Columna::Orden) == "SI").collect();
++    let causa = |letra: char| con_ob.iter().filter(|f| texto(f, Columna::Rit).starts_with(letra)).count() as u32;
++    [c.filas.len() as u32, con_ob.len() as u32, causa('P'), causa('X')]
+ }
+ 
+ #[cfg(windows)]
+@@ -392,9 +407,12 @@ mod pruebas {
+             h.write_string(1, 2, "P-1-2099").unwrap();
+             h.write_string(1, 3, "Juzgado Sintético").unwrap();
+             h.write_string(1, 4, "Aurora").unwrap();
+-            h.write_string(1, 7, "NO").unwrap();
++            h.write_string(1, 7, if nombre == "CUMPLIMIENTO" { "SI" } else { "NO" }).unwrap();
+             h.write_string(1, 9, "NO").unwrap();
+         }
++        for nombre in ["NNA Migrantes", "RESUMEN OB"] {
++            wb.add_worksheet().set_name(nombre).unwrap().write_string(0, 0, "DATO").unwrap();
++        }
+         wb.save(&base).unwrap();
+         let leg = dir.join("legado.xlsx");
+         let mut wbl = rust_xlsxwriter::Workbook::new();
+@@ -457,6 +475,10 @@ mod pruebas {
+         assert!(limpio["duplicados"].as_array().unwrap().is_empty());
+         assert_eq!(limpio["incluir_regla_alerta"], json!(false));
+         assert_eq!(limpio["origen_xls"], json!(false));
++        // Envío limpio: Migrantes y RESUMEN OB viajan; B a E de RESUMEN OB se recalculan.
++        assert_eq!(limpio["conservar"], json!(["NNA Migrantes", "RESUMEN OB"]));
++        assert_eq!(limpio["resumen_ob"]["hoja"], json!("RESUMEN OB"));
++        assert_eq!(limpio["resumen_ob"]["valores"], json!([corrida.filas.len(), 1, 1, 0]));
+         let _ = std::fs::remove_dir_all(&dir);
+     }
+ }
+diff --git a/residencia/src/texto.rs b/residencia/src/texto.rs
+index 714c056..369b841 100644
+--- a/residencia/src/texto.rs
++++ b/residencia/src/texto.rs
+@@ -51,6 +51,14 @@ const LOCALIDADES: [&str; 27] = [
+     "CURANILAHUE", "ANGOL", "SAN CARLOS", "BULNES", "COELEMU", "QUIRIHUE", "YUNGAY", "HUALPEN",
+ ];
+ 
++/// La clave sin una comuna al final («RVA CASA CENTRAL HUALPEN» → «RVA CASA CENTRAL»), si la trae y algo queda.
++pub fn sin_localidad_final(clave: &str) -> Option<String> {
++    LOCALIDADES.iter().find_map(|l| {
++        let resto = clave.strip_suffix(l)?.strip_suffix(' ')?.trim();
++        (resto.split(' ').count() >= 2).then(|| resto.to_owned())
++    })
++}
++
+ pub fn tribunal(s: &str) -> String {
+     let n = format!(" {} ", normalizar(s)).replace(" STA ", " SANTA ");
+     LOCALIDADES
+diff --git a/residencia/tests/corrida.rs b/residencia/tests/corrida.rs
+index ad2dba5..d92ad83 100644
+--- a/residencia/tests/corrida.rs
++++ b/residencia/tests/corrida.rs
+@@ -1000,3 +1000,150 @@ fn regla_n_rit_autocompletado_gestion_overrides_y_depuracion_ordenes() {
+     assert_eq!(f1_adj.valores[&Columna::Orden].texto(), "NO");
+     assert_eq!(c2.ordenes.as_ref().unwrap().0.filas.len(), 1, "sin Q=SI solo queda el encabezado");
+ }
++
++/// Brecha con la planilla institucional (análisis del 17-12-2026): enlace por RUT y RIT con otra residencia,
++/// comuna al final del nombre, grafía del catálogo, curador por categoría, W sin autoría acreditada, I en filas
++/// sin enlace y valores por defecto de las altas.
++#[test]
++fn brecha_planilla_final_enlace_residencia_curador_w_i_y_altas() {
++    let dir = temporal("brecha_final");
++    let ruta_base = dir.join("base.xlsx");
++    let enc = vec![
++        "NOMBRE NNA", "RUT NNA", "RIT CAUSA", "TRIBUNAL COMPETENTE", "NOMBRE RESIDENCIA", "COD/ MEJOR NINEZ",
++        "TIPO RESIDENCIA", "UBICACION JURISDICCIONAL DE LA RESIDENCIA", "NACIONALIDAD", "FECHA NACIMIENTO", "EDAD",
++        "CURADOR AD LITEM", "POSEE ORDEN DE BUSQUEDA", "POSEE MEDIDA AMBULATORIA (SI - NO)",
++        "ULTIMA REVISION DE MEDIDA POR EL CSMP (fecha bitacora)", "NNA EN PROCESO DE SUSCEPTIBILIDAD O ADOPCION (SI - NO)",
++        "RIT CAUSA A", "NNA CON PRE-EGRESO",
++    ];
++    let fila = |nombre: &'static str, rut: &'static str, rit: &'static str, res: &'static str, curador: &'static str| {
++        vec![nombre, rut, rit, "JF CONCEPCION", res, "", "OCA", "CONCEPCION", "CHILENA", "01-12-2010", "14", curador, "NO", "NO", "28-10-2026", "NO", "N/A", "NO"]
++    };
++    libro(&ruta_base, &[
++        ("CUMPLIMIENTO", vec![
++            enc.clone(),
++            fila("Persona Ficticia Comuna", "11111111-2", "X-1-2099", "RVA - Aurora Central", "PROGRAMA MI ABOGADO"),
++            fila("Persona Ficticia Traslado", "22222222-3", "X-2-2099", "RTA - Boreal", "PROGRAMA MI ABOGADO"),
++            fila("Persona Ficticia Sin Enlace", "33333333-4", "X-3-2099", "RTA - Boreal", "PROGRAMA MI ABOGADO"),
++            fila("Persona Ficticia Grafia", "44444444-5", "X-4-2099", "REM - Ayelen", "(12345678-9)ABOGADA FICTICIA"),
++        ]),
++        ("ESPERA", vec![enc.clone()]),
++        ("RES-CUPOS-M.EDAD-EMB. PEND", vec![
++            vec!["NOMBRE RESIDENCIA", "CÓDIGO MEJOR NIÑEZ", "TIPO RESIDENCIA"],
++            vec!["RVA - Aurora Central", "000101", "OCA"],
++            vec!["RTA - Boreal", "000102", "OCA"],
++            vec!["RTA - Austral", "000103", "AADD"],
++            vec!["REM - Ayelén", "000104", "OCA"],
++        ]),
++    ]);
++
++    const REG_ENC: &str = "capture_id,query_id,source_system,court_code,court_name,rit_original,cause_id,ingreso_id,person_id,program_id,modality_raw,modality_code,tab,captured_at,original_file,original_sheet,original_row,source_sha256,coverage,record_id,record_type,identity_status,raw_json,normalized_json";
++    const BIT_ENC: &str = "capture_id,query_id,source_system,court_code,court_name,rit_original,cause_id,ingreso_id,person_id,program_id,modality_raw,modality_code,tab,captured_at,original_file,original_sheet,original_row,source_sha256,coverage,event_id,event_at,time_precision,time_zone,origin,origin_verified,author,event_type,text,response,response_at,identity_status";
++    let sha = "e".repeat(64);
++    let cap = "cap-brecha";
++    let capturada = "2026-11-30T15:00:00-03:00";
++    let tribunal = "Juzgado de Familia Concepción";
++    let mk_reg = |rit: &str, causa: &str, ing: &str, nom: &str, rut: &str, deriv: &str, curador: &str| {
++        let raw = serde_json::json!({"RIT": rit, "TRIBUNAL": tribunal, "RUT": rut, "NOMBRE": nom, "DERIVACIÓN": deriv, "CURADOR": curador}).to_string();
++        vec![cap, "q-cump", "RUS", "49", tribunal, rit, causa, ing, "", "p1", "1", "1", "Cumplimiento", capturada, "f.xls", "H1", "2", &sha, "COMPLETA", ing, "CUMPLIMIENTO", "VERIFICADA", &raw, &raw]
++            .into_iter().map(String::from).collect::<Vec<_>>()
++    };
++    let registros = vec![
++        mk_reg("X-1-2099", "c-1", "ing-1", "Persona Ficticia Comuna", "11111111-2", "RVA AURORA CENTRAL CONCEPCION", "PROGRAMA MI ABOGADO"),
++        mk_reg("X-2-2099", "c-2", "ing-2", "Persona Ficticia Traslado", "22222222-3", "RTA - Austral", "LA NIÑEZ Y ADOLESCENCIA SE DEFIENDE"),
++        // Mismo RUT, otro RIT: aparece en la fuente pero no se enlaza.
++        mk_reg("X-9-2099", "c-9", "ing-9", "Persona Ficticia Sin Enlace", "33333333-4", "RTA - Boreal", ""),
++        mk_reg("X-4-2099", "c-4", "ing-4", "Persona Ficticia Grafia", "44444444-5", "REM - Ayelén", ""),
++        mk_reg("X-5-2099", "c-5", "ing-5", "Persona Ficticia Alta", "55555555-6", "RTA - Austral", ""),
++    ];
++    let bitacoras = vec![
++        // Sin origen ni autoría comprobados: igual cuenta como la revisión del mes.
++        vec![cap, "diary-1", "RUS", "49", tribunal, "X-1-2099", "c-1", "ing-1", "", "", "", "", "BITACORAS", capturada, "b.html", "TablaInforme", "2", &sha, "COMPLETA", "diary-1-1", "2026-11-25", "DIA", "America/Santiago", "DESCONOCIDO", "false", "", "Al tribunal", "Revisión mensual de la medida.", "", "", "VERIFICADA"]
++            .into_iter().map(String::from).collect::<Vec<_>>(),
++    ];
++    let listado = |tab: &str, cobertura: &str| serde_json::json!({
++        "query_id": if tab == "Espera" { "q-esp" } else { "q-cump" },"source_system":"RUS","screen":"seguimiento","tab":tab,"court_code":"49","court_name":tribunal,"modality_code":"1","coverage":cobertura,"captured_at":capturada,
++        "filters_json":format!(r#"{{"tribunal":"49","tab":"{tab}","modality":"1","screen":"seguimiento","state":"1","tribunal_nombre":"{tribunal}","modalidad_nombre":"Residencia","fecha_descarga":"{capturada}"}}"#),
++        "expected_pages":"1","saved_pages":"1","period_from":"","period_to":"","time_zone":"America/Santiago","history_complete":"false","institutional_verified":"false","error":""
++    });
++    let consultas = vec![
++        listado("Cumplimiento", "COMPLETA"),
++        listado("Espera", "VACIA_COMPROBADA"),
++        serde_json::json!({"query_id":"diary-1","source_system":"RUS","screen":"bitacoras","tab":"BITACORAS","court_code":"49","court_name":tribunal,"modality_code":"","coverage":"COMPLETA","captured_at":capturada,"filters_json":r#"{"remote_identity":{"source_system":"RUS","court_code":"49","cause_id":"c-1","ingreso_id":"ing-1"}}"#,"expected_pages":"1","saved_pages":"1","period_from":"","period_to":"","time_zone":"America/Santiago","history_complete":"false","institutional_verified":"false","error":""}),
++    ];
++    let zip = dir.join("brecha.zip");
++    std::fs::write(&zip, construir_zip(&[("registros", REG_ENC, registros), ("bitacoras", BIT_ENC, bitacoras)], consultas, vec![], cap)).unwrap();
++
++    let insumos = corrida::cargar(&Fuentes { base: ruta_base, capturas: vec![zip], legado: None, control_previo: None }).unwrap();
++    let c = corrida::evaluar(&insumos, "2026-11-30".parse().unwrap(), &Operador::default()).unwrap();
++    let fila_de = |nombre: &str| c.filas.iter().find(|f| f.valores[&Columna::Nombre].texto() == nombre).unwrap_or_else(|| panic!("{nombre}: {:#?}", c.alertas));
++    let enlazadas = |nombre: &str| c.cotejos.iter().any(|x| x.tipo == "EXACTO" && x.detalle.contains(nombre));
++
++    assert_eq!(c.filas.len(), 5, "4 de la base y 1 alta");
++    assert!(!c.alertas.iter().any(|a| a.codigo == "RESIDENCIA_SIN_EQUIVALENCIA"), "{:#?}", c.alertas);
++    // Comuna al final del nombre de la derivación.
++    let comuna = fila_de("Persona Ficticia Comuna");
++    assert!(enlazadas("Persona Ficticia Comuna"), "{:#?}", c.cotejos);
++    assert_eq!(comuna.valores[&Columna::Residencia].texto(), "RVA - Aurora Central");
++    // W: la última bitácora del mes, sin autoría acreditada.
++    assert_eq!(comuna.valores[&Columna::Revision].texto(), "25-11-2026");
++    // Mismo RUT y RIT en otra residencia: se enlaza y se escribe la residencia de la fuente.
++    let traslado = fila_de("Persona Ficticia Traslado");
++    assert!(enlazadas("Persona Ficticia Traslado"), "{:#?}", c.cotejos);
++    assert_eq!(traslado.valores[&Columna::Residencia].texto(), "RTA - Austral");
++    assert_eq!(traslado.valores[&Columna::TipoResidencia].texto(), "AADD");
++    assert_eq!(traslado.valores[&Columna::Codigo].texto(), "000103");
++    assert_eq!(traslado.valores[&Columna::Curador].texto(), "NAD");
++    // Sin enlace: I se recalcula con la H de la planilla (01-12-2010 → 15 al 30-11-2026).
++    let sin_enlace = fila_de("Persona Ficticia Sin Enlace");
++    assert_eq!(sin_enlace.valores[&Columna::Edad].texto(), "15");
++    // Grafía del catálogo y curador persona natural.
++    let grafia = fila_de("Persona Ficticia Grafia");
++    assert_eq!(grafia.valores[&Columna::Residencia].texto(), "REM - Ayelén");
++    assert_eq!(grafia.valores[&Columna::Curador].texto(), "NAD");
++    // Alta con los valores habituales de la planilla.
++    let alta = fila_de("Persona Ficticia Alta");
++    for (col, esperado) in [
++        (Columna::Nacionalidad, "CHILENA"),
++        (Columna::Adopcion, "NO"),
++        (Columna::RitA, "N/A"),
++        (Columna::PreEgreso, "NO"),
++        (Columna::Ambulatoria, "NO"),
++        (Columna::Curador, "NO POSEE"),
++        (Columna::TipoMedida, ""),
++    ] {
++        if col == Columna::TipoMedida {
++            continue;
++        }
++        assert_eq!(alta.valores[&col].texto(), esperado, "{col:?}");
++    }
++    assert_eq!(
++        c.alertas.iter().filter(|a| a.codigo == "VALOR_POR_DEFECTO" && a.mensaje.contains("CURADOR=NO POSEE")).count(),
++        1,
++        "{:#?}",
++        c.alertas
++    );
++}
++
++#[test]
++fn categorias_de_curador_de_la_planilla() {
++    use flow_residencia::corrida::categoria_curador;
++    for (entrada, esperado) in [
++        ("Programa Mi Abogado", Some("PROGRAMA MI ABOGADO")),
++        ("NAD", Some("NAD")),
++        ("Línea de Representación Jurídica Especializada La Niñez y Adolescencia se Defiende", Some("NAD")),
++        ("(12345678-9)ABOGADA FICTICIA", Some("NAD")),
++        ("No posee", Some("NO POSEE")),
++        ("Otro curador", None),
++        ("", None),
++    ] {
++        assert_eq!(categoria_curador(entrada).as_deref(), esperado, "{entrada}");
++    }
++}
++
++#[test]
++fn encabezados_de_codigo_de_la_planilla_institucional() {
++    for encabezado in ["COD/ MEJOR NINEZ", "COD. MEJOR NINEZ", "CÓDIGO MEJOR NIÑEZ"] {
++        assert_eq!(Columna::reconocer(encabezado), Some(Columna::Codigo), "{encabezado}");
++    }
++    assert_eq!(Columna::reconocer("TIPO RESIDENCIA"), Some(Columna::TipoResidencia));
++}
+diff --git a/residencia/tests/datos/esperado_s8.json b/residencia/tests/datos/esperado_s8.json
+index 0240f7e..637cb4e 100644
+--- a/residencia/tests/datos/esperado_s8.json
++++ b/residencia/tests/datos/esperado_s8.json
+@@ -1,11 +1,12 @@
+ {
+   "_origen": "Escrito a mano desde docs/residencia/Plan_ejecucion_Informe_Residencia.md §8, antes de existir el motor. No regenerar desde código.",
++  "_decision_20261217": "El usuario ordenó acercar el informe a la planilla institucional: un NO en V ya no pasa solo a SI por el histórico; queda propuesto (REVISAR). Por eso V esperado = NO en A1 y A2.",
+   "corte": "2026-10-31",
+   "filas": [
+     {
+       "ingreso_id": "ingreso-A1", "persona": "A", "hoja": "ESPERA",
+       "base": { "Q": "NO", "V": "NO", "W": null, "H": null, "I": 16 },
+-      "esperado": { "Q": "SI", "V": "SI", "W": "2026-10-22", "H": "2010-11-01", "I": 15, "resaltada_por_orden": true },
++      "esperado": { "Q": "SI", "V": "NO", "W": "2026-10-22", "H": "2010-11-01", "I": 15, "resaltada_por_orden": true },
+       "edad_fuente": 16,
+       "centro_acreditado": ["2026-10-12", "2026-10-22"],
+       "otra_entidad": ["2026-10-26"]
+@@ -13,7 +14,7 @@
+     {
+       "ingreso_id": "ingreso-A2", "persona": "A", "hoja": "CUMPLIMIENTO",
+       "base": { "Q": "NO", "V": "NO", "W": "2026-10-30", "H": null, "I": 16 },
+-      "esperado": { "Q": "SI", "V": "SI", "W": "2026-10-30", "H": "2010-11-01", "I": 15, "resaltada_por_orden": true },
++      "esperado": { "Q": "SI", "V": "NO", "W": "2026-10-30", "H": "2010-11-01", "I": 15, "resaltada_por_orden": true },
+       "edad_fuente": 16,
+       "centro_acreditado": ["2026-10-28"],
+       "otra_entidad": []
+diff --git a/residencia/tests/reglas.rs b/residencia/tests/reglas.rs
+index a39bb4b..c17f24d 100644
+--- a/residencia/tests/reglas.rs
++++ b/residencia/tests/reglas.rs
+@@ -261,7 +261,11 @@ fn v(h: Option<Historico>, base: &str, actual: &str) -> Resultado {
+ fn p09_cada_sigla_inicial_completa_acredita_si() {
+     for sigla in ["AFT", "PRM", "PRI", "PDC", "PEE", "PPF", "PIE"] {
+         for nombre in [format!("{sigla} Ejemplo"), format!("{sigla}-PF Ejemplo"), sigla.to_lowercase() + " ejemplo"] {
+-            es(&v(Some(historico(vec![programa(&nombre, "--", "SIN INFORMACIÓN")])), "NO", "Residencia X"), Accion::Escribir, "SI");
++            es(&v(Some(historico(vec![programa(&nombre, "--", "SIN INFORMACIÓN")])), "", "Residencia X"), Accion::Escribir, "SI");
++            // Un NO registrado no pasa solo a SI (brecha con la planilla final): queda propuesto.
++            let r = v(Some(historico(vec![programa(&nombre, "--", "SIN INFORMACIÓN")])), "NO", "Residencia X");
++            es(&r, Accion::Revisar, "NO");
++            assert_eq!(r.propuesto.texto(), "SI");
+         }
+     }
+     // Guiones tipográficos también reconocidos.
+@@ -301,7 +305,8 @@ fn p10_ficha_en_altas_historico_parcial_pertenencia_y_discordancia() {
+     let bueno = programa("PRM E", "--", "SIN INFORMACIÓN");
+     let mut parcial = historico(vec![bueno.clone()]);
+     parcial.cobertura = "PARCIAL".into();
+-    es(&v(Some(parcial), "NO", "R"), Accion::Escribir, "SI");
++    es(&v(Some(parcial.clone()), "", "R"), Accion::Escribir, "SI");
++    es(&v(Some(parcial), "NO", "R"), Accion::Revisar, "NO");
+     let mut ajeno = programa("OTRO", "--", "x");
+     ajeno.pertenencia_verificada = false;
+     es(&v(Some(historico(vec![bueno.clone(), ajeno])), "NO", "R"), Accion::Revisar, "NO");
+@@ -321,7 +326,7 @@ fn i(fecha: &str) -> Intervencion {
+ fn w(base: Valor, propios: &[&str], otros: &[&str]) -> Resultado {
+     let propios: Vec<_> = propios.iter().map(|s| i(s)).collect();
+     let otros: Vec<_> = otros.iter().map(|s| i(s)).collect();
+-    bitacora::evaluar(&bitacora::Entrada { corte: d(CORTE), base: &base, propias: &propios, otros_ingresos: &otros, completa: true, inciertas: 0, con_fuente: true })
++    bitacora::evaluar(&bitacora::Entrada { corte: d(CORTE), base: &base, propias: &propios, otros_ingresos: &otros, completa: true, inciertas: &[], con_fuente: true })
+ }
+ 
+ #[test]
+@@ -349,13 +354,23 @@ fn p12_conserva_la_fecha_previa_cuando_corresponde() {
+ #[test]
+ fn p12_sin_tabla_o_con_origen_incierto_queda_constancia() {
+     let base = f("2026-10-01");
+-    let sin = bitacora::evaluar(&bitacora::Entrada { corte: d(CORTE), base: &base, propias: &[], otros_ingresos: &[], completa: false, inciertas: 0, con_fuente: false });
++    let sin = bitacora::evaluar(&bitacora::Entrada { corte: d(CORTE), base: &base, propias: &[], otros_ingresos: &[], completa: false, inciertas: &[], con_fuente: false });
+     es(&sin, Accion::Conservar, "01-10-2026");
+     assert!(sin.motivo.contains("fuente"), "{}", sin.motivo);
+-    let incierta = bitacora::evaluar(&bitacora::Entrada { corte: d(CORTE), base: &base, propias: &[], otros_ingresos: &[], completa: true, inciertas: 2, con_fuente: true });
+-    es(&incierta, Accion::Revisar, "01-10-2026");
++    // Brecha con la planilla final: la última bitácora del mes cuenta aunque su autoría no esté acreditada.
++    let dudosas = [i("2026-10-12"), i("2026-10-25")];
++    let incierta = bitacora::evaluar(&bitacora::Entrada { corte: d(CORTE), base: &base, propias: &[], otros_ingresos: &[], completa: true, inciertas: &dudosas, con_fuente: true });
++    es(&incierta, Accion::Escribir, "25-10-2026");
++    assert_eq!(incierta.alertas.len(), 1, "{:?}", incierta.alertas);
++    let acreditada_antes = [i("2026-10-20")];
++    let mixta = bitacora::evaluar(&bitacora::Entrada { corte: d(CORTE), base: &base, propias: &acreditada_antes, otros_ingresos: &[], completa: true, inciertas: &dudosas, con_fuente: true });
++    es(&mixta, Accion::Escribir, "25-10-2026");
++    let acreditada_despues = [i("2026-10-30")];
++    let gana_propia = bitacora::evaluar(&bitacora::Entrada { corte: d(CORTE), base: &base, propias: &acreditada_despues, otros_ingresos: &[], completa: true, inciertas: &dudosas, con_fuente: true });
++    es(&gana_propia, Accion::Escribir, "30-10-2026");
++    assert!(gana_propia.alertas.is_empty(), "{:?}", gana_propia.alertas);
+     let propia = [i("2026-10-20")];
+-    let parcial = bitacora::evaluar(&bitacora::Entrada { corte: d(CORTE), base: &base, propias: &propia, otros_ingresos: &[], completa: false, inciertas: 0, con_fuente: true });
++    let parcial = bitacora::evaluar(&bitacora::Entrada { corte: d(CORTE), base: &base, propias: &propia, otros_ingresos: &[], completa: false, inciertas: &[], con_fuente: true });
+     es(&parcial, Accion::Escribir, "20-10-2026");
+     // Esta limitación afectaría a todas las filas: no se emite como alerta.
+     assert!(parcial.alertas.is_empty(), "{:?}", parcial.alertas);

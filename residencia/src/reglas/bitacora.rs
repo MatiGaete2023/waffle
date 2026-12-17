@@ -19,17 +19,21 @@ pub struct Entrada<'a> {
     pub otros_ingresos: &'a [Intervencion],
     /// La bitácora del ingreso se leyó completa hasta el corte.
     pub completa: bool,
-    /// Entradas del ingreso sin origen o autoría comprobados.
-    pub inciertas: usize,
+    /// Entradas del ingreso sin origen o autoría comprobados (cuentan como revisión del mes, con alerta).
+    pub inciertas: &'a [Intervencion],
     /// Alguna fuente trae bitácora de este ingreso.
     pub con_fuente: bool,
 }
 
 const REGLA: &str = "W · última intervención acreditada del Centro";
+const AVISO_INCIERTA: &str = "La última bitácora del mes no tiene origen o autoría comprobados; se usa igual, como en la planilla institucional.";
 
 pub fn evaluar(e: &Entrada) -> Resultado {
     let dmy = |d: NaiveDate| d.format("%d-%m-%Y").to_string();
-    let maxima = e.propias.iter().filter(|i| i.fecha <= e.corte).map(|i| i.fecha).max();
+    let propia = e.propias.iter().filter(|i| i.fecha <= e.corte).map(|i| i.fecha).max();
+    let incierta = e.inciertas.iter().filter(|i| i.fecha <= e.corte).map(|i| i.fecha).max();
+    let usa_incierta = incierta.is_some_and(|x| propia.is_none_or(|p| x > p));
+    let maxima = if usa_incierta { incierta } else { propia };
     let otra = e
         .otros_ingresos
         .iter()
@@ -37,7 +41,10 @@ pub fn evaluar(e: &Entrada) -> Resultado {
         .map(|i| i.fecha)
         .max();
     let aviso_otro = otra.map(|o| format!("Hay una intervención más nueva ({}) en otro ingreso de la misma persona; no se usó.", dmy(o)));
-    let mut r = decidir(e, maxima);
+    let mut r = decidir(e, maxima, usa_incierta);
+    if usa_incierta && r.cambia() {
+        r = r.con_alerta(AVISO_INCIERTA);
+    }
     if let Some(aviso) = aviso_otro {
         if maxima.is_none() && e.base.es_vacio() {
             r = Resultado::revisar(e.base, Valor::Vacio, REGLA, aviso);
@@ -48,20 +55,12 @@ pub fn evaluar(e: &Entrada) -> Resultado {
     r
 }
 
-fn decidir(e: &Entrada, maxima: Option<NaiveDate>) -> Resultado {
+fn decidir(e: &Entrada, maxima: Option<NaiveDate>, incierta: bool) -> Resultado {
     let dmy = |d: NaiveDate| d.format("%d-%m-%Y").to_string();
     let previa = e.base.fecha();
     let Some(nueva) = maxima else {
         if !e.con_fuente {
             return Resultado::conservar(e.base, REGLA, "Ninguna fuente trae la bitácora de este ingreso.");
-        }
-        if e.inciertas > 0 {
-            return Resultado::revisar(
-                e.base,
-                Valor::Vacio,
-                REGLA,
-                format!("{} entrada(s) sin origen o autoría comprobados; no se acredita intervención del Centro.", e.inciertas),
-            );
         }
         let motivo = if e.completa {
             "Sin intervenciones del Centro hasta el corte en la bitácora leída."
@@ -70,7 +69,8 @@ fn decidir(e: &Entrada, maxima: Option<NaiveDate>) -> Resultado {
         };
         return Resultado::conservar(e.base, REGLA, motivo);
     };
-    let fuentes: Vec<String> = e.propias.iter().filter(|i| i.fecha == nueva).map(|i| i.fuente.clone()).collect();
+    let origen = if incierta { e.inciertas } else { e.propias };
+    let fuentes: Vec<String> = origen.iter().filter(|i| i.fecha == nueva).map(|i| i.fuente.clone()).collect();
     let valor = Valor::Fecha(nueva);
     let r = if !e.base.es_vacio() && previa.is_none() {
         Resultado::revisar(e.base, valor, REGLA, format!("El dato previo no es una fecha legible: «{}».", e.base.texto()))
@@ -84,6 +84,8 @@ fn decidir(e: &Entrada, maxima: Option<NaiveDate>) -> Resultado {
         );
         r.propuesto = valor;
         r
+    } else if incierta {
+        Resultado::escribir(e.base, valor, REGLA, format!("Última bitácora del mes, sin autoría acreditada: {}.", dmy(nueva)))
     } else {
         Resultado::escribir(e.base, valor, REGLA, format!("Última intervención del Centro acreditada: {}.", dmy(nueva)))
     };
