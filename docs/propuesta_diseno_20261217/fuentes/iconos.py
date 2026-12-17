@@ -47,6 +47,28 @@ ICONOS = {
     "atencion": [("p", [(12, 3.8), (21.2, 19.6), (2.8, 19.6)], True), ("p", [(12, 9.6), (12, 14)], False), ("c", 12, 16.8, 0.35)],
     "hilo": [("p", [(3.5, 20.5), (16.4, 7.6)], False), ("c", 18, 6, 2),
              ("b", (19.4, 7.4), (21, 12), (13, 11), (12, 15.5)), ("b", (12, 15.5), (11.2, 19.4), (17.5, 20.5), (20.5, 17.5))],
+    # Acciones: reemplazan los símbolos de texto (💾 📁 🔍 ↻ …) que hoy dependen de la fuente.
+    "guardar": [("r", 4, 3.5, 16, 17, 2.2), ("p", [(8, 3.5), (8, 8.5), (15, 8.5), (15, 3.5)], False), ("r", 7.5, 13, 9, 7.5, 1.2)],
+    "carpeta": [("p", [(3, 7), (3, 18.5), (4.5, 20), (19.5, 20), (21, 18.5), (21, 9.5), (19.5, 8), (11.5, 8), (9.5, 5.5), (4.5, 5.5)], True)],
+    "documento": [("p", [(6, 3), (14, 3), (19, 8), (19, 21), (6, 21)], True), ("p", [(14, 3), (14, 8), (19, 8)], False),
+                  ("p", [(9, 13), (16, 13)], False), ("p", [(9, 16.5), (14, 16.5)], False)],
+    "adjunto": [("p", [(8, 8), (8, 16.5)], False), ("a", 12, 16.5, 4, 180, 0), ("p", [(16, 16.5), (16, 6.5)], False),
+                ("a", 13.5, 6.5, 2.5, 0, -180), ("p", [(11, 6.5), (11, 15)], False)],
+    "agregar": [("p", [(12, 5), (12, 19)], False), ("p", [(5, 12), (19, 12)], False)],
+    "eliminar": [("p", [(4, 6.5), (20, 6.5)], False), ("p", [(9.5, 6.5), (9.5, 4), (14.5, 4), (14.5, 6.5)], False),
+                 ("p", [(6, 6.5), (7, 20.5), (17, 20.5), (18, 6.5)], False), ("p", [(10, 10.5), (10, 16.5)], False),
+                 ("p", [(14, 10.5), (14, 16.5)], False)],
+    "buscar": [("c", 10.5, 10.5, 6), ("p", [(15, 15), (20.5, 20.5)], False)],
+    "recargar": [("a", 12, 12, 7.5, 0, 320), ("p", [(17.6, 2.8), (17.75, 7.2), (13.4, 7.3)], False)],
+    "deshacer": [("p", [(9, 5), (4.5, 9.5), (9, 14)], False), ("p", [(4.5, 9.5), (14.5, 9.5)], False),
+                 ("a", 14.5, 14.5, 5, 270, 450), ("p", [(14.5, 19.5), (9, 19.5)], False)],
+    "cerrar": [("p", [(6, 6), (18, 18)], False), ("p", [(18, 6), (6, 18)], False)],
+    "copiar": [("r", 8, 8, 12, 12.5, 2), ("p", [(15.5, 8), (15.5, 5), (14, 3.5), (5.5, 3.5), (4, 5), (4, 15), (5.5, 16.5), (8, 16.5)], False)],
+    "visto": [("p", [(5, 12.5), (9.8, 17.2), (19, 7.5)], False)],
+    "luna": [("a", 12, 12, 9, 0, 270), ("a", 16.5, 7.5, 6.36, 225, 45)],
+    "sol": [("c", 12, 12, 4)] + [("p", [(12 + 7 * math.cos(math.radians(g)), 12 + 7 * math.sin(math.radians(g))),
+                                       (12 + 9.5 * math.cos(math.radians(g)), 12 + 9.5 * math.sin(math.radians(g)))], False)
+                                 for g in range(0, 360, 45)],
 }
 
 NOMBRES = {
@@ -54,6 +76,9 @@ NOMBRES = {
     "meta4": "Meta 4", "contactos": "Contactos", "anonimizador": "Anonimizador", "ajustes": "Ajustes", "criterio": "Tu criterio",
     "visado": "Visado", "excluido": "Excluido", "candado": "CC fijo", "bitacora": "Bitácora", "conexion": "Conexión Chrome",
     "garantia": "Garantía", "siguiente": "Siguiente paso", "borrador": "Borrador", "atencion": "Bloqueo", "hilo": "Flow",
+    "guardar": "Guardar", "carpeta": "Carpeta", "documento": "Documento", "adjunto": "Adjunto", "agregar": "Agregar",
+    "eliminar": "Eliminar", "buscar": "Buscar", "recargar": "Recargar", "deshacer": "Deshacer", "cerrar": "Cerrar",
+    "copiar": "Copiar", "visto": "Visto", "luna": "Tema oscuro", "sol": "Tema claro",
 }
 
 
@@ -109,8 +134,12 @@ def main(destino):
     svgs = {k: svg_cuerpo(v) for k, v in ICONOS.items()}
     (d / "iconos.json").write_text(json.dumps({"svg": svgs, "nombres": NOMBRES}, ensure_ascii=False), encoding="utf-8")
     # Rust: cada ícono es una lista de polilíneas en la grilla de 24.
-    lineas = ["//! Íconos de Flow trazados con el pintor de egui (generado; misma fuente que los SVG del informe).", "",
-              "pub type Trazo = &'static [(f32, f32)];", "", "pub fn trazos(nombre: &str) -> &'static [Trazo] {", "    match nombre {"]
+    nombres = ", ".join(f'"{k}"' for k in ICONOS)
+    lineas = ["//! Íconos de Flow trazados con el pintor de egui. ARCHIVO GENERADO por tools/iconos/iconos.py: no editar a mano.", "",
+              "pub type Trazo = &'static [(f32, f32)];", "",
+              "#[cfg_attr(not(test), allow(dead_code))]",
+              f"pub const NOMBRES: [&str; {len(ICONOS)}] = [{nombres}];", "",
+              "pub fn trazos(nombre: &str) -> &'static [Trazo] {", "    match nombre {"]
     for k, v in ICONOS.items():
         pls = polilineas(v)
         cuerpo = ", ".join("&[" + ", ".join(f"({float(x):.2f}, {float(y):.2f})" for x, y in pl) + "]" for pl in pls)
@@ -130,6 +159,24 @@ def main(destino):
                "    let (r, resp) = ui.allocate_exact_size(egui::vec2(lado, lado), egui::Sense::hover());",
                "    pintar(ui.painter(), r, nombre, color, (lado / 24.0 * 1.75).max(1.2));",
                "    resp",
+               "}", "",
+               "#[cfg(test)]",
+               "mod tests {",
+               "    use super::*;",
+               "",
+               "    #[test]",
+               f"    fn hay_{len(ICONOS)}_iconos_dentro_de_la_grilla() {{",
+               f"        assert_eq!(NOMBRES.len(), {len(ICONOS)});",
+               "        for n in NOMBRES {",
+               "            let t = trazos(n);",
+               "            assert!(!t.is_empty(), \"{n} sin trazos\");",
+               "            for pl in t {",
+               "                assert!(pl.len() >= 2, \"{n}: trazo de un punto\");",
+               "                assert!(pl.iter().all(|(x, y)| (0.0..=24.0).contains(x) && (0.0..=24.0).contains(y)), \"{n} sale de la grilla\");",
+               "            }",
+               "        }",
+               "        assert!(trazos(\"no-existe\").is_empty());",
+               "    }",
                "}", ""]
     (d / "iconos.rs").write_text("\n".join(lineas), encoding="utf-8")
     print(len(ICONOS), "íconos")

@@ -1,0 +1,1107 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flow · Rediseño «El riel cosido» · Especificación de implementación</title>
+<meta name="claude:search" content="Especificación técnica de implementación del rediseño de Flow, aplicación de escritorio en Rust con egui. Incluye resultado final con capturas reales de una implementación de referencia, arquitectura de módulos, tokens de color con contrastes, tipografía, 34 íconos, componentes con su código, especificación vista por vista, plan de encargos con dueños y pruebas, guía paso a paso, verificación, riesgos y decisiones abiertas.">
+<style>
+@font-face{font-family:Archivo;src:url(fonts/Archivo-latin.woff2) format("woff2");font-weight:100 900;font-stretch:62% 125%;font-display:swap}
+@font-face{font-family:JBM;src:url(fonts/JetBrainsMono-latin.woff2) format("woff2");font-weight:100 800;font-display:swap}
+:root{color-scheme:light;--papel:#F3F2F7;--hoja:#fff;--borde:#E3E0EC;--tinta:#1D1A2B;--grafito:#5E5A70;--violeta:#5A32C0;--lila:#ECE6FB;--noche:#1A1530;--noche-txt:#D9D3EE;--hilo:#E8B64C;--visado:#0B7A52;--visado-s:#E2F3EC;--plazo:#9A5B00;--plazo-s:#FBF0DC;--reparo:#B3261E;--reparo-s:#FBE7E5}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:20px}
+body{margin:0;font-family:Archivo,system-ui,sans-serif;font-size:16px;line-height:1.55;color:var(--tinta);background:var(--papel)}
+a{color:var(--violeta)}
+:focus-visible{outline:3px solid var(--hilo);outline-offset:2px}
+code,.mono,pre{font-family:JBM,ui-monospace,monospace}
+code{font-size:.84em;background:#EAE7F2;border-radius:4px;padding:1px 5px;overflow-wrap:anywhere}
+pre code,.tabla code{overflow-wrap:normal}
+.portada code,.riel code{background:rgba(255,255,255,.14);color:#fff}
+img{max-width:100%;display:block}
+.ic{width:1.15em;height:1.15em;flex:none;vertical-align:-.2em}
+.marco{display:grid;grid-template-columns:260px minmax(0,1fr)}
+.riel{position:sticky;top:0;height:100vh;background:var(--noche);color:var(--noche-txt);padding:24px 18px;display:flex;flex-direction:column;overflow-y:auto}
+.riel .marca{display:flex;align-items:center;gap:8px;font-stretch:125%;font-weight:800;font-size:23px;color:#fff}
+.riel .marca .ic{color:var(--hilo);width:24px;height:24px}
+.riel .marca span{font-size:11px;color:var(--hilo);font-stretch:100%;font-weight:600;letter-spacing:.06em}
+.riel .lema{font-size:12px;opacity:.7;margin:2px 0 18px}
+.riel ol{list-style:none;margin:0;padding:0;counter-reset:e -1}
+.riel li{position:relative;padding:0 0 8px 32px;counter-increment:e}
+.riel li::before{content:counter(e);position:absolute;left:0;top:1px;width:20px;height:20px;border-radius:50%;border:1.5px solid rgba(217,211,238,.45);display:grid;place-items:center;font-size:9.5px;font-stretch:125%;font-weight:800}
+.riel li::after{content:"";position:absolute;left:9px;top:23px;bottom:1px;border-left:2px dashed rgba(232,182,76,.4)}
+.riel li:last-child::after{display:none}
+.riel li.visto::before{background:var(--hilo);border-color:var(--hilo);color:var(--noche)}
+.riel li.visto::after{border-left-style:solid;border-color:var(--hilo)}
+.riel a{color:var(--noche-txt);text-decoration:none;font-weight:600;font-size:13.5px;display:block;line-height:22px}
+.riel a:hover{color:#fff}
+.riel .pie{margin-top:auto;padding-top:12px;font-size:11.5px;opacity:.65;line-height:1.5}
+main{padding:0 48px 80px;max-width:1240px;min-width:0}
+section{padding-top:60px}
+.kick{font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--violeta);font-weight:700;display:flex;align-items:center;gap:8px}
+h1{font-stretch:125%;font-weight:800;letter-spacing:-.02em;font-size:clamp(34px,4.6vw,60px);line-height:1;margin:12px 0 16px;color:#fff}
+h2{font-stretch:125%;font-weight:800;letter-spacing:-.015em;font-size:clamp(26px,3vw,36px);line-height:1.08;margin:8px 0 12px}
+h3{font-size:18px;margin:26px 0 6px;font-weight:700;display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
+h3 .ic{color:var(--violeta)}
+h4{font-size:15.5px;margin:16px 0 4px}
+p,li{max-width:900px}
+.muted{color:var(--grafito)}
+.portada{margin-top:24px;background:var(--noche);color:var(--noche-txt);border-radius:22px;padding:36px 38px;background-image:radial-gradient(circle at 88% 10%,rgba(90,50,192,.55),transparent 55%)}
+.portada .kick{color:var(--hilo)}
+.portada .lead{font-size:18px;max-width:880px;color:var(--noche-txt)}
+.ficha{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:22px}
+.ficha div{border-top:2px solid rgba(232,182,76,.5);padding-top:8px;font-size:13.5px}
+.ficha b{display:block;color:#fff;font-size:14.5px}
+.aviso{border-radius:12px;padding:12px 16px;font-size:15px;margin:14px 0;display:flex;gap:10px;align-items:flex-start}
+.aviso .ic{margin-top:3px}
+.aviso.info{background:var(--lila);color:#3B2380}
+.aviso.ojo{background:var(--plazo-s);color:#5E3800}
+.aviso.ok{background:var(--visado-s);color:#064D33}
+.aviso.no{background:var(--reparo-s);color:#7A1A14}
+.tarjetas{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:14px}
+.tarjeta{background:var(--hoja);border:1px solid var(--borde);border-radius:14px;padding:14px 16px;font-size:14.5px}
+.tarjeta b{display:flex;align-items:center;gap:7px;font-size:15.5px;margin-bottom:4px}
+.tarjeta b .ic{color:var(--violeta)}
+.tarjeta ul{margin:4px 0 0;padding-left:18px}
+.n{font-family:JBM,monospace;font-size:11px;font-weight:700;padding:1px 7px;border-radius:10px;white-space:nowrap}
+.n1{background:var(--visado-s);color:var(--visado)}.n2{background:var(--plazo-s);color:var(--plazo)}.n3{background:var(--lila);color:var(--violeta)}
+table{border-collapse:collapse;width:100%;font-size:14px;background:var(--hoja);border:1px solid var(--borde);border-radius:12px;overflow:hidden;margin:10px 0}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--borde);vertical-align:top}
+th{background:#F7F6FB;font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:var(--grafito)}
+tr:last-child td{border-bottom:0}
+td.num{text-align:right;font-family:JBM,monospace;font-size:13px;white-space:nowrap}
+.tabla{overflow-x:auto;max-width:100%}
+.sw{display:inline-block;width:14px;height:14px;border-radius:4px;vertical-align:-2px;border:1px solid rgba(0,0,0,.15);margin-right:6px}
+.ok{color:var(--visado);font-weight:700}.falla{color:var(--reparo);font-weight:700}
+pre{background:var(--noche);color:#E6E1F5;border-radius:12px;padding:14px 16px;font-size:12.5px;line-height:1.5;overflow-x:auto;max-width:100%;margin:10px 0}
+pre .c{color:#9D96B8}
+details{background:var(--hoja);border:1px solid var(--borde);border-radius:12px;padding:10px 14px;margin:10px 0}
+details summary{cursor:pointer;font-weight:700}
+details pre{margin-bottom:4px}
+.galeria{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:14px}
+.galeria figure{margin:0}
+.galeria img{border-radius:10px;border:1px solid var(--borde)}
+.galeria .ancha{grid-column:1/-1}
+figcaption{font-size:13.5px;color:var(--grafito);margin-top:6px}
+.tag{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:700;border-radius:20px;padding:1px 9px;margin-right:4px}
+.t-real{background:var(--visado-s);color:var(--visado)}.t-maq{background:var(--lila);color:var(--violeta)}.t-dec{background:var(--plazo-s);color:var(--plazo)}
+.arq{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:14px 0}
+.mod{background:var(--hoja);border:1px solid var(--borde);border-radius:12px;padding:12px 14px;font-size:13.5px}
+.mod b{display:flex;align-items:center;gap:6px;font-family:JBM,monospace;font-size:13px;margin-bottom:4px}
+.mod b .ic{color:var(--violeta)}
+.mod.nuevo{border-color:var(--hilo);box-shadow:inset 0 3px 0 var(--hilo)}
+.mod.gen{border-style:dashed}
+.flujo{background:var(--noche);color:var(--noche-txt);border-radius:12px;padding:14px 18px;font-family:JBM,monospace;font-size:12.5px;line-height:1.7;overflow-x:auto}
+.flujo b{color:var(--hilo);font-weight:600}
+.iconos{display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:8px;list-style:none;padding:0;margin:12px 0}
+.iconos li{background:var(--hoja);border:1px solid var(--borde);border-radius:10px;padding:10px 4px 8px;text-align:center;font-size:11px;font-family:JBM,monospace;color:var(--grafito)}
+.iconos li .ic{display:block;margin:0 auto 4px;width:26px;height:26px;color:var(--violeta)}
+.iconos li.accion{background:#FBFAFD;border-style:dashed}
+.vista{background:var(--hoja);border:1px solid var(--borde);border-radius:16px;padding:18px 20px;margin-top:16px}
+.vista>h3{margin-top:0}
+.vista .meta{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--grafito);margin-bottom:6px}
+.vista .meta b{color:var(--tinta)}
+.vista .dos{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px}
+.vista ul{padding-left:18px;margin:4px 0}
+.vista li{margin-bottom:4px;font-size:14.5px}
+.vista img{border-radius:8px;border:1px solid var(--borde);margin-top:8px}
+.criterios li::marker{content:"☐  "}
+.enc td:first-child{font-family:JBM,monospace;font-weight:700;white-space:nowrap}
+.estado-ref{background:var(--visado-s);color:var(--visado);font-weight:700;border-radius:6px;padding:1px 6px;font-size:12px;white-space:nowrap}
+.estado-ab{background:#EEEDF2;color:var(--grafito);font-weight:700;border-radius:6px;padding:1px 6px;font-size:12px;white-space:nowrap}
+.pasos{counter-reset:p;list-style:none;padding:0}
+.pasos>li{counter-increment:p;position:relative;padding-left:42px;margin-bottom:14px}
+.pasos>li::before{content:counter(p);position:absolute;left:0;top:0;width:28px;height:28px;border-radius:50%;background:var(--violeta);color:#fff;display:grid;place-items:center;font-weight:800;font-stretch:125%;font-size:13px}
+.dec{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.dec div{background:var(--hoja);border:2px solid var(--plazo);border-radius:12px;padding:12px 14px;font-size:14.5px}
+.dec b{display:block;font-size:15px;margin-bottom:2px}
+footer{margin-top:50px;padding-top:16px;border-top:1px solid var(--borde);font-size:13px;color:var(--grafito)}
+@media (max-width:1100px){
+  .marco{grid-template-columns:1fr}.riel{position:static;height:auto}.riel ol,.riel .pie{display:none}
+  main{padding:0 16px 60px}.portada{padding:26px 20px}
+  .ficha,.tarjetas,.arq,.galeria,.vista .dos,.dec{grid-template-columns:1fr}
+  .iconos{grid-template-columns:repeat(4,minmax(0,1fr))}
+}
+</style>
+</head>
+<body>
+<div class="marco">
+<nav class="riel" aria-label="Secciones">
+  <div class="marca"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.50 20.50 L16.40 7.60"/><circle cx="18" cy="6" r="2"/><path d="M19.40 7.40 L19.59 8.20 L19.58 8.88 L19.40 9.47 L19.06 9.97 L18.59 10.41 L18.03 10.80 L17.38 11.15 L16.68 11.49 L15.94 11.82 L15.20 12.17 L14.48 12.55 L13.80 12.98 L13.19 13.48 L12.67 14.05 L12.27 14.72 L12.00 15.50"/><path d="M12.00 15.50 L11.93 16.20 L12.01 16.83 L12.23 17.39 L12.57 17.88 L13.01 18.30 L13.55 18.64 L14.16 18.90 L14.82 19.09 L15.54 19.19 L16.28 19.21 L17.04 19.15 L17.79 19.00 L18.53 18.76 L19.24 18.44 L19.90 18.01 L20.50 17.50"/></svg>Flow<span>CSMP</span></div>
+  <div class="lema">Especificación de implementación · v1.0</div>
+  <ol>
+    <li><a href="#inicio">Resumen</a></li>
+    <li><a href="#reglas">Reglas que no cambian</a></li>
+    <li><a href="#resultado">Resultado final</a></li>
+    <li><a href="#arquitectura">Arquitectura</a></li>
+    <li><a href="#tokens">Tokens y contraste</a></li>
+    <li><a href="#tipografia">Tipografía</a></li>
+    <li><a href="#iconos">Íconos</a></li>
+    <li><a href="#componentes">Componentes</a></li>
+    <li><a href="#riel">Riel</a></li>
+    <li><a href="#vistas">Vista por vista</a></li>
+    <li><a href="#voz">Textos de interfaz</a></li>
+    <li><a href="#encargos">Encargos</a></li>
+    <li><a href="#guia">Guía paso a paso</a></li>
+    <li><a href="#verificacion">Verificación</a></li>
+    <li><a href="#decisiones">Decisiones y riesgos</a></li>
+    <li><a href="#anexos">Anexos</a></li>
+  </ol>
+  <div class="pie">Base: <code>d2c245e</code> de <code>estudio/paridad-python-rust-20261119</code>. Datos ficticios. Propuesta sin aceptar.</div>
+</nav>
+<main>
+
+<!-- ═════════ 0 RESUMEN ═════════ -->
+<section id="inicio" style="padding-top:24px">
+  <div class="portada">
+    <div class="kick"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="2.5" width="15" height="19" rx="2"/><path d="M8.00 2.50 L8.00 21.50"/><path d="M11.00 7.50 L16.50 7.50"/><path d="M11.00 11.00 L16.50 11.00"/></svg> Especificación de implementación · 17-dic-2026</div>
+    <h1>Rediseño de Flow:<br>«El riel cosido»</h1>
+    <p class="lead">Este documento tiene todo lo necesario para revisar e implementar el rediseño de la interfaz de Flow Rust (<code>app/</code>, egui 0.31). Describe el resultado final, la arquitectura, los tokens, los componentes con su código, el cambio de cada vista, los encargos con dueño y prueba, y una guía de comandos. Las fases R0 a R2 ya tienen una <b>implementación de referencia</b> que compila, pasa las pruebas y se aplica con un parche.</p>
+    <div class="ficha">
+      <div><b>Estado</b>Propuesta. No está aceptada: la acepta el usuario en un acta.</div>
+      <div><b>Base de código</b><code>d2c245e</code> (01-dic-2026), igual en ambas ramas.</div>
+      <div><b>Alcance</b>Solo interfaz. Sin cambios en reglas, umbrales, textos base, motor ni extensión.</div>
+      <div><b>Entrega</b>Reemplazo del <code>.exe</code> sin reinstalar, como hoy.</div>
+    </div>
+  </div>
+
+  <h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.50 12.00 L19.50 12.00"/><path d="M14.00 6.50 L19.50 12.00 L14.00 17.50"/></svg> Cómo leer este documento</h3>
+  <ul>
+    <li><b>Para revisar:</b> secciones 1 (reglas), 2 (resultado final), 3 (arquitectura) y 14 (decisiones abiertas).</li>
+    <li><b>Para implementar:</b> secciones 11 (encargos) y 12 (guía), con 4 a 8 como referencia y 13 para cerrar cada encargo.</li>
+    <li>Cada afirmación lleva su nivel: <span class="n n1">N1</span> hecho verificado aquí, <span class="n n2">N2</span> inferencia con supuesto explícito y <span class="n n3">N3</span> especulación.</li>
+    <li>Los números de línea se refieren a <code>d2c245e</code>. Después de aplicar un parche, ubica el código por el nombre de la función.</li>
+  </ul>
+
+  <h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="2.4"/><path d="M10.40 7.20 L10.40 11.00"/><path d="M13.60 7.20 L13.60 11.00"/><rect x="4.5" y="11" width="15" height="4.5" rx="1.4"/><path d="M4.50 19.50 L19.50 19.50"/></svg> Qué se entrega con este documento</h3>
+  <div class="tabla"><table>
+    <tr><th>Archivo</th><th>Qué es</th><th>Uso</th></tr>
+    <tr><td><a href="referencia/referencia_r0_r2.patch"><code>referencia/referencia_r0_r2.patch</code></a></td><td>Implementación de referencia de R0, R1 (íconos) y R2: 5 archivos, +743/−98.</td><td><code>git apply</code> sobre <code>d2c245e</code>. Verificado con <code>git apply --check</code> <span class="n n1">N1</span>.</td></tr>
+    <tr><td><code>referencia/fonts/</code></td><td>5 TTF estáticos (Archivo ×4 y JetBrains Mono) y las 2 licencias OFL.</td><td>Se copian a <code>app/assets/fonts/</code>.</td></tr>
+    <tr><td><a href="fuentes/iconos.py"><code>fuentes/iconos.py</code></a></td><td>Generador de los 34 íconos: produce <code>iconos.rs</code> (egui) e <code>iconos.json</code> (SVG).</td><td>Pasa a <code>tools/iconos/iconos.py</code>.</td></tr>
+    <tr><td><a href="fuentes/ilustraciones.py"><code>fuentes/ilustraciones.py</code></a></td><td>Generador de las 3 ilustraciones (SVG).</td><td>R9 y R10.</td></tr>
+    <tr><td><a href="index.html"><code>index.html</code></a></td><td>Informe de diseño v2: concepto, momentos interactivos y maquetas.</td><td>Contexto visual.</td></tr>
+  </table></div>
+
+  <h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.50 3.50 L3.50 20.50 L20.50 20.50"/><path d="M8.50 17.00 L8.50 12.50"/><path d="M13.00 17.00 L13.00 8.00"/><path d="M17.50 17.00 L17.50 13.50"/></svg> El cambio en una tabla</h3>
+  <div class="tabla"><table>
+    <tr><th>Área</th><th>Hoy</th><th>Después</th></tr>
+    <tr><td>Navegación</td><td>Menú de 9 vistas en 3 grupos, sin estado.</td><td>Riel de 5 estaciones (Descargar → Revisar → Comunicar → Resolver → Informar) con pendientes y hilo de avance; 3 herramientas aparte.</td></tr>
+    <tr><td>Identidad</td><td>Azul <code>#2563EB</code> (Tailwind blue-600) y fuente por omisión de egui.</td><td>Violeta tinta <code>#5A32C0</code>, hilo dorado <code>#E8B64C</code> y Archivo en tres anchos.</td></tr>
+    <tr><td>Símbolos</td><td>77 glifos de texto en literales (✉ ⚠ 💾 📁…); algunos salen como □.</td><td>34 íconos propios dibujados con el pintor de egui.</td></tr>
+    <tr><td>Orientación</td><td>Seis contadores del mismo peso y una barra «Revisión: 0/15».</td><td>Cabecera «Paso n de 5», barra segmentada por estado y un «Siguiente paso» por vista.</td></tr>
+    <tr><td>Garantías</td><td>Texto gris de 11 px al pie del menú.</td><td>Recuadro fijo con escudo y tres líneas.</td></tr>
+    <tr><td>Explicación</td><td>Códigos de regla (<code>ESPERA.E04_…</code>).</td><td>Frase en castellano; el código queda como etiqueta secundaria (R6).</td></tr>
+  </table></div>
+</section>
+
+<!-- ═════════ 1 REGLAS ═════════ -->
+<section id="reglas">
+  <div class="kick"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 3.00 L19.00 5.80 L19.00 11.50 L17.60 15.60 L12.00 21.00 L6.40 15.60 L5.00 11.50 L5.00 5.80 L12.00 3.00"/><path d="M8.60 12.00 L11.00 14.40 L15.60 9.60"/></svg> 1 · Reglas que no cambian</div>
+  <h2>Lo que ningún encargo de este rediseño puede tocar.</h2>
+  <p>Son las reglas de <code>AGENTS.md</code>. Esta tabla dice cómo las respeta el diseño. Un cambio que entre en conflicto con alguna se rechaza.</p>
+  <div class="tabla"><table>
+    <tr><th>Regla</th><th>Cómo la respeta el rediseño</th></tr>
+    <tr><td>Sin escritura automática en RUS ni SATURNO.</td><td>Ningún componente nuevo escribe fuera de la carpeta de datos local. El riel solo lee el estado de la sesión.</td></tr>
+    <tr><td>Outlook solo borradores (<code>mail.Save()</code>); nunca <code>.Send(</code>. CC fijo <code>ucc_concepcion@pjud.cl</code>.</td><td>Los botones siguen llamando las mismas funciones (<code>guardar_borradores</code>). El texto lo dice: «Guardar en Borradores · no se envía». El CC lleva candado.</td></tr>
+    <tr><td>Sin credenciales, cookies ni tokens.</td><td>No se agregan dependencias ni red. Las fuentes van incrustadas en el binario.</td></tr>
+    <tr><td>Sin HAR, HTML, PDF, Excel ni capturas reales.</td><td>Todas las capturas usan el ejemplo ficticio y perfiles aislados.</td></tr>
+    <tr><td>Reglas, umbrales y textos base intactos (<code>src/nurus/personal/motor/</code>, <code>textos_base.json</code>).</td><td>R4 cambia solo rótulos de interfaz y R6 agrega una tabla de explicaciones aparte. <code>Estado::label()</code> no cambia porque se usa como clave (<code>trabajo.rs:839</code>, <code>ui.rs:1723-1727</code>).</td></tr>
+    <tr><td>El Asistente no navega SITFA ni inicia el Descargador.</td><td>El riel navega entre vistas, no lanza procesos. «Descargar» abre la vista; descargar sigue requiriendo la acción de la persona.</td></tr>
+    <tr><td>Nada se marca como «aceptado»; sin <code>--force</code>, sin fusionar a <code>main</code>, sin releases.</td><td>Los encargos cierran en <code>HECHO</code>. Solo el usuario acepta.</td></tr>
+    <tr><td>Toda corrección se aplica sin reinstalar.</td><td>Solo cambia el ejecutable. La extensión de Chrome no se toca.</td></tr>
+  </table></div>
+  <div class="aviso ojo"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 3.80 L21.20 19.60 L2.80 19.60 L12.00 3.80"/><path d="M12.00 9.60 L12.00 14.00"/><circle cx="12" cy="16.8" r="0.35"/></svg><div><b>Trabajo en paralelo.</b> Los archivos por tema tienen dueño: <b>A</b> (Asistente, decisiones, Word, correos), <b>B</b> (entrega Windows, actualizador, Anonimizador) y <b>C</b> (Descargador, Meta 4, Resultados). Los encargos de la sección 11 indican el dueño. Un agente no toca archivos de otra letra, y si cambia la firma de una función compartida lo avisa en su informe.</div></div>
+</section>
+
+<!-- ═════════ 2 RESULTADO ═════════ -->
+<section id="resultado">
+  <div class="kick"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="2.4"/><path d="M10.40 7.20 L10.40 11.00"/><path d="M13.60 7.20 L13.60 11.00"/><rect x="4.5" y="11" width="15" height="4.5" rx="1.4"/><path d="M4.50 19.50 L19.50 19.50"/></svg> 2 · Resultado final</div>
+  <h2>Cómo se ve terminado.</h2>
+  <p>Las <span class="tag t-real">capturas reales</span> son del ejecutable compilado con el parche de referencia (R0 a R2), en Linux con Xvfb a 1440×900 y el ejemplo ficticio «Espera». Las <span class="tag t-maq">maquetas</span> son HTML con el mismo sistema y muestran las fases siguientes.</p>
+  <div class="galeria">
+    <figure class="ancha"><a href="img/ref-r2-trabajo.webp"><img src="img/ref-r2-trabajo.webp" alt="Trabajo con el parche de referencia: riel de cinco estaciones con íconos, cabecera Paso 2 de 5, contadores con ícono, barra segmentada, siguiente paso con balanza y chips de estado con ícono." loading="lazy"></a><figcaption><span class="tag t-real">Captura real · R0-R2</span> Trabajo: riel con «15 por revisar», cabecera «Paso 2 de 5», barra segmentada, «Siguiente paso» y chips con ícono. Botón de tema con ícono de luna.</figcaption></figure>
+    <figure><a href="img/ref-r2-oscuro.webp"><img src="img/ref-r2-oscuro.webp" alt="Trabajo en tema oscuro con el parche de referencia." loading="lazy"></a><figcaption><span class="tag t-real">Captura real · R0-R2</span> Tema oscuro.</figcaption></figure>
+    <figure><a href="img/ref-r2-correos.webp"><img src="img/ref-r2-correos.webp" alt="Correos con el riel: estación 3 activa." loading="lazy"></a><figcaption><span class="tag t-real">Captura real · R0-R2</span> Correos: el riel marca la estación 3. El contenido cambia en R3 y R5.</figcaption></figure>
+    <figure><a href="img/ref-r2-resoluciones.webp"><img src="img/ref-r2-resoluciones.webp" alt="Resoluciones con el riel: estación 4 activa." loading="lazy"></a><figcaption><span class="tag t-real">Captura real · R0-R2</span> Resoluciones.</figcaption></figure>
+    <figure><a href="img/ref-r2-descargador.webp"><img src="img/ref-r2-descargador.webp" alt="Descargador con el riel: estación 1 activa." loading="lazy"></a><figcaption><span class="tag t-real">Captura real · R0-R2</span> Descargador. Su rediseño es R7 (agente C).</figcaption></figure>
+    <figure><a href="img/m2-por-que.webp"><img src="img/m2-por-que.webp" alt="Maqueta de Revisar con explicación de por qué no hay propuesta." loading="lazy"></a><figcaption><span class="tag t-maq">Maqueta · R6</span> Revisar: «¿Por qué?» en castellano con opciones y consecuencia.</figcaption></figure>
+    <figure><a href="img/m3-correos.webp"><img src="img/m3-correos.webp" alt="Maqueta de Comunicar con bloqueo resuelto en el lugar." loading="lazy"></a><figcaption><span class="tag t-maq">Maqueta · R5</span> Comunicar: bloqueo con salida y CC con candado.</figcaption></figure>
+    <figure><a href="img/m4-descargador.webp"><img src="img/m4-descargador.webp" alt="Maqueta de Descargar en tres pasos con vista previa del lote." loading="lazy"></a><figcaption><span class="tag t-maq">Maqueta · R7</span> Descargar: preguntas y «Lo que vas a obtener».</figcaption></figure>
+    <figure><a href="img/m1-primer-uso.webp"><img src="img/m1-primer-uso.webp" alt="Maqueta de primer uso con bandeja vacía." loading="lazy"></a><figcaption><span class="tag t-maq">Maqueta · R9</span> Primer uso.</figcaption></figure>
+    <figure><a href="img/m5-jornada.webp"><img src="img/m5-jornada.webp" alt="Maqueta de jornada cerrada." loading="lazy"></a><figcaption><span class="tag t-maq">Maqueta · R10</span> Jornada cerrada.</figcaption></figure>
+  </div>
+</section>
+
+<!-- ═════════ 3 ARQUITECTURA ═════════ -->
+<section id="arquitectura">
+  <div class="kick"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.50 7.00 L20.50 7.00"/><circle cx="9" cy="7" r="2.2"/><path d="M3.50 12.00 L20.50 12.00"/><circle cx="15.5" cy="12" r="2.2"/><path d="M3.50 17.00 L20.50 17.00"/><circle cx="7" cy="17" r="2.2"/></svg> 3 · Arquitectura</div>
+  <h2>Tres módulos nuevos, ninguna dependencia nueva.</h2>
+  <div class="arq">
+    <div class="mod"><b><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.50 7.00 L20.50 7.00"/><circle cx="9" cy="7" r="2.2"/><path d="M3.50 12.00 L20.50 12.00"/><circle cx="15.5" cy="12" r="2.2"/><path d="M3.50 17.00 L20.50 17.00"/><circle cx="7" cy="17" r="2.2"/></svg> theme.rs</b>Paleta (<code>Pal</code> + <code>hilo</code>), fuentes incrustadas, familias con nombre y componentes: <code>boton</code>, <code>chip_icono</code>, <code>cabecera</code>, <code>siguiente_paso</code>, <code>avance</code>.</div>
+    <div class="mod nuevo gen"><b><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="2.4"/><path d="M10.40 7.20 L10.40 11.00"/><path d="M13.60 7.20 L13.60 11.00"/><rect x="4.5" y="11" width="15" height="4.5" rx="1.4"/><path d="M4.50 19.50 L19.50 19.50"/></svg> iconos.rs</b>Generado por <code>tools/iconos/iconos.py</code>. 34 íconos como polilíneas: <code>trazos</code>, <code>pintar</code>, <code>icono</code>, <code>NOMBRES</code>.</div>
+    <div class="mod nuevo"><b><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.50 20.50 L16.40 7.60"/><circle cx="18" cy="6" r="2"/><path d="M19.40 7.40 L19.59 8.20 L19.58 8.88 L19.40 9.47 L19.06 9.97 L18.59 10.41 L18.03 10.80 L17.38 11.15 L16.68 11.49 L15.94 11.82 L15.20 12.17 L14.48 12.55 L13.80 12.98 L13.19 13.48 L12.67 14.05 L12.27 14.72 L12.00 15.50"/><path d="M12.00 15.50 L11.93 16.20 L12.01 16.83 L12.23 17.39 L12.57 17.88 L13.01 18.30 L13.55 18.64 L14.16 18.90 L14.82 19.09 L15.54 19.19 L16.28 19.21 L17.04 19.15 L17.79 19.00 L18.53 18.76 L19.24 18.44 L19.90 18.01 L20.50 17.50"/></svg> riel.rs</b>Estado puro del riel (<code>Hechos → estaciones()</code>) y su pintado: marca, estaciones, herramientas y garantías.</div>
+    <div class="mod"><b><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="2.5" width="12" height="16" rx="2"/><path d="M6.50 7.00 L12.50 7.00"/><path d="M6.50 10.50 L10.00 10.50"/><circle cx="15.5" cy="15.5" r="4"/><path d="M18.40 18.40 L21.00 21.00"/></svg> ui.rs</b><code>VISTAS</code> en orden del riel, <code>hechos_riel()</code>, <code>nav()</code> reducido a componer el riel, cabeceras de vista e íconos de estado.</div>
+    <div class="mod nuevo"><b><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.00 7.00 L3.00 18.50 L4.50 20.00 L19.50 20.00 L21.00 18.50 L21.00 9.50 L19.50 8.00 L11.50 8.00 L9.50 5.50 L4.50 5.50 L3.00 7.00"/></svg> assets/fonts/</b>5 TTF (≈ 557 KB) y 2 licencias OFL. Se incrustan con <code>include_bytes!</code>.</div>
+    <div class="mod"><b><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.00 3.00 L14.00 3.00 L19.00 8.00 L19.00 21.00 L6.00 21.00 L6.00 3.00"/><path d="M14.00 3.00 L14.00 8.00 L19.00 8.00"/><path d="M9.00 13.00 L16.00 13.00"/><path d="M9.00 16.50 L14.00 16.50"/></svg> main.rs</b><code>mod iconos; mod riel;</code> e <code>instalar_fuentes()</code> al crear la ventana.</div>
+    <div class="mod nuevo"><b><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 4.00 L12.00 19.50"/><path d="M8.00 20.00 L16.00 20.00"/><path d="M4.50 6.50 L19.50 6.50"/><path d="M4.50 6.50 L2.30 12.30"/><path d="M4.50 6.50 L6.70 12.30"/><path d="M6.80 12.30 L6.75 12.78 L6.60 13.24 L6.36 13.65 L6.04 14.01 L5.65 14.29 L5.21 14.49 L4.74 14.59 L4.26 14.59 L3.79 14.49 L3.35 14.29 L2.96 14.01 L2.64 13.65 L2.40 13.24 L2.25 12.78 L2.20 12.30"/><path d="M2.20 12.30 L6.80 12.30"/><path d="M19.50 6.50 L17.30 12.30"/><path d="M19.50 6.50 L21.70 12.30"/><path d="M21.80 12.30 L21.75 12.78 L21.60 13.24 L21.36 13.65 L21.04 14.01 L20.65 14.29 L20.21 14.49 L19.74 14.59 L19.26 14.59 L18.79 14.49 L18.35 14.29 L17.96 14.01 L17.64 13.65 L17.40 13.24 L17.25 12.78 L17.20 12.30"/><path d="M17.20 12.30 L21.80 12.30"/></svg> explicaciones.rs</b>(R6) Tabla código de regla → frase en castellano. No toca <code>textos_base.json</code>.</div>
+    <div class="mod nuevo"><b><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="16.5" rx="2.2"/><path d="M3.00 9.50 L21.00 9.50"/><path d="M8.00 2.50 L8.00 6.50"/><path d="M16.00 2.50 L16.00 6.50"/><path d="M13.60 12.40 L9.60 16.60 L15.20 16.60"/><path d="M13.60 12.40 L13.60 18.60"/></svg> jornada.rs</b>(R10) Resumen del cierre y «para mañana», guardados en la carpeta de datos local.</div>
+  </div>
+  <h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.50 12.00 L19.50 12.00"/><path d="M14.00 6.50 L19.50 12.00 L14.00 17.50"/></svg> Flujo de datos del riel</h3>
+  <div class="flujo">
+App::frame ─▶ nav(ctx, p)<br>
+&nbsp;&nbsp;├─ <b>hechos_riel()</b> ── conteos en caché por <code>revision</code> + borradores + proyectos + productos<br>
+&nbsp;&nbsp;├─ <b>riel::estaciones(&amp;Hechos)</b> ── función pura → [Estacion; 5] (paso, pendiente, alerta)<br>
+&nbsp;&nbsp;├─ riel::pintar(ui, p, vista, &amp;estaciones) ─▶ Option&lt;Vista&gt;<br>
+&nbsp;&nbsp;├─ riel::pintar_herramientas(ui, p, vista) ─▶ Option&lt;Vista&gt;<br>
+&nbsp;&nbsp;└─ si hubo clic y <b>guardar_pendiente()</b> = true ─▶ self.vista = v
+  </div>
+  <h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 4.00 L12.00 19.50"/><path d="M8.00 20.00 L16.00 20.00"/><path d="M4.50 6.50 L19.50 6.50"/><path d="M4.50 6.50 L2.30 12.30"/><path d="M4.50 6.50 L6.70 12.30"/><path d="M6.80 12.30 L6.75 12.78 L6.60 13.24 L6.36 13.65 L6.04 14.01 L5.65 14.29 L5.21 14.49 L4.74 14.59 L4.26 14.59 L3.79 14.49 L3.35 14.29 L2.96 14.01 L2.64 13.65 L2.40 13.24 L2.25 12.78 L2.20 12.30"/><path d="M2.20 12.30 L6.80 12.30"/><path d="M19.50 6.50 L17.30 12.30"/><path d="M19.50 6.50 L21.70 12.30"/><path d="M21.80 12.30 L21.75 12.78 L21.60 13.24 L21.36 13.65 L21.04 14.01 L20.65 14.29 L20.21 14.49 L19.74 14.59 L19.26 14.59 L18.79 14.49 L18.35 14.29 L17.96 14.01 L17.64 13.65 L17.40 13.24 L17.25 12.78 L17.20 12.30"/><path d="M17.20 12.30 L21.80 12.30"/></svg> Decisiones técnicas y por qué</h3>
+  <div class="tabla"><table>
+    <tr><th>Decisión</th><th>Motivo</th><th>Nivel</th></tr>
+    <tr><td>Íconos como polilíneas pintadas con <code>Shape::line</code>, no SVG.</td><td><code>egui_extras</code> está sin la característica <code>svg</code> y <code>resvg</code> no está en el <code>Cargo.lock</code>. Pintar no suma dependencias y escala sin pérdida.</td><td><span class="n n1">N1</span></td></tr>
+    <tr><td>Fuentes estáticas con <code>include_bytes!</code>.</td><td>egui no interpola fuentes variables. Incrustarlas evita rutas y el reemplazo del <code>.exe</code> sigue siendo un solo archivo.</td><td><span class="n n1">N1</span></td></tr>
+    <tr><td>Familias con nombre a través de <code>familia(ui, …)</code>, con respaldo proporcional.</td><td>Con el prototipo v2, 5 pruebas de interfaz entraron en pánico (<code>FontFamily::Name("display") is not bound</code>) porque sus arneses no instalan fuentes. La función revisa <code>ui.fonts(|f| f.families())</code> y, si falta, usa la proporcional. <code>aplicar()</code> también instala las fuentes si no están.</td><td><span class="n n1">N1</span></td></tr>
+    <tr><td>Estado del riel en una función pura.</td><td>Se prueba sin interfaz (5 pruebas unitarias) y la interfaz solo pinta.</td><td><span class="n n1">N1</span></td></tr>
+    <tr><td>Un solo nodo accesible por entrada del riel.</td><td>Las entradas se pintan con el pintor y declaran <code>WidgetInfo::labeled(Button, …)</code>. Así <code>egui_kittest</code> encuentra «Borradores de correo» una sola vez y puede pulsarlo.</td><td><span class="n n1">N1</span></td></tr>
+    <tr><td><code>VISTAS</code> reordenado al orden del riel.</td><td>Ctrl+1…9 queda alineado con el número de estación. Cambia el hábito actual: decisión D3.</td><td><span class="n n1">N1</span> · <span class="tag t-dec">decisión</span></td></tr>
+    <tr><td>Conteos del riel desde la caché de <code>view_cache</code>.</td><td>El prototipo v2 llamaba <code>conteos()</code> en cada cuadro (O(n)). La referencia reusa la caché por <code>revision</code>.</td><td><span class="n n1">N1</span></td></tr>
+  </table></div>
+</section>
+
+<!-- ═════════ 4 TOKENS ═════════ -->
+<section id="tokens">
+  <div class="kick"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.50 7.00 L20.50 7.00"/><circle cx="9" cy="7" r="2.2"/><path d="M3.50 12.00 L20.50 12.00"/><circle cx="15.5" cy="12" r="2.2"/><path d="M3.50 17.00 L20.50 17.00"/><circle cx="7" cy="17" r="2.2"/></svg> 4 · Tokens y contraste</div>
+  <h2>La paleta, campo por campo.</h2>
+  <p>Los nombres son los campos de <code>theme::Pal</code>. Se agrega <code>hilo</code>. Los valores son los del parche de referencia.</p>
+  <div class="tabla"><table><tr><th>Campo</th><th>Claro hoy</th><th>Claro nuevo</th><th>Oscuro hoy</th><th>Oscuro nuevo</th></tr><tr><td><code>bg</code></td><td class="mono"><span class="sw" style="background:#F4F6FA"></span>#F4F6FA</td><td class="mono"><span class="sw" style="background:#F3F2F7"></span>#F3F2F7</td><td class="mono"><span class="sw" style="background:#11141B"></span>#11141B</td><td class="mono"><span class="sw" style="background:#13111C"></span>#13111C</td></tr><tr><td><code>panel</code></td><td class="mono"><span class="sw" style="background:#FFFFFF"></span>#FFFFFF</td><td class="muted">sin cambio</td><td class="mono"><span class="sw" style="background:#181C25"></span>#181C25</td><td class="mono"><span class="sw" style="background:#1A1726"></span>#1A1726</td></tr><tr><td><code>card</code></td><td class="mono"><span class="sw" style="background:#FFFFFF"></span>#FFFFFF</td><td class="muted">sin cambio</td><td class="mono"><span class="sw" style="background:#1E232E"></span>#1E232E</td><td class="mono"><span class="sw" style="background:#211D30"></span>#211D30</td></tr><tr><td><code>border</code></td><td class="mono"><span class="sw" style="background:#E1E5EE"></span>#E1E5EE</td><td class="mono"><span class="sw" style="background:#E3E0EC"></span>#E3E0EC</td><td class="mono"><span class="sw" style="background:#303746"></span>#303746</td><td class="mono"><span class="sw" style="background:#353048"></span>#353048</td></tr><tr><td><code>text</code></td><td class="mono"><span class="sw" style="background:#1C212D"></span>#1C212D</td><td class="mono"><span class="sw" style="background:#1D1A2B"></span>#1D1A2B</td><td class="mono"><span class="sw" style="background:#E6EAF2"></span>#E6EAF2</td><td class="mono"><span class="sw" style="background:#ECE9F5"></span>#ECE9F5</td></tr><tr><td><code>muted</code></td><td class="mono"><span class="sw" style="background:#5C6575"></span>#5C6575</td><td class="mono"><span class="sw" style="background:#5E5A70"></span>#5E5A70</td><td class="mono"><span class="sw" style="background:#96A0B2"></span>#96A0B2</td><td class="mono"><span class="sw" style="background:#A49FB8"></span>#A49FB8</td></tr><tr><td><code>accent</code></td><td class="mono"><span class="sw" style="background:#2563EB"></span>#2563EB</td><td class="mono"><span class="sw" style="background:#5A32C0"></span>#5A32C0</td><td class="mono"><span class="sw" style="background:#6091FF"></span>#6091FF</td><td class="mono"><span class="sw" style="background:#A58BFF"></span>#A58BFF</td></tr><tr><td><code>accent_soft</code></td><td class="mono"><span class="sw" style="background:#E2ECFE"></span>#E2ECFE</td><td class="mono"><span class="sw" style="background:#ECE6FB"></span>#ECE6FB</td><td class="mono"><span class="sw" style="background:#243254"></span>#243254</td><td class="mono"><span class="sw" style="background:#2E2650"></span>#2E2650</td></tr><tr><td><code>primary_bg</code></td><td class="mono"><span class="sw" style="background:#2563EB"></span>#2563EB</td><td class="mono"><span class="sw" style="background:#5A32C0"></span>#5A32C0</td><td class="mono"><span class="sw" style="background:#2563EB"></span>#2563EB</td><td class="mono"><span class="sw" style="background:#6A43D6"></span>#6A43D6</td></tr><tr><td><code>danger_bg</code></td><td class="mono"><span class="sw" style="background:#B91C1C"></span>#B91C1C</td><td class="mono"><span class="sw" style="background:#B3261E"></span>#B3261E</td><td class="mono"><span class="sw" style="background:#B91C1C"></span>#B91C1C</td><td class="muted">sin cambio</td></tr><tr><td><code>reviewed_bg</code></td><td class="mono"><span class="sw" style="background:#0F7646"></span>#0F7646</td><td class="mono"><span class="sw" style="background:#0B7A52"></span>#0B7A52</td><td class="mono"><span class="sw" style="background:#107A4A"></span>#107A4A</td><td class="muted">sin cambio</td></tr><tr><td><code>green</code></td><td class="mono"><span class="sw" style="background:#0F7646"></span>#0F7646</td><td class="mono"><span class="sw" style="background:#0B7A52"></span>#0B7A52</td><td class="mono"><span class="sw" style="background:#46BE82"></span>#46BE82</td><td class="mono"><span class="sw" style="background:#4FC08D"></span>#4FC08D</td></tr><tr><td><code>amber</code></td><td class="mono"><span class="sw" style="background:#A16207"></span>#A16207</td><td class="mono"><span class="sw" style="background:#9A5B00"></span>#9A5B00</td><td class="mono"><span class="sw" style="background:#EBAA3C"></span>#EBAA3C</td><td class="mono"><span class="sw" style="background:#E5AE4E"></span>#E5AE4E</td></tr><tr><td><code>red</code></td><td class="mono"><span class="sw" style="background:#C62828"></span>#C62828</td><td class="mono"><span class="sw" style="background:#B3261E"></span>#B3261E</td><td class="mono"><span class="sw" style="background:#F87171"></span>#F87171</td><td class="mono"><span class="sw" style="background:#F28B82"></span>#F28B82</td></tr><tr><td><code>gray</code></td><td class="mono"><span class="sw" style="background:#828A98"></span>#828A98</td><td class="mono"><span class="sw" style="background:#5E5A70"></span>#5E5A70</td><td class="mono"><span class="sw" style="background:#78808E"></span>#78808E</td><td class="mono"><span class="sw" style="background:#A49FB8"></span>#A49FB8</td></tr><tr><td><code>nav</code></td><td class="mono"><span class="sw" style="background:#161E30"></span>#161E30</td><td class="mono"><span class="sw" style="background:#1A1530"></span>#1A1530</td><td class="mono"><span class="sw" style="background:#0D1016"></span>#0D1016</td><td class="mono"><span class="sw" style="background:#0E0C16"></span>#0E0C16</td></tr><tr><td><code>nav_text</code></td><td class="mono"><span class="sw" style="background:#CDD5E6"></span>#CDD5E6</td><td class="mono"><span class="sw" style="background:#D9D3EE"></span>#D9D3EE</td><td class="mono"><span class="sw" style="background:#C8CFDC"></span>#C8CFDC</td><td class="mono"><span class="sw" style="background:#D0CAE6"></span>#D0CAE6</td></tr><tr><td><code>hilo</code></td><td>—</td><td class="mono"><span class="sw" style="background:#E8B64C"></span>#E8B64C</td><td>—</td><td class="mono"><span class="sw" style="background:#E8B64C"></span>#E8B64C</td></tr></table></div>
+  <h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="2.4"/><path d="M10.40 7.20 L10.40 11.00"/><path d="M13.60 7.20 L13.60 11.00"/><rect x="4.5" y="11" width="15" height="4.5" rx="1.4"/><path d="M4.50 19.50 L19.50 19.50"/></svg> Contraste verificado</h3>
+  <p>Fórmula WCAG 2.x, la misma de <code>theme.rs</code>. Las pruebas <code>pares_de_la_paleta_aa</code> (22 pares) y <code>chips_aa</code> (10 chips) las fijan en el repositorio <span class="n n1">N1</span>.</p>
+  <div class="tabla"><table><tr><th>Tema</th><th>Par (texto / fondo)</th><th>Contraste</th></tr><tr><td>claro</td><td><code>text / bg</code></td><td class="num ok">15,27</td></tr><tr><td>claro</td><td><code>text / card</code></td><td class="num ok">17,01</td></tr><tr><td>claro</td><td><code>muted / bg</code></td><td class="num ok">5,94</td></tr><tr><td>claro</td><td><code>muted / card</code></td><td class="num ok">6,62</td></tr><tr><td>claro</td><td><code>accent / card</code></td><td class="num ok">7,92</td></tr><tr><td>claro</td><td><code>accent / accent_soft</code></td><td class="num ok">6,51</td></tr><tr><td>claro</td><td><code>nav_text / nav</code></td><td class="num ok">12,15</td></tr><tr><td>claro</td><td><code>hilo / nav</code></td><td class="num ok">9,40</td></tr><tr><td>claro</td><td><code>blanco / primary_bg</code></td><td class="num ok">7,92</td></tr><tr><td>claro</td><td><code>blanco / danger_bg</code></td><td class="num ok">6,54</td></tr><tr><td>claro</td><td><code>blanco / reviewed_bg</code></td><td class="num ok">5,36</td></tr><tr><td>oscuro</td><td><code>text / bg</code></td><td class="num ok">15,60</td></tr><tr><td>oscuro</td><td><code>text / card</code></td><td class="num ok">13,67</td></tr><tr><td>oscuro</td><td><code>muted / bg</code></td><td class="num ok">7,32</td></tr><tr><td>oscuro</td><td><code>muted / card</code></td><td class="num ok">6,41</td></tr><tr><td>oscuro</td><td><code>accent / card</code></td><td class="num ok">6,03</td></tr><tr><td>oscuro</td><td><code>accent / accent_soft</code></td><td class="num ok">5,13</td></tr><tr><td>oscuro</td><td><code>nav_text / nav</code></td><td class="num ok">12,26</td></tr><tr><td>oscuro</td><td><code>hilo / nav</code></td><td class="num ok">10,37</td></tr><tr><td>oscuro</td><td><code>blanco / primary_bg</code></td><td class="num ok">6,20</td></tr><tr><td>oscuro</td><td><code>blanco / danger_bg</code></td><td class="num ok">6,47</td></tr><tr><td>oscuro</td><td><code>blanco / reviewed_bg</code></td><td class="num ok">5,38</td></tr></table></div><h4>Chips: texto del color sobre su propio fondo mezclado con la tarjeta</h4><div class="tabla"><table><tr><th>Tema</th><th>Color</th><th>Fondo hoy</th><th>Contraste</th><th>Fondo nuevo</th><th>Contraste</th></tr><tr><td>claro</td><td><code>green</code></td><td>14 %</td><td class="num falla">4,39</td><td>10 %</td><td class="num ok">4,68</td></tr><tr><td>claro</td><td><code>amber</code></td><td>14 %</td><td class="num falla">4,47</td><td>10 %</td><td class="num ok">4,75</td></tr><tr><td>claro</td><td><code>red</code></td><td>14 %</td><td class="num ok">5,19</td><td>10 %</td><td class="num ok">5,53</td></tr><tr><td>claro</td><td><code>gray</code></td><td>14 %</td><td class="num ok">5,41</td><td>10 %</td><td class="num ok">5,73</td></tr><tr><td>claro</td><td><code>accent</code></td><td>14 %</td><td class="num ok">6,27</td><td>10 %</td><td class="num ok">6,70</td></tr><tr><td>oscuro</td><td><code>green</code></td><td>25 %</td><td class="num falla">4,46</td><td>16 %</td><td class="num ok">5,42</td></tr><tr><td>oscuro</td><td><code>amber</code></td><td>25 %</td><td class="num ok">4,83</td><td>16 %</td><td class="num ok">5,96</td></tr><tr><td>oscuro</td><td><code>red</code></td><td>25 %</td><td class="num falla">4,32</td><td>16 %</td><td class="num ok">5,15</td></tr><tr><td>oscuro</td><td><code>gray</code></td><td>25 %</td><td class="num falla">4,03</td><td>16 %</td><td class="num ok">4,84</td></tr><tr><td>oscuro</td><td><code>accent</code></td><td>25 %</td><td class="num falla">3,90</td><td>16 %</td><td class="num ok">4,60</td></tr></table></div>
+  <div class="aviso info"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 4.00 L12.00 19.50"/><path d="M8.00 20.00 L16.00 20.00"/><path d="M4.50 6.50 L19.50 6.50"/><path d="M4.50 6.50 L2.30 12.30"/><path d="M4.50 6.50 L6.70 12.30"/><path d="M6.80 12.30 L6.75 12.78 L6.60 13.24 L6.36 13.65 L6.04 14.01 L5.65 14.29 L5.21 14.49 L4.74 14.59 L4.26 14.59 L3.79 14.49 L3.35 14.29 L2.96 14.01 L2.64 13.65 L2.40 13.24 L2.25 12.78 L2.20 12.30"/><path d="M2.20 12.30 L6.80 12.30"/><path d="M19.50 6.50 L17.30 12.30"/><path d="M19.50 6.50 L21.70 12.30"/><path d="M21.80 12.30 L21.75 12.78 L21.60 13.24 L21.36 13.65 L21.04 14.01 L20.65 14.29 L20.21 14.49 L19.74 14.59 L19.26 14.59 L18.79 14.49 L18.35 14.29 L17.96 14.01 L17.64 13.65 L17.40 13.24 L17.25 12.78 L17.20 12.30"/><path d="M17.20 12.30 L21.80 12.30"/></svg><div><b>Chips:</b> hoy el fondo del chip es el color al 14 % (claro) o al 25 % (oscuro). Con la paleta nueva y esos factores, verde y ámbar en claro y verde, rojo, gris y acento en oscuro quedan bajo 4,5 (tabla de arriba). La referencia usa <code>fondo_chip()</code>: 10 % en claro y 16 % en oscuro, y todos pasan. El gris pasa de <code>#828A98</code> a <code>#5E5A70</code> en claro y de <code>#78808E</code> a <code>#A49FB8</code> en oscuro.</div></div>
+  <h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="2.5" width="15" height="19" rx="2"/><path d="M8.00 7.50 L16.00 7.50"/><path d="M8.00 11.00 L16.00 11.00"/><path d="M7.80 16.80 L9.60 14.60 L11.00 17.20 L12.60 15.00 L14.20 16.80 L16.20 15.60"/></svg> Espaciado, radios y tamaños</h3>
+  <div class="tabla"><table>
+    <tr><th>Elemento</th><th>Valor</th></tr>
+    <tr><td>Panel lateral</td><td>224 px fijo (hoy 196); márgenes 14/12/18/14.</td></tr>
+    <tr><td>Radios</td><td>Tarjeta y ventana 10 · botón 7 · chip 9 · widgets 6.</td></tr>
+    <tr><td>Nodos del riel</td><td>Círculo de 26 px (radio 13; contorno de radio 12 y 1,5 px si está pendiente); puntadas de 6 px cada 10 px y 2 px de grosor; tramo lleno cuando la estación está hecha.</td></tr>
+    <tr><td>Íconos</td><td>Grilla de 24. <code>icono()</code> usa 1,75 escalado al lado (mínimo 1,2); con <code>pintar</code> el grosor lo fija quien llama: 1,5 en las entradas del riel, 1,6 en botones y 2,2 en el visto del nodo. 26 px en la marca, 16 px en botones y entradas.</td></tr>
+    <tr><td>Barra de avance</td><td>12 px de alto, radio 6, separación de 2 px entre segmentos.</td></tr>
+    <tr><td>Espaciado</td><td>Se conserva el de <code>aplicar()</code>: <code>item_spacing</code> 8×6, <code>button_padding</code> 10×5 y alto mínimo 26.</td></tr>
+  </table></div>
+</section>
+
+<!-- ═════════ 5 TIPOGRAFÍA ═════════ -->
+<section id="tipografia">
+  <div class="kick"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.00 3.00 L14.00 3.00 L19.00 8.00 L19.00 21.00 L6.00 21.00 L6.00 3.00"/><path d="M14.00 3.00 L14.00 8.00 L19.00 8.00"/><path d="M9.00 13.00 L16.00 13.00"/><path d="M9.00 16.50 L14.00 16.50"/></svg> 5 · Tipografía</div>
+  <h2>Una familia, tres anchos, más una monoespaciada.</h2>
+  <div class="tabla"><table>
+    <tr><th>Rol</th><th>Familia egui</th><th>Archivo</th><th>Tamaño</th><th>Dónde</th></tr>
+    <tr><td>Título de vista</td><td><code>Name("display")</code> · <code>theme::display(ui, 23.0)</code></td><td>Archivo-ExpandedExtraBold.ttf</td><td class="num">23</td><td><code>theme::cabecera</code></td></tr>
+    <tr><td>Marca y números de KPI</td><td><code>display</code></td><td>ídem</td><td class="num">22 · 19</td><td>riel, tarjetas</td></tr>
+    <tr><td>Verbo de estación, énfasis</td><td><code>Name("fuerte")</code></td><td>Archivo-SemiBold.ttf</td><td class="num">15,5 · 14 · 13</td><td>riel, siguiente paso</td></tr>
+    <tr><td>Cuerpo y botones</td><td><code>Proportional</code> (Archivo primero)</td><td>Archivo-Regular.ttf</td><td class="num">14</td><td>todo</td></tr>
+    <tr><td>Tablas</td><td><code>Name("denso")</code></td><td>Archivo-SemiCondensed.ttf</td><td class="num">13–14</td><td>R3: tablas de Trabajo, Correos y Descargador</td></tr>
+    <tr><td>RIT, RUT y códigos</td><td><code>Monospace</code> (JetBrains Mono primero)</td><td>JetBrainsMono-Medium.ttf</td><td class="num">13</td><td>todo lo que hoy es monoespaciado</td></tr>
+  </table></div>
+  <p><span class="n n1">N1</span> Las cinco TTF son instancias estáticas (sin tabla <code>fvar</code>), tienen entre 774 y 781 glifos (Archivo) y 1167 (JetBrains Mono), y cubren tildes, ñ, ¿¡, «», ·, – y flechas. <b>No traen ✓, ✔ ni ⚠</b>: los resuelven las fuentes de egui, que quedan como respaldo en todas las familias. R1 elimina esos glifos de la interfaz.</p>
+  <p><span class="n n1">N1</span> Licencia: SIL OFL 1.1. Los textos están en <code>referencia/fonts/OFL-*.txt</code> y deben ir junto a las fuentes en <code>app/assets/fonts/</code>.</p>
+</section>
+
+<!-- ═════════ 6 ÍCONOS ═════════ -->
+<section id="iconos">
+  <div class="kick"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="2.4"/><path d="M10.40 7.20 L10.40 11.00"/><path d="M13.60 7.20 L13.60 11.00"/><rect x="4.5" y="11" width="15" height="4.5" rx="1.4"/><path d="M4.50 19.50 L19.50 19.50"/></svg> 6 · Íconos</div>
+  <h2>34 íconos, una definición.</h2>
+  <p>Hay 20 de identidad (estaciones, herramientas, estados y marca) y 14 de acción (con borde punteado), que reemplazan los glifos de texto. El generador produce <code>iconos.rs</code> (pintor de egui) e <code>iconos.json</code> (SVG). <b><code>iconos.rs</code> no se edita a mano.</b></p>
+  <ul class="iconos"><li><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 3.50 L12.00 14.00"/><path d="M7.50 9.80 L12.00 14.30 L16.50 9.80"/><path d="M3.50 14.00 L3.50 18.50 L5.50 20.50 L18.50 20.50 L20.50 18.50 L20.50 14.00"/></svg>descargar</li><li><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="2.5" width="12" height="16" rx="2"/><path d="M6.50 7.00 L12.50 7.00"/><path d="M6.50 10.50 L10.00 10.50"/><circle cx="15.5" cy="15.5" r="4"/><path d="M18.40 18.40 L21.00 21.00"/></svg>revisar</li><li><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="5.5" width="19" height="13.5" rx="2.2"/><path d="M3.20 6.60 L12.00 13.20 L20.80 6.60"/></svg>comunicar</li><li><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="2.5" width="15" height="19" rx="2"/><path d="M8.00 7.50 L16.00 7.50"/><path d="M8.00 11.00 L16.00 11.00"/><path d="M7.80 16.80 L9.60 14.60 L11.00 17.20 L12.60 15.00 L14.20 16.80 L16.20 15.60"/></svg>resolver</li><li><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.50 3.50 L3.50 20.50 L20.50 20.50"/><path d="M8.50 17.00 L8.50 12.50"/><path d="M13.00 17.00 L13.00 8.00"/><path d="M17.50 17.00 L17.50 13.50"/></svg>informar</li><li><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="16.5" rx="2.2"/><path d="M3.00 9.50 L21.00 9.50"/><path d="M8.00 2.50 L8.00 6.50"/><path d="M16.00 2.50 L16.00 6.50"/><path d="M13.60 12.40 L9.60 16.60 L15.20 16.60"/><path d="M13.60 12.40 L13.60 18.60"/></svg>meta4</li><li><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8.5" r="3.4"/><path d="M3.00 20.50 L3.13 19.25 L3.52 18.06 L4.15 16.97 L4.99 16.04 L6.00 15.30 L7.15 14.79 L8.37 14.53 L9.63 14.53 L10.85 14.79 L12.00 15.30 L13.01 16.04 L13.85 16.97 L14.48 18.06 L14.87 19.25 L15.00 20.50"/><circle cx="16.8" cy="8.2" r="2.6"/><path d="M14.28 14.60 L15.12 14.13 L16.04 13.87 L16.99 13.80 L17.94 13.95 L18.83 14.30 L19.63 14.83 L20.29 15.52 L20.79 16.34 L21.10 17.25 L21.20 18.20"/></svg>contactos</li><li><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 3.00 L19.00 5.80 L19.00 11.50 L17.60 15.60 L12.00 21.00 L6.40 15.60 L5.00 11.50 L5.00 5.80 L12.00 3.00"/><path d="M8.60 11.50 L15.40 11.50"/><path d="M9.80 14.50 L14.20 14.50"/></svg>anonimizador</li><li><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.50 7.00 L20.50 7.00"/><circle cx="9" cy="7" r="2.2"/><path d="M3.50 12.00 L20.50 12.00"/><circle cx="15.5" cy="12" r="2.2"/><path d="M3.50 17.00 L20.50 17.00"/><circle cx="7" cy="17" r="2.2"/></svg>ajustes</li><li><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 4.00 L12.00 19.50"/><path d="M8.00 20.00 L16.00 20.00"/><path d="M4.50 6.50 L19.50 6.50"/><path d="M4.50 6.50 L2.30 12.30"/><path d="M4.50 6.50 L6.70 12.30"/><path d="M6.80 12.30 L6.75 12.78 L6.60 13.24 L6.36 13.65 L6.04 14.01 L5.65 14.29 L5.21 14.49 L4.74 14.59 L4.26 14.59 L3.79 14.49 L3.35 14.29 L2.96 14.01 L2.64 13.65 L2.40 13.24 L2.25 12.78 L2.20 12.30"/><path d="M2.20 12.30 L6.80 12.30"/><path d="M19.50 6.50 L17.30 12.30"/><path d="M19.50 6.50 L21.70 12.30"/><path d="M21.80 12.30 L21.75 12.78 L21.60 13.24 L21.36 13.65 L21.04 14.01 L20.65 14.29 L20.21 14.49 L19.74 14.59 L19.26 14.59 L18.79 14.49 L18.35 14.29 L17.96 14.01 L17.64 13.65 L17.40 13.24 L17.25 12.78 L17.20 12.30"/><path d="M17.20 12.30 L21.80 12.30"/></svg>criterio</li><li><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="2.4"/><path d="M10.40 7.20 L10.40 11.00"/><path d="M13.60 7.20 L13.60 11.00"/><rect x="4.5" y="11" width="15" height="4.5" rx="1.4"/><path d="M4.50 19.50 L19.50 19.50"/></svg>visado</li><li><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.3"/><path d="M6.20 17.80 L17.80 6.20"/></svg>excluido</li><li><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10.5" rx="2.2"/><path d="M8.00 10.50 L8.00 7.50"/><path d="M8.00 7.50 L8.09 6.67 L8.35 5.87 L8.76 5.15 L9.32 4.53 L10.00 4.04 L10.76 3.70 L11.58 3.52 L12.42 3.52 L13.24 3.70 L14.00 4.04 L14.68 4.53 L15.24 5.15 L15.65 5.87 L15.91 6.67 L16.00 7.50"/><path d="M16.00 7.50 L16.00 10.50"/><path d="M12.00 14.50 L12.00 17.00"/></svg>candado</li><li><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="2.5" width="15" height="19" rx="2"/><path d="M8.00 2.50 L8.00 21.50"/><path d="M11.00 7.50 L16.50 7.50"/><path d="M11.00 11.00 L16.50 11.00"/></svg>bitacora</li><li><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.00 2.50 L9.00 6.50"/><path d="M15.00 2.50 L15.00 6.50"/><rect x="6" y="6.5" width="12" height="6.5" rx="2"/><path d="M9.00 13.00 L10.00 16.50 L14.00 16.50 L15.00 13.00"/><path d="M12.00 16.50 L12.00 21.50"/></svg>conexion</li><li><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 3.00 L19.00 5.80 L19.00 11.50 L17.60 15.60 L12.00 21.00 L6.40 15.60 L5.00 11.50 L5.00 5.80 L12.00 3.00"/><path d="M8.60 12.00 L11.00 14.40 L15.60 9.60"/></svg>garantia</li><li><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.50 12.00 L19.50 12.00"/><path d="M14.00 6.50 L19.50 12.00 L14.00 17.50"/></svg>siguiente</li><li><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.50 4.00 L20.00 9.50 L9.50 20.00 L4.00 20.00 L4.00 14.50 L14.50 4.00"/><path d="M12.00 6.50 L17.50 12.00"/></svg>borrador</li><li><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 3.80 L21.20 19.60 L2.80 19.60 L12.00 3.80"/><path d="M12.00 9.60 L12.00 14.00"/><circle cx="12" cy="16.8" r="0.35"/></svg>atencion</li><li><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.50 20.50 L16.40 7.60"/><circle cx="18" cy="6" r="2"/><path d="M19.40 7.40 L19.59 8.20 L19.58 8.88 L19.40 9.47 L19.06 9.97 L18.59 10.41 L18.03 10.80 L17.38 11.15 L16.68 11.49 L15.94 11.82 L15.20 12.17 L14.48 12.55 L13.80 12.98 L13.19 13.48 L12.67 14.05 L12.27 14.72 L12.00 15.50"/><path d="M12.00 15.50 L11.93 16.20 L12.01 16.83 L12.23 17.39 L12.57 17.88 L13.01 18.30 L13.55 18.64 L14.16 18.90 L14.82 19.09 L15.54 19.19 L16.28 19.21 L17.04 19.15 L17.79 19.00 L18.53 18.76 L19.24 18.44 L19.90 18.01 L20.50 17.50"/></svg>hilo</li><li class="accion"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3.5" width="16" height="17" rx="2.2"/><path d="M8.00 3.50 L8.00 8.50 L15.00 8.50 L15.00 3.50"/><rect x="7.5" y="13" width="9" height="7.5" rx="1.2"/></svg>guardar</li><li class="accion"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.00 7.00 L3.00 18.50 L4.50 20.00 L19.50 20.00 L21.00 18.50 L21.00 9.50 L19.50 8.00 L11.50 8.00 L9.50 5.50 L4.50 5.50 L3.00 7.00"/></svg>carpeta</li><li class="accion"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.00 3.00 L14.00 3.00 L19.00 8.00 L19.00 21.00 L6.00 21.00 L6.00 3.00"/><path d="M14.00 3.00 L14.00 8.00 L19.00 8.00"/><path d="M9.00 13.00 L16.00 13.00"/><path d="M9.00 16.50 L14.00 16.50"/></svg>documento</li><li class="accion"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.00 8.00 L8.00 16.50"/><path d="M8.00 16.50 L8.09 17.33 L8.35 18.13 L8.76 18.85 L9.32 19.47 L10.00 19.96 L10.76 20.30 L11.58 20.48 L12.42 20.48 L13.24 20.30 L14.00 19.96 L14.68 19.47 L15.24 18.85 L15.65 18.13 L15.91 17.33 L16.00 16.50"/><path d="M16.00 16.50 L16.00 6.50"/><path d="M16.00 6.50 L15.95 5.98 L15.78 5.48 L15.52 5.03 L15.17 4.64 L14.75 4.33 L14.27 4.12 L13.76 4.01 L13.24 4.01 L12.73 4.12 L12.25 4.33 L11.83 4.64 L11.48 5.03 L11.22 5.48 L11.05 5.98 L11.00 6.50"/><path d="M11.00 6.50 L11.00 15.00"/></svg>adjunto</li><li class="accion"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 5.00 L12.00 19.00"/><path d="M5.00 12.00 L19.00 12.00"/></svg>agregar</li><li class="accion"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.00 6.50 L20.00 6.50"/><path d="M9.50 6.50 L9.50 4.00 L14.50 4.00 L14.50 6.50"/><path d="M6.00 6.50 L7.00 20.50 L17.00 20.50 L18.00 6.50"/><path d="M10.00 10.50 L10.00 16.50"/><path d="M14.00 10.50 L14.00 16.50"/></svg>eliminar</li><li class="accion"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="M15.00 15.00 L20.50 20.50"/></svg>buscar</li><li class="accion"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19.50 12.00 L19.33 13.60 L18.82 15.12 L18.00 16.51 L16.90 17.68 L15.57 18.59 L14.09 19.20 L12.50 19.48 L10.90 19.42 L9.34 19.01 L7.91 18.28 L6.66 17.27 L5.66 16.01 L4.95 14.57 L4.57 13.00 L4.52 11.40 L4.82 9.82 L5.46 8.34 L6.39 7.03 L7.58 5.94 L8.97 5.14 L10.50 4.65 L12.10 4.50 L13.70 4.69 L15.22 5.22 L16.59 6.07 L17.75 7.18"/><path d="M17.60 2.80 L17.75 7.20 L13.40 7.30"/></svg>recargar</li><li class="accion"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.00 5.00 L4.50 9.50 L9.00 14.00"/><path d="M4.50 9.50 L14.50 9.50"/><path d="M14.50 9.50 L15.54 9.61 L16.53 9.93 L17.44 10.45 L18.22 11.15 L18.83 12.00 L19.26 12.95 L19.47 13.98 L19.47 15.02 L19.26 16.05 L18.83 17.00 L18.22 17.85 L17.44 18.55 L16.53 19.07 L15.54 19.39 L14.50 19.50"/><path d="M14.50 19.50 L9.00 19.50"/></svg>deshacer</li><li class="accion"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.00 6.00 L18.00 18.00"/><path d="M18.00 6.00 L6.00 18.00"/></svg>cerrar</li><li class="accion"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="12.5" rx="2"/><path d="M15.50 8.00 L15.50 5.00 L14.00 3.50 L5.50 3.50 L4.00 5.00 L4.00 15.00 L5.50 16.50 L8.00 16.50"/></svg>copiar</li><li class="accion"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.00 12.50 L9.80 17.20 L19.00 7.50"/></svg>visto</li><li class="accion"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.00 12.00 L20.79 13.91 L20.19 15.74 L19.20 17.39 L17.89 18.80 L16.31 19.90 L14.54 20.64 L12.64 20.98 L10.72 20.91 L8.85 20.43 L7.13 19.57 L5.64 18.36 L4.43 16.87 L3.57 15.15 L3.09 13.28 L3.02 11.36 L3.36 9.46 L4.10 7.69 L5.20 6.11 L6.61 4.80 L8.26 3.81 L10.09 3.21 L12.00 3.00"/><path d="M12.00 3.00 L11.17 4.04 L10.56 5.22 L10.22 6.51 L10.15 7.83 L10.36 9.15 L10.83 10.39 L11.56 11.50 L12.50 12.44 L13.61 13.17 L14.85 13.64 L16.17 13.85 L17.49 13.78 L18.78 13.44 L19.96 12.83 L21.00 12.00"/></svg>luna</li><li class="accion"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M19.00 12.00 L21.50 12.00"/><path d="M16.95 16.95 L18.72 18.72"/><path d="M12.00 19.00 L12.00 21.50"/><path d="M7.05 16.95 L5.28 18.72"/><path d="M5.00 12.00 L2.50 12.00"/><path d="M7.05 7.05 L5.28 5.28"/><path d="M12.00 5.00 L12.00 2.50"/><path d="M16.95 7.05 L18.72 5.28"/></svg>sol</li></ul>
+  <h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.00 3.00 L14.00 3.00 L19.00 8.00 L19.00 21.00 L6.00 21.00 L6.00 3.00"/><path d="M14.00 3.00 L14.00 8.00 L19.00 8.00"/><path d="M9.00 13.00 L16.00 13.00"/><path d="M9.00 16.50 L14.00 16.50"/></svg> API generada</h3>
+<pre>pub const NOMBRES: [&amp;str; 34];
+pub fn trazos(nombre: &amp;str) -&gt; &amp;'static [Trazo];                 <span class="c">// vacío si el nombre no existe</span>
+pub fn pintar(p: &amp;egui::Painter, rect: egui::Rect, nombre: &amp;str, color: Color32, grosor: f32);
+pub fn icono(ui: &amp;mut egui::Ui, nombre: &amp;str, lado: f32, color: Color32) -&gt; egui::Response;</pre>
+  <h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 5.00 L12.00 19.00"/><path d="M5.00 12.00 L19.00 12.00"/></svg> Agregar un ícono</h3>
+  <ol>
+    <li>Dibuja sobre la grilla de 24 con las primitivas de <code>tools/iconos/iconos.py</code>: <code>p</code> polilínea, <code>c</code> círculo, <code>a</code> arco (grados; 0 = derecha, 90 = abajo), <code>r</code> rectángulo redondeado y <code>b</code> curva cúbica. Deja 2 unidades de margen.</li>
+    <li>Agrega su nombre a <code>NOMBRES</code> del generador y corre <code>python3 tools/iconos/iconos.py app/src/</code>. El archivo <code>iconos.json</code> que queda en <code>app/src/</code> se borra o se mueve a <code>tools/iconos/</code>.</li>
+    <li>La prueba <code>iconos::tests::hay_N_iconos_dentro_de_la_grilla</code> cambia su número sola y falla si algún punto sale de la grilla.</li>
+  </ol>
+  <h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 3.80 L21.20 19.60 L2.80 19.60 L12.00 3.80"/><path d="M12.00 9.60 L12.00 14.00"/><circle cx="12" cy="16.8" r="0.35"/></svg> Reemplazo de los 77 glifos de texto (R1)</h3>
+  <p><span class="n n1">N1</span> Hay 77 apariciones en literales de la interfaz: 72 en <code>ui.rs</code>, 2 en <code>util.rs</code>, 2 en <code>descargador_ui.rs</code> y 1 en <code>meta4_ui.rs</code>. Las de <code>util.rs</code> pueden ser texto de datos y no de botón: revisa cada una antes de cambiarla. Los botones pasan a <code>theme::boton(ui, p, "ícono", "texto", Estilo)</code>, los rótulos a <code>iconos::icono</code> + <code>label</code> y las casillas ☐/☑ a la casilla de egui.</p>
+  <details><summary>Tabla completa: archivo, línea, glifo, texto e ícono de destino (77 filas)</summary><div class="tabla"><table><tr><th>Lugar</th><th>Glifo</th><th>Texto</th><th>Ícono</th></tr><tr><td><code>descargador_ui.rs:1380</code></td><td class="mono">✓</td><td>✓</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.00 12.50 L9.80 17.20 L19.00 7.50"/></svg> <code>visto</code></td></tr><tr><td><code>descargador_ui.rs:1488</code></td><td class="mono">↻</td><td>La extensión {edicion} se actualizó de {de} a {a} en la misma carpeta </td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19.50 12.00 L19.33 13.60 L18.82 15.12 L18.00 16.51 L16.90 17.68 L15.57 18.59 L14.09 19.20 L12.50 19.48 L10.90 19.42 L9.34 19.01 L7.91 18.28 L6.66 17.27 L5.66 16.01 L4.95 14.57 L4.57 13.00 L4.52 11.40 L4.82 9.82 L5.46 8.34 L6.39 7.03 L7.58 5.94 L8.97 5.14 L10.50 4.65 L12.10 4.50 L13.70 4.69 L15.22 5.22 L16.59 6.07 L17.75 7.18"/><path d="M17.60 2.80 L17.75 7.20 L13.40 7.30"/></svg> <code>recargar</code></td></tr><tr><td><code>meta4_ui.rs:401</code></td><td class="mono">↻</td><td>↻</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19.50 12.00 L19.33 13.60 L18.82 15.12 L18.00 16.51 L16.90 17.68 L15.57 18.59 L14.09 19.20 L12.50 19.48 L10.90 19.42 L9.34 19.01 L7.91 18.28 L6.66 17.27 L5.66 16.01 L4.95 14.57 L4.57 13.00 L4.52 11.40 L4.82 9.82 L5.46 8.34 L6.39 7.03 L7.58 5.94 L8.97 5.14 L10.50 4.65 L12.10 4.50 L13.70 4.69 L15.22 5.22 L16.59 6.07 L17.75 7.18"/><path d="M17.60 2.80 L17.75 7.20 L13.40 7.30"/></svg> <code>recargar</code></td></tr><tr><td><code>ui.rs:31</code></td><td class="mono">↓</td><td>↓</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 3.50 L12.00 14.00"/><path d="M7.50 9.80 L12.00 14.30 L16.50 9.80"/><path d="M3.50 14.00 L3.50 18.50 L5.50 20.50 L18.50 20.50 L20.50 18.50 L20.50 14.00"/></svg> <code>descargar</code></td></tr><tr><td><code>ui.rs:32</code></td><td class="mono">📅</td><td>📅</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="16.5" rx="2.2"/><path d="M3.00 9.50 L21.00 9.50"/><path d="M8.00 2.50 L8.00 6.50"/><path d="M16.00 2.50 L16.00 6.50"/><path d="M13.60 12.40 L9.60 16.60 L15.20 16.60"/><path d="M13.60 12.40 L13.60 18.60"/></svg> <code>meta4</code></td></tr><tr><td><code>ui.rs:33</code></td><td class="mono">🗂</td><td>🗂</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="2.5" width="12" height="16" rx="2"/><path d="M6.50 7.00 L12.50 7.00"/><path d="M6.50 10.50 L10.00 10.50"/><circle cx="15.5" cy="15.5" r="4"/><path d="M18.40 18.40 L21.00 21.00"/></svg> <code>revisar</code></td></tr><tr><td><code>ui.rs:34</code></td><td class="mono">✉</td><td>✉</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="5.5" width="19" height="13.5" rx="2.2"/><path d="M3.20 6.60 L12.00 13.20 L20.80 6.60"/></svg> <code>comunicar</code></td></tr><tr><td><code>ui.rs:35</code></td><td class="mono">⚖</td><td>⚖</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 4.00 L12.00 19.50"/><path d="M8.00 20.00 L16.00 20.00"/><path d="M4.50 6.50 L19.50 6.50"/><path d="M4.50 6.50 L2.30 12.30"/><path d="M4.50 6.50 L6.70 12.30"/><path d="M6.80 12.30 L6.75 12.78 L6.60 13.24 L6.36 13.65 L6.04 14.01 L5.65 14.29 L5.21 14.49 L4.74 14.59 L4.26 14.59 L3.79 14.49 L3.35 14.29 L2.96 14.01 L2.64 13.65 L2.40 13.24 L2.25 12.78 L2.20 12.30"/><path d="M2.20 12.30 L6.80 12.30"/><path d="M19.50 6.50 L17.30 12.30"/><path d="M19.50 6.50 L21.70 12.30"/><path d="M21.80 12.30 L21.75 12.78 L21.60 13.24 L21.36 13.65 L21.04 14.01 L20.65 14.29 L20.21 14.49 L19.74 14.59 L19.26 14.59 L18.79 14.49 L18.35 14.29 L17.96 14.01 L17.64 13.65 L17.40 13.24 L17.25 12.78 L17.20 12.30"/><path d="M17.20 12.30 L21.80 12.30"/></svg> <code>criterio</code></td></tr><tr><td><code>ui.rs:36</code></td><td class="mono">📊</td><td>📊</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.50 3.50 L3.50 20.50 L20.50 20.50"/><path d="M8.50 17.00 L8.50 12.50"/><path d="M13.00 17.00 L13.00 8.00"/><path d="M17.50 17.00 L17.50 13.50"/></svg> <code>informar</code></td></tr><tr><td><code>ui.rs:37</code></td><td class="mono">👥</td><td>👥</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8.5" r="3.4"/><path d="M3.00 20.50 L3.13 19.25 L3.52 18.06 L4.15 16.97 L4.99 16.04 L6.00 15.30 L7.15 14.79 L8.37 14.53 L9.63 14.53 L10.85 14.79 L12.00 15.30 L13.01 16.04 L13.85 16.97 L14.48 18.06 L14.87 19.25 L15.00 20.50"/><circle cx="16.8" cy="8.2" r="2.6"/><path d="M14.28 14.60 L15.12 14.13 L16.04 13.87 L16.99 13.80 L17.94 13.95 L18.83 14.30 L19.63 14.83 L20.29 15.52 L20.79 16.34 L21.10 17.25 L21.20 18.20"/></svg> <code>contactos</code></td></tr><tr><td><code>ui.rs:38</code></td><td class="mono">🛡</td><td>🛡</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 3.00 L19.00 5.80 L19.00 11.50 L17.60 15.60 L12.00 21.00 L6.40 15.60 L5.00 11.50 L5.00 5.80 L12.00 3.00"/><path d="M8.60 11.50 L15.40 11.50"/><path d="M9.80 14.50 L14.20 14.50"/></svg> <code>anonimizador</code></td></tr><tr><td><code>ui.rs:39</code></td><td class="mono">⚙</td><td>⚙</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.50 7.00 L20.50 7.00"/><circle cx="9" cy="7" r="2.2"/><path d="M3.50 12.00 L20.50 12.00"/><circle cx="15.5" cy="12" r="2.2"/><path d="M3.50 17.00 L20.50 17.00"/><circle cx="7" cy="17" r="2.2"/></svg> <code>ajustes</code></td></tr><tr><td><code>ui.rs:595</code></td><td class="mono">→</td><td>{k} → {v}</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.50 12.00 L19.50 12.00"/><path d="M14.00 6.50 L19.50 12.00 L14.00 17.50"/></svg> <code>siguiente</code></td></tr><tr><td><code>ui.rs:818</code></td><td class="mono">→</td><td>{k}: {} → {}</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.50 12.00 L19.50 12.00"/><path d="M14.00 6.50 L19.50 12.00 L14.00 17.50"/></svg> <code>siguiente</code></td></tr><tr><td><code>ui.rs:1405</code></td><td class="mono">☀</td><td>☀  Tema claro</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M19.00 12.00 L21.50 12.00"/><path d="M16.95 16.95 L18.72 18.72"/><path d="M12.00 19.00 L12.00 21.50"/><path d="M7.05 16.95 L5.28 18.72"/><path d="M5.00 12.00 L2.50 12.00"/><path d="M7.05 7.05 L5.28 5.28"/><path d="M12.00 5.00 L12.00 2.50"/><path d="M16.95 7.05 L18.72 5.28"/></svg> <code>sol</code></td></tr><tr><td><code>ui.rs:1405</code></td><td class="mono">🌙</td><td>🌙  Tema oscuro</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.00 12.00 L20.79 13.91 L20.19 15.74 L19.20 17.39 L17.89 18.80 L16.31 19.90 L14.54 20.64 L12.64 20.98 L10.72 20.91 L8.85 20.43 L7.13 19.57 L5.64 18.36 L4.43 16.87 L3.57 15.15 L3.09 13.28 L3.02 11.36 L3.36 9.46 L4.10 7.69 L5.20 6.11 L6.61 4.80 L8.26 3.81 L10.09 3.21 L12.00 3.00"/><path d="M12.00 3.00 L11.17 4.04 L10.56 5.22 L10.22 6.51 L10.15 7.83 L10.36 9.15 L10.83 10.39 L11.56 11.50 L12.50 12.44 L13.61 13.17 L14.85 13.64 L16.17 13.85 L17.49 13.78 L18.78 13.44 L19.96 12.83 L21.00 12.00"/></svg> <code>luna</code></td></tr><tr><td><code>ui.rs:1419</code></td><td class="mono">📂</td><td>📂  Abrir Excel o ZIP…</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.00 7.00 L3.00 18.50 L4.50 20.00 L19.50 20.00 L21.00 18.50 L21.00 9.50 L19.50 8.00 L11.50 8.00 L9.50 5.50 L4.50 5.50 L3.00 7.00"/></svg> <code>carpeta</code></td></tr><tr><td><code>ui.rs:1422</code></td><td class="mono">💾</td><td>💾  Guardar observaciones</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3.5" width="16" height="17" rx="2.2"/><path d="M8.00 3.50 L8.00 8.50 L15.00 8.50 L15.00 3.50"/><rect x="7.5" y="13" width="9" height="7.5" rx="1.2"/></svg> <code>guardar</code></td></tr><tr><td><code>ui.rs:1453</code></td><td class="mono">📄</td><td>📄</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.00 3.00 L14.00 3.00 L19.00 8.00 L19.00 21.00 L6.00 21.00 L6.00 3.00"/><path d="M14.00 3.00 L14.00 8.00 L19.00 8.00"/><path d="M9.00 13.00 L16.00 13.00"/><path d="M9.00 16.50 L14.00 16.50"/></svg> <code>documento</code></td></tr><tr><td><code>ui.rs:1485</code></td><td class="mono">✓</td><td>✓ Guardado</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.00 12.50 L9.80 17.20 L19.00 7.50"/></svg> <code>visto</code></td></tr><tr><td><code>ui.rs:1530</code></td><td class="mono">⚠</td><td>⚠</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 3.80 L21.20 19.60 L2.80 19.60 L12.00 3.80"/><path d="M12.00 9.60 L12.00 14.00"/><circle cx="12" cy="16.8" r="0.35"/></svg> <code>atencion</code></td></tr><tr><td><code>ui.rs:1532</code></td><td class="mono">✕</td><td>✕</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.00 6.00 L18.00 18.00"/><path d="M18.00 6.00 L6.00 18.00"/></svg> <code>cerrar</code></td></tr><tr><td><code>ui.rs:1630</code></td><td class="mono">↶</td><td>↶ Deshacer</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.00 5.00 L4.50 9.50 L9.00 14.00"/><path d="M4.50 9.50 L14.50 9.50"/><path d="M14.50 9.50 L15.54 9.61 L16.53 9.93 L17.44 10.45 L18.22 11.15 L18.83 12.00 L19.26 12.95 L19.47 13.98 L19.47 15.02 L19.26 16.05 L18.83 17.00 L18.22 17.85 L17.44 18.55 L16.53 19.07 L15.54 19.39 L14.50 19.50"/><path d="M14.50 19.50 L9.00 19.50"/></svg> <code>deshacer</code></td></tr><tr><td><code>ui.rs:1655</code></td><td class="mono">🗂</td><td>🗂</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="2.5" width="12" height="16" rx="2"/><path d="M6.50 7.00 L12.50 7.00"/><path d="M6.50 10.50 L10.00 10.50"/><circle cx="15.5" cy="15.5" r="4"/><path d="M18.40 18.40 L21.00 21.00"/></svg> <code>revisar</code></td></tr><tr><td><code>ui.rs:1659</code></td><td class="mono">📂</td><td>📂  Abrir Excel o ZIP…</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.00 7.00 L3.00 18.50 L4.50 20.00 L19.50 20.00 L21.00 18.50 L21.00 9.50 L19.50 8.00 L11.50 8.00 L9.50 5.50 L4.50 5.50 L3.00 7.00"/></svg> <code>carpeta</code></td></tr><tr><td><code>ui.rs:1865</code></td><td class="mono">☑</td><td>☑ Marcar visibles</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.00 12.50 L9.80 17.20 L19.00 7.50"/></svg> <code>visto</code></td></tr><tr><td><code>ui.rs:1868</code></td><td class="mono">☐</td><td>☐ Desmarcar todas</td><td> <code>(casilla egui)</code></td></tr><tr><td><code>ui.rs:1872</code></td><td class="mono">↻</td><td>↻  Volver a analizar…</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19.50 12.00 L19.33 13.60 L18.82 15.12 L18.00 16.51 L16.90 17.68 L15.57 18.59 L14.09 19.20 L12.50 19.48 L10.90 19.42 L9.34 19.01 L7.91 18.28 L6.66 17.27 L5.66 16.01 L4.95 14.57 L4.57 13.00 L4.52 11.40 L4.82 9.82 L5.46 8.34 L6.39 7.03 L7.58 5.94 L8.97 5.14 L10.50 4.65 L12.10 4.50 L13.70 4.69 L15.22 5.22 L16.59 6.07 L17.75 7.18"/><path d="M17.60 2.80 L17.75 7.20 L13.40 7.30"/></svg> <code>recargar</code></td></tr><tr><td><code>ui.rs:1875</code></td><td class="mono">✔</td><td>✔  Marcar visibles como revisadas</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.00 12.50 L9.80 17.20 L19.00 7.50"/></svg> <code>visto</code></td></tr><tr><td><code>ui.rs:2064</code></td><td class="mono">✎</td><td>✎</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.50 4.00 L20.00 9.50 L9.50 20.00 L4.00 20.00 L4.00 14.50 L14.50 4.00"/><path d="M12.00 6.50 L17.50 12.00"/></svg> <code>borrador</code></td></tr><tr><td><code>ui.rs:2067</code></td><td class="mono">✉</td><td>✉{n_acc}</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="5.5" width="19" height="13.5" rx="2.2"/><path d="M3.20 6.60 L12.00 13.20 L20.80 6.60"/></svg> <code>comunicar</code></td></tr><tr><td><code>ui.rs:2165</code></td><td class="mono">✔</td><td>✔ Revisada</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.00 12.50 L9.80 17.20 L19.00 7.50"/></svg> <code>visto</code></td></tr><tr><td><code>ui.rs:2175</code></td><td class="mono">↺</td><td>↺ Restaurar propuesta</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.00 5.00 L4.50 9.50 L9.00 14.00"/><path d="M4.50 9.50 L14.50 9.50"/><path d="M14.50 9.50 L15.54 9.61 L16.53 9.93 L17.44 10.45 L18.22 11.15 L18.83 12.00 L19.26 12.95 L19.47 13.98 L19.47 15.02 L19.26 16.05 L18.83 17.00 L18.22 17.85 L17.44 18.55 L16.53 19.07 L15.54 19.39 L14.50 19.50"/><path d="M14.50 19.50 L9.00 19.50"/></svg> <code>deshacer</code></td></tr><tr><td><code>ui.rs:2179</code></td><td class="mono">📋</td><td>📋 Copiar</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="12.5" rx="2"/><path d="M15.50 8.00 L15.50 5.00 L14.00 3.50 L5.50 3.50 L4.00 5.00 L4.00 15.00 L5.50 16.50 L8.00 16.50"/></svg> <code>copiar</code></td></tr><tr><td><code>ui.rs:2211</code></td><td class="mono">✉</td><td>✉ Lista de espera</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="5.5" width="19" height="13.5" rx="2.2"/><path d="M3.20 6.60 L12.00 13.20 L20.80 6.60"/></svg> <code>comunicar</code></td></tr><tr><td><code>ui.rs:2212</code></td><td class="mono">✉</td><td>✉ Informe pendiente</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="5.5" width="19" height="13.5" rx="2.2"/><path d="M3.20 6.60 L12.00 13.20 L20.80 6.60"/></svg> <code>comunicar</code></td></tr><tr><td><code>ui.rs:2213</code></td><td class="mono">✉</td><td>✉ Informe por vencer</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="5.5" width="19" height="13.5" rx="2.2"/><path d="M3.20 6.60 L12.00 13.20 L20.80 6.60"/></svg> <code>comunicar</code></td></tr><tr><td><code>ui.rs:2214</code></td><td class="mono">✉</td><td>✉ Nómina de medidas</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="5.5" width="19" height="13.5" rx="2.2"/><path d="M3.20 6.60 L12.00 13.20 L20.80 6.60"/></svg> <code>comunicar</code></td></tr><tr><td><code>ui.rs:2215</code></td><td class="mono">⚖</td><td>⚖ PC_IE</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 4.00 L12.00 19.50"/><path d="M8.00 20.00 L16.00 20.00"/><path d="M4.50 6.50 L19.50 6.50"/><path d="M4.50 6.50 L2.30 12.30"/><path d="M4.50 6.50 L6.70 12.30"/><path d="M6.80 12.30 L6.75 12.78 L6.60 13.24 L6.36 13.65 L6.04 14.01 L5.65 14.29 L5.21 14.49 L4.74 14.59 L4.26 14.59 L3.79 14.49 L3.35 14.29 L2.96 14.01 L2.64 13.65 L2.40 13.24 L2.25 12.78 L2.20 12.30"/><path d="M2.20 12.30 L6.80 12.30"/><path d="M19.50 6.50 L17.30 12.30"/><path d="M19.50 6.50 L21.70 12.30"/><path d="M21.80 12.30 L21.75 12.78 L21.60 13.24 L21.36 13.65 L21.04 14.01 L20.65 14.29 L20.21 14.49 L19.74 14.59 L19.26 14.59 L18.79 14.49 L18.35 14.29 L17.96 14.01 L17.64 13.65 L17.40 13.24 L17.25 12.78 L17.20 12.30"/><path d="M17.20 12.30 L21.80 12.30"/></svg> <code>criterio</code></td></tr><tr><td><code>ui.rs:2216</code></td><td class="mono">⚖</td><td>⚖ PC_INFO</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 4.00 L12.00 19.50"/><path d="M8.00 20.00 L16.00 20.00"/><path d="M4.50 6.50 L19.50 6.50"/><path d="M4.50 6.50 L2.30 12.30"/><path d="M4.50 6.50 L6.70 12.30"/><path d="M6.80 12.30 L6.75 12.78 L6.60 13.24 L6.36 13.65 L6.04 14.01 L5.65 14.29 L5.21 14.49 L4.74 14.59 L4.26 14.59 L3.79 14.49 L3.35 14.29 L2.96 14.01 L2.64 13.65 L2.40 13.24 L2.25 12.78 L2.20 12.30"/><path d="M2.20 12.30 L6.80 12.30"/><path d="M19.50 6.50 L17.30 12.30"/><path d="M19.50 6.50 L21.70 12.30"/><path d="M21.80 12.30 L21.75 12.78 L21.60 13.24 L21.36 13.65 L21.04 14.01 L20.65 14.29 L20.21 14.49 L19.74 14.59 L19.26 14.59 L18.79 14.49 L18.35 14.29 L17.96 14.01 L17.64 13.65 L17.40 13.24 L17.25 12.78 L17.20 12.30"/><path d="M17.20 12.30 L21.80 12.30"/></svg> <code>criterio</code></td></tr><tr><td><code>ui.rs:2217</code></td><td class="mono">⚖</td><td>⚖ NOMENCL</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 4.00 L12.00 19.50"/><path d="M8.00 20.00 L16.00 20.00"/><path d="M4.50 6.50 L19.50 6.50"/><path d="M4.50 6.50 L2.30 12.30"/><path d="M4.50 6.50 L6.70 12.30"/><path d="M6.80 12.30 L6.75 12.78 L6.60 13.24 L6.36 13.65 L6.04 14.01 L5.65 14.29 L5.21 14.49 L4.74 14.59 L4.26 14.59 L3.79 14.49 L3.35 14.29 L2.96 14.01 L2.64 13.65 L2.40 13.24 L2.25 12.78 L2.20 12.30"/><path d="M2.20 12.30 L6.80 12.30"/><path d="M19.50 6.50 L17.30 12.30"/><path d="M19.50 6.50 L21.70 12.30"/><path d="M21.80 12.30 L21.75 12.78 L21.60 13.24 L21.36 13.65 L21.04 14.01 L20.65 14.29 L20.21 14.49 L19.74 14.59 L19.26 14.59 L18.79 14.49 L18.35 14.29 L17.96 14.01 L17.64 13.65 L17.40 13.24 L17.25 12.78 L17.20 12.30"/><path d="M17.20 12.30 L21.80 12.30"/></svg> <code>criterio</code></td></tr><tr><td><code>ui.rs:2260</code></td><td class="mono">⚠</td><td>⚠ {a}</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 3.80 L21.20 19.60 L2.80 19.60 L12.00 3.80"/><path d="M12.00 9.60 L12.00 14.00"/><circle cx="12" cy="16.8" r="0.35"/></svg> <code>atencion</code></td></tr><tr><td><code>ui.rs:2580</code></td><td class="mono">✉</td><td>✉  Preparar borradores</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="5.5" width="19" height="13.5" rx="2.2"/><path d="M3.20 6.60 L12.00 13.20 L20.80 6.60"/></svg> <code>comunicar</code></td></tr><tr><td><code>ui.rs:2610</code></td><td class="mono">💾</td><td>💾  Guardar borradores marcados</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3.5" width="16" height="17" rx="2.2"/><path d="M8.00 3.50 L8.00 8.50 L15.00 8.50 L15.00 3.50"/><rect x="7.5" y="13" width="9" height="7.5" rx="1.2"/></svg> <code>guardar</code></td></tr><tr><td><code>ui.rs:2673</code></td><td class="mono">⚠</td><td>⚠ Falta destinatario</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 3.80 L21.20 19.60 L2.80 19.60 L12.00 3.80"/><path d="M12.00 9.60 L12.00 14.00"/><circle cx="12" cy="16.8" r="0.35"/></svg> <code>atencion</code></td></tr><tr><td><code>ui.rs:2677</code></td><td class="mono">📎</td><td>📎 {} filas</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.00 8.00 L8.00 16.50"/><path d="M8.00 16.50 L8.09 17.33 L8.35 18.13 L8.76 18.85 L9.32 19.47 L10.00 19.96 L10.76 20.30 L11.58 20.48 L12.42 20.48 L13.24 20.30 L14.00 19.96 L14.68 19.47 L15.24 18.85 L15.65 18.13 L15.91 17.33 L16.00 16.50"/><path d="M16.00 16.50 L16.00 6.50"/><path d="M16.00 6.50 L15.95 5.98 L15.78 5.48 L15.52 5.03 L15.17 4.64 L14.75 4.33 L14.27 4.12 L13.76 4.01 L13.24 4.01 L12.73 4.12 L12.25 4.33 L11.83 4.64 L11.48 5.03 L11.22 5.48 L11.05 5.98 L11.00 6.50"/><path d="M11.00 6.50 L11.00 15.00"/></svg> <code>adjunto</code></td></tr><tr><td><code>ui.rs:2680</code></td><td class="mono">✔</td><td>✔ guardado</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.00 12.50 L9.80 17.20 L19.00 7.50"/></svg> <code>visto</code></td></tr><tr><td><code>ui.rs:2683</code></td><td class="mono">⚠</td><td>⚠ desactualizado</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 3.80 L21.20 19.60 L2.80 19.60 L12.00 3.80"/><path d="M12.00 9.60 L12.00 14.00"/><circle cx="12" cy="16.8" r="0.35"/></svg> <code>atencion</code></td></tr><tr><td><code>ui.rs:2739</code></td><td class="mono">💾</td><td>💾  Guardar este borrador</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3.5" width="16" height="17" rx="2.2"/><path d="M8.00 3.50 L8.00 8.50 L15.00 8.50 L15.00 3.50"/><rect x="7.5" y="13" width="9" height="7.5" rx="1.2"/></svg> <code>guardar</code></td></tr><tr><td><code>ui.rs:2742</code></td><td class="mono">📎</td><td>📎 Guardar solo la nómina</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.00 8.00 L8.00 16.50"/><path d="M8.00 16.50 L8.09 17.33 L8.35 18.13 L8.76 18.85 L9.32 19.47 L10.00 19.96 L10.76 20.30 L11.58 20.48 L12.42 20.48 L13.24 20.30 L14.00 19.96 L14.68 19.47 L15.24 18.85 L15.65 18.13 L15.91 17.33 L16.00 16.50"/><path d="M16.00 16.50 L16.00 6.50"/><path d="M16.00 6.50 L15.95 5.98 L15.78 5.48 L15.52 5.03 L15.17 4.64 L14.75 4.33 L14.27 4.12 L13.76 4.01 L13.24 4.01 L12.73 4.12 L12.25 4.33 L11.83 4.64 L11.48 5.03 L11.22 5.48 L11.05 5.98 L11.00 6.50"/><path d="M11.00 6.50 L11.00 15.00"/></svg> <code>adjunto</code></td></tr><tr><td><code>ui.rs:2780</code></td><td class="mono">✕</td><td>✕</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.00 6.00 L18.00 18.00"/><path d="M18.00 6.00 L6.00 18.00"/></svg> <code>cerrar</code></td></tr><tr><td><code>ui.rs:2856</code></td><td class="mono">→</td><td>Alias guardado para «{prog}» → «{nombre_contacto}».</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.50 12.00 L19.50 12.00"/><path d="M14.00 6.50 L19.50 12.00 L14.00 17.50"/></svg> <code>siguiente</code></td></tr><tr><td><code>ui.rs:2974</code></td><td class="mono">⚖</td><td>⚖  Preparar proyectos</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 4.00 L12.00 19.50"/><path d="M8.00 20.00 L16.00 20.00"/><path d="M4.50 6.50 L19.50 6.50"/><path d="M4.50 6.50 L2.30 12.30"/><path d="M4.50 6.50 L6.70 12.30"/><path d="M6.80 12.30 L6.75 12.78 L6.60 13.24 L6.36 13.65 L6.04 14.01 L5.65 14.29 L5.21 14.49 L4.74 14.59 L4.26 14.59 L3.79 14.49 L3.35 14.29 L2.96 14.01 L2.64 13.65 L2.40 13.24 L2.25 12.78 L2.20 12.30"/><path d="M2.20 12.30 L6.80 12.30"/><path d="M19.50 6.50 L17.30 12.30"/><path d="M19.50 6.50 L21.70 12.30"/><path d="M21.80 12.30 L21.75 12.78 L21.60 13.24 L21.36 13.65 L21.04 14.01 L20.65 14.29 L20.21 14.49 L19.74 14.59 L19.26 14.59 L18.79 14.49 L18.35 14.29 L17.96 14.01 L17.64 13.65 L17.40 13.24 L17.25 12.78 L17.20 12.30"/><path d="M17.20 12.30 L21.80 12.30"/></svg> <code>criterio</code></td></tr><tr><td><code>ui.rs:2980</code></td><td class="mono">📝</td><td>📝  Generar Word</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.50 4.00 L20.00 9.50 L9.50 20.00 L4.00 20.00 L4.00 14.50 L14.50 4.00"/><path d="M12.00 6.50 L17.50 12.00"/></svg> <code>borrador</code></td></tr><tr><td><code>ui.rs:3051</code></td><td class="mono">⚠</td><td>⚠ desactualizado</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 3.80 L21.20 19.60 L2.80 19.60 L12.00 3.80"/><path d="M12.00 9.60 L12.00 14.00"/><circle cx="12" cy="16.8" r="0.35"/></svg> <code>atencion</code></td></tr><tr><td><code>ui.rs:3129</code></td><td class="mono">📁</td><td>📁 Abrir carpeta</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.00 7.00 L3.00 18.50 L4.50 20.00 L19.50 20.00 L21.00 18.50 L21.00 9.50 L19.50 8.00 L11.50 8.00 L9.50 5.50 L4.50 5.50 L3.00 7.00"/></svg> <code>carpeta</code></td></tr><tr><td><code>ui.rs:3280</code></td><td class="mono">🔍</td><td>🔍 Buscar</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="M15.00 15.00 L20.50 20.50"/></svg> <code>buscar</code></td></tr><tr><td><code>ui.rs:3287</code></td><td class="mono">➕</td><td>➕ Agregar</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 5.00 L12.00 19.00"/><path d="M5.00 12.00 L19.00 12.00"/></svg> <code>agregar</code></td></tr><tr><td><code>ui.rs:3333</code></td><td class="mono">🗑</td><td>🗑</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.00 6.50 L20.00 6.50"/><path d="M9.50 6.50 L9.50 4.00 L14.50 4.00 L14.50 6.50"/><path d="M6.00 6.50 L7.00 20.50 L17.00 20.50 L18.00 6.50"/><path d="M10.00 10.50 L10.00 16.50"/><path d="M14.00 10.50 L14.00 16.50"/></svg> <code>eliminar</code></td></tr><tr><td><code>ui.rs:3610</code></td><td class="mono">↺</td><td>↺ Restaurar versión anterior</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.00 5.00 L4.50 9.50 L9.00 14.00"/><path d="M4.50 9.50 L14.50 9.50"/><path d="M14.50 9.50 L15.54 9.61 L16.53 9.93 L17.44 10.45 L18.22 11.15 L18.83 12.00 L19.26 12.95 L19.47 13.98 L19.47 15.02 L19.26 16.05 L18.83 17.00 L18.22 17.85 L17.44 18.55 L16.53 19.07 L15.54 19.39 L14.50 19.50"/><path d="M14.50 19.50 L9.00 19.50"/></svg> <code>deshacer</code></td></tr><tr><td><code>ui.rs:3689</code></td><td class="mono">➕</td><td>➕  Agregar archivos…</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 5.00 L12.00 19.00"/><path d="M5.00 12.00 L19.00 12.00"/></svg> <code>agregar</code></td></tr><tr><td><code>ui.rs:3700</code></td><td class="mono">📄</td><td>📄</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.00 3.00 L14.00 3.00 L19.00 8.00 L19.00 21.00 L6.00 21.00 L6.00 3.00"/><path d="M14.00 3.00 L14.00 8.00 L19.00 8.00"/><path d="M9.00 13.00 L16.00 13.00"/><path d="M9.00 16.50 L14.00 16.50"/></svg> <code>documento</code></td></tr><tr><td><code>ui.rs:3702</code></td><td class="mono">✕</td><td>✕</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.00 6.00 L18.00 18.00"/><path d="M18.00 6.00 L6.00 18.00"/></svg> <code>cerrar</code></td></tr><tr><td><code>ui.rs:3741</code></td><td class="mono">🛡</td><td>🛡  Crear copias anonimizadas</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 3.00 L19.00 5.80 L19.00 11.50 L17.60 15.60 L12.00 21.00 L6.40 15.60 L5.00 11.50 L5.00 5.80 L12.00 3.00"/><path d="M8.60 11.50 L15.40 11.50"/><path d="M9.80 14.50 L14.20 14.50"/></svg> <code>anonimizador</code></td></tr><tr><td><code>ui.rs:3752</code></td><td class="mono">✔</td><td>✔</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.00 12.50 L9.80 17.20 L19.00 7.50"/></svg> <code>visto</code></td></tr><tr><td><code>ui.rs:3762</code></td><td class="mono">✕</td><td>✕ {e}</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.00 6.00 L18.00 18.00"/><path d="M18.00 6.00 L6.00 18.00"/></svg> <code>cerrar</code></td></tr><tr><td><code>ui.rs:3765</code></td><td class="mono">⚠</td><td>⚠ {a}</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 3.80 L21.20 19.60 L2.80 19.60 L12.00 3.80"/><path d="M12.00 9.60 L12.00 14.00"/><circle cx="12" cy="16.8" r="0.35"/></svg> <code>atencion</code></td></tr><tr><td><code>ui.rs:3844</code></td><td class="mono">↺</td><td>↺ {base}</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.00 5.00 L4.50 9.50 L9.00 14.00"/><path d="M4.50 9.50 L14.50 9.50"/><path d="M14.50 9.50 L15.54 9.61 L16.53 9.93 L17.44 10.45 L18.22 11.15 L18.83 12.00 L19.26 12.95 L19.47 13.98 L19.47 15.02 L19.26 16.05 L18.83 17.00 L18.22 17.85 L17.44 18.55 L16.53 19.07 L15.54 19.39 L14.50 19.50"/><path d="M14.50 19.50 L9.00 19.50"/></svg> <code>deshacer</code></td></tr><tr><td><code>ui.rs:3869</code></td><td class="mono">✎</td><td> ✎</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.50 4.00 L20.00 9.50 L9.50 20.00 L4.00 20.00 L4.00 14.50 L14.50 4.00"/><path d="M12.00 6.50 L17.50 12.00"/></svg> <code>borrador</code></td></tr><tr><td><code>ui.rs:3893</code></td><td class="mono">↺</td><td>↺ Texto base</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.00 5.00 L4.50 9.50 L9.00 14.00"/><path d="M4.50 9.50 L14.50 9.50"/><path d="M14.50 9.50 L15.54 9.61 L16.53 9.93 L17.44 10.45 L18.22 11.15 L18.83 12.00 L19.26 12.95 L19.47 13.98 L19.47 15.02 L19.26 16.05 L18.83 17.00 L18.22 17.85 L17.44 18.55 L16.53 19.07 L15.54 19.39 L14.50 19.50"/><path d="M14.50 19.50 L9.00 19.50"/></svg> <code>deshacer</code></td></tr><tr><td><code>ui.rs:3928</code></td><td class="mono">✓</td><td>✓ Borrador guardado («Flow Rust · borrador de prueba») con CC ucc_conc</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.00 12.50 L9.80 17.20 L19.00 7.50"/></svg> <code>visto</code></td></tr><tr><td><code>ui.rs:3934</code></td><td class="mono">⚠</td><td>⚠ Estado incierto: {msg}. El borrador pudo haberse guardado sin confir</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 3.80 L21.20 19.60 L2.80 19.60 L12.00 3.80"/><path d="M12.00 9.60 L12.00 14.00"/><circle cx="12" cy="16.8" r="0.35"/></svg> <code>atencion</code></td></tr><tr><td><code>ui.rs:3938</code></td><td class="mono">✗</td><td>✗ Error al guardar el borrador de prueba: {}</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.00 6.00 L18.00 18.00"/><path d="M18.00 6.00 L6.00 18.00"/></svg> <code>cerrar</code></td></tr><tr><td><code>ui.rs:4056</code></td><td class="mono">📁</td><td>📁 Plantillas Word propias</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.00 7.00 L3.00 18.50 L4.50 20.00 L19.50 20.00 L21.00 18.50 L21.00 9.50 L19.50 8.00 L11.50 8.00 L9.50 5.50 L4.50 5.50 L3.00 7.00"/></svg> <code>carpeta</code></td></tr><tr><td><code>ui.rs:4061</code></td><td class="mono">📁</td><td>📁 Datos de Flow</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.00 7.00 L3.00 18.50 L4.50 20.00 L19.50 20.00 L21.00 18.50 L21.00 9.50 L19.50 8.00 L11.50 8.00 L9.50 5.50 L4.50 5.50 L3.00 7.00"/></svg> <code>carpeta</code></td></tr><tr><td><code>util.rs:658</code></td><td class="mono">🌳</td><td>a\u{0}\u{b}\t\n\r\u{fffe}\u{ffff}é🌳</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.00 7.00 L3.00 18.50 L4.50 20.00 L19.50 20.00 L21.00 18.50 L21.00 9.50 L19.50 8.00 L11.50 8.00 L9.50 5.50 L4.50 5.50 L3.00 7.00"/></svg> <code>carpeta</code></td></tr><tr><td><code>util.rs:658</code></td><td class="mono">🌳</td><td>a\t\n\ré🌳</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.00 7.00 L3.00 18.50 L4.50 20.00 L19.50 20.00 L21.00 18.50 L21.00 9.50 L19.50 8.00 L11.50 8.00 L9.50 5.50 L4.50 5.50 L3.00 7.00"/></svg> <code>carpeta</code></td></tr></table></div></details>
+</section>
+
+<!-- ═════════ 7 COMPONENTES ═════════ -->
+<section id="componentes">
+  <div class="kick"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="2.5" width="15" height="19" rx="2"/><path d="M8.00 7.50 L16.00 7.50"/><path d="M8.00 11.00 L16.00 11.00"/><path d="M7.80 16.80 L9.60 14.60 L11.00 17.20 L12.60 15.00 L14.20 16.80 L16.20 15.60"/></svg> 7 · Componentes</div>
+  <h2>Cinco piezas nuevas en <code>theme.rs</code>.</h2>
+  <div class="tabla"><table>
+    <tr><th>Componente</th><th>Firma</th><th>Regla de uso</th></tr>
+    <tr><td><code>boton</code></td><td><code>boton(ui, p, ico, texto, Estilo) -&gt; Response</code></td><td>Todo botón que hoy tiene glifo. <code>Estilo::Primario</code>: una sola acción principal por vista. <code>Peligro</code> reemplaza a <code>danger_button</code>. El rótulo accesible es el texto.</td></tr>
+    <tr><td><code>chip_icono</code></td><td><code>chip_icono(ui, ico, texto, color, dark)</code></td><td>Estados de fila. Ícono por estado: <code>App::icono_estado</code> (Propuesta → borrador, Tu criterio → criterio, Revisada → visado, Excluido → excluido, Sin observación → documento).</td></tr>
+    <tr><td><code>cabecera</code></td><td><code>cabecera(ui, p, paso: Option&lt;u8&gt;, titulo, sub)</code></td><td>Primera línea de toda vista. <code>paso = riel::estacion_de(vista)</code>. <code>titulo()</code> queda como atajo con <code>paso = None</code>.</td></tr>
+    <tr><td><code>siguiente_paso</code></td><td><code>siguiente_paso(ui, p, ico, color, que, detalle, accion) -&gt; bool</code></td><td>Como máximo uno por vista, solo si hay una acción concreta. <code>que</code> lleva número y verbo; <code>accion</code> es un verbo.</td></tr>
+    <tr><td><code>avance</code></td><td><code>avance(ui, p, &amp;[(n, color)], total)</code></td><td>Reemplaza a <code>ProgressBar</code> cuando hay estados. El orden de los segmentos es Revisada, Propuesta, Tu criterio, Sin observación y Excluido.</td></tr>
+  </table></div>
+  <details open><summary>Código de referencia: fuentes y familias (<code>theme.rs</code>)</summary><pre>/// Fuentes incrustadas (OFL, licencias en `assets/fonts/`). egui no interpola fuentes variables: van instancias estáticas.
+const FUENTES: [(&amp;str, &amp;[u8]); 5] = [
+    (&quot;archivo&quot;, include_bytes!(&quot;../assets/fonts/Archivo-Regular.ttf&quot;)),
+    (&quot;archivo_sb&quot;, include_bytes!(&quot;../assets/fonts/Archivo-SemiBold.ttf&quot;)),
+    (&quot;archivo_exp&quot;, include_bytes!(&quot;../assets/fonts/Archivo-ExpandedExtraBold.ttf&quot;)),
+    (&quot;archivo_cond&quot;, include_bytes!(&quot;../assets/fonts/Archivo-SemiCondensed.ttf&quot;)),
+    (&quot;mono&quot;, include_bytes!(&quot;../assets/fonts/JetBrainsMono-Medium.ttf&quot;)),
+];
+
+/// Familias con nombre: títulos (Archivo Expanded 800), énfasis (SemiBold) y tablas (SemiCondensed).
+pub const FAMILIAS: [(&amp;str, &amp;str); 3] = [(&quot;display&quot;, &quot;archivo_exp&quot;), (&quot;fuerte&quot;, &quot;archivo_sb&quot;), (&quot;denso&quot;, &quot;archivo_cond&quot;)];
+
+/// Se llama una vez al crear la ventana (`main.rs`): una familia con nombre no existe hasta el cuadro siguiente.
+pub fn instalar_fuentes(ctx: &amp;egui::Context) {
+    ctx.set_fonts(definiciones_fuentes());
+}
+
+pub fn definiciones_fuentes() -&gt; egui::FontDefinitions {
+    use egui::{FontData, FontFamily};
+    use std::sync::Arc;
+    let mut f = egui::FontDefinitions::default();
+    for (nombre, bytes) in FUENTES {
+        f.font_data.insert(nombre.into(), Arc::new(FontData::from_static(bytes)));
+    }
+    // Las fuentes de egui quedan como respaldo: traen ✓, ⚠ y los emoji que Archivo no tiene.
+    let respaldo = f.families.get(&amp;FontFamily::Proportional).cloned().unwrap_or_default();
+    f.families.entry(FontFamily::Proportional).or_default().insert(0, &quot;archivo&quot;.into());
+    f.families.entry(FontFamily::Monospace).or_default().insert(0, &quot;mono&quot;.into());
+    for (familia, fuente) in FAMILIAS {
+        let mut v = vec![fuente.to_string()];
+        v.extend(respaldo.iter().cloned());
+        f.families.insert(FontFamily::Name(familia.into()), v);
+    }
+    f
+}
+
+/// Fuente de una familia con nombre si ya está activa; si no, la proporcional. Así no falla el primer cuadro
+/// ni un arnés de pruebas que no instaló las fuentes (egui entra en pánico ante una familia sin registrar).
+fn familia(ui: &amp;Ui, nombre: &amp;str, size: f32) -&gt; egui::FontId {
+    let f = egui::FontFamily::Name(nombre.into());
+    if ui.fonts(|fx| fx.families().contains(&amp;f)) {
+        egui::FontId::new(size, f)
+    } else {
+        egui::FontId::proportional(size)
+    }
+}
+
+pub fn display(ui: &amp;Ui, size: f32) -&gt; egui::FontId {
+    familia(ui, &quot;display&quot;, size)
+}
+
+pub fn fuerte(ui: &amp;Ui, size: f32) -&gt; egui::FontId {
+    familia(ui, &quot;fuerte&quot;, size)
+}
+
+#[allow(dead_code)] // R3: tablas en Archivo SemiCondensed.
+pub fn denso(ui: &amp;Ui, size: f32) -&gt; egui::FontId {
+    familia(ui, &quot;denso&quot;, size)
+}</pre></details>
+  <details><summary>Código de referencia: componentes (<code>theme.rs</code>)</summary><pre>pub fn fondo_chip(color: Color32, dark: bool) -&gt; Color32 {
+    color.gamma_multiply(if dark { 0.16 } else { 0.10 })
+}
+
+pub fn chip_icono(ui: &amp;mut Ui, ico: &amp;str, text: &amp;str, color: Color32, dark: bool) {
+    Frame::new()
+        .fill(fondo_chip(color, dark))
+        .corner_radius(CornerRadius::same(9))
+        .inner_margin(Margin::symmetric(8, 2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                crate::iconos::icono(ui, ico, 13.0, color);
+                ui.label(RichText::new(text).size(12.0).color(color).strong());
+            });
+        });
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Estilo {
+    Primario,
+    Secundario,
+    #[allow(dead_code)] // R3: reemplaza a `danger_button`.
+    Peligro,
+}
+
+/// Botón con ícono propio a la izquierda. Reemplaza los símbolos de texto (💾, 📁, 🔍…) que dependen de la fuente.
+/// Conserva el rótulo accesible, así que `egui_kittest` lo encuentra por su texto.
+pub fn boton(ui: &amp;mut Ui, p: &amp;Pal, ico: &amp;str, texto: &amp;str, estilo: Estilo) -&gt; egui::Response {
+    let lado = 16.0;
+    let pad = ui.spacing().button_padding;
+    let habilitado = ui.is_enabled();
+    let rt = if estilo == Estilo::Secundario { RichText::new(texto) } else { RichText::new(texto).strong() };
+    let galley = egui::WidgetText::from(rt).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
+    let alto = (galley.size().y.max(lado) + 2.0 * pad.y).max(ui.spacing().interact_size.y);
+    let ancho = 2.0 * pad.x + lado + 6.0 + galley.size().x;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ancho, alto), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, habilitado, texto));
+    if ui.is_rect_visible(rect) {
+        let v = ui.style().interact(&amp;resp);
+        let (fondo, borde, tinta) = match estilo {
+            Estilo::Primario =&gt; (p.primary_bg, Stroke::NONE, Color32::WHITE),
+            Estilo::Peligro =&gt; (p.danger_bg, Stroke::NONE, Color32::WHITE),
+            Estilo::Secundario =&gt; (v.weak_bg_fill, v.bg_stroke, p.text),
+        };
+        let (fondo, tinta) = if habilitado { (fondo, tinta) } else { (fondo.gamma_multiply(0.55), tinta.gamma_multiply(0.7)) };
+        let pintor = ui.painter();
+        pintor.rect(rect, CornerRadius::same(7), fondo, borde, egui::StrokeKind::Inside);
+        let r_ico = egui::Rect::from_min_size(egui::pos2(rect.left() + pad.x, rect.center().y - lado / 2.0), egui::vec2(lado, lado));
+        crate::iconos::pintar(pintor, r_ico, ico, tinta, 1.6);
+        pintor.galley(egui::pos2(r_ico.right() + 6.0, rect.center().y - galley.size().y / 2.0), galley, tinta);
+    }
+    resp
+}
+
+/// Cabecera de vista: «PASO n DE 5» cuando la vista es una estación del riel, título en Archivo Expanded y subtítulo.
+pub fn cabecera(ui: &amp;mut Ui, p: &amp;Pal, paso: Option&lt;u8&gt;, t: &amp;str, sub: &amp;str) {
+    if let Some(n) = paso {
+        ui.label(RichText::new(format!(&quot;PASO {n} DE 5&quot;)).size(11.0).color(p.accent).strong());
+    }
+    ui.label(RichText::new(t).font(display(ui, 23.0)).color(p.text));
+    if !sub.is_empty() {
+        ui.label(RichText::new(sub).size(13.0).color(p.muted));
+    }
+    ui.add_space(6.0);
+}
+
+/// Recuadro «Siguiente paso»: una sola acción concreta por vista. Devuelve `true` si se pulsó su botón.
+pub fn siguiente_paso(ui: &amp;mut Ui, p: &amp;Pal, ico: &amp;str, color_ico: Color32, que: &amp;str, detalle: &amp;str, accion: &amp;str) -&gt; bool {
+    Frame::new()
+        .fill(p.accent_soft)
+        .stroke(Stroke::new(1.0_f32, p.accent.gamma_multiply(0.35)))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(14, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                crate::iconos::icono(ui, ico, 22.0, color_ico);
+                ui.label(RichText::new(&quot;SIGUIENTE PASO&quot;).size(10.5).color(p.accent).strong());
+                ui.label(RichText::new(que).font(fuerte(ui, 14.0)).color(p.text));
+                if !detalle.is_empty() {
+                    ui.label(RichText::new(detalle).size(12.5).color(p.muted));
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| boton(ui, p, &quot;siguiente&quot;, accion, Estilo::Primario).clicked())
+                    .inner
+            })
+            .inner
+        })
+        .inner
+}
+
+/// Barra de avance segmentada: cada estado ocupa su parte del total, en el orden dado.
+pub fn avance(ui: &amp;mut Ui, p: &amp;Pal, segmentos: &amp;[(usize, Color32)], total: usize) {
+    let ancho = ui.available_width();
+    let (r, _) = ui.allocate_exact_size(egui::vec2(ancho, 12.0), egui::Sense::hover());
+    ui.painter().rect_filled(r, 6.0, p.border);
+    if total == 0 {
+        return;
+    }
+    let mut x = r.left();
+    for &amp;(n, c) in segmentos {
+        if n == 0 {
+            continue;
+        }
+        let w = ancho * n as f32 / total as f32;
+        ui.painter().rect_filled(egui::Rect::from_min_size(egui::pos2(x, r.top()), egui::vec2((w - 2.0).max(1.0), 12.0)), 6.0, c);
+        x += w;
+    }
+}</pre></details>
+</section>
+
+<!-- ═════════ 8 RIEL ═════════ -->
+<section id="riel">
+  <div class="kick"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.50 20.50 L16.40 7.60"/><circle cx="18" cy="6" r="2"/><path d="M19.40 7.40 L19.59 8.20 L19.58 8.88 L19.40 9.47 L19.06 9.97 L18.59 10.41 L18.03 10.80 L17.38 11.15 L16.68 11.49 L15.94 11.82 L15.20 12.17 L14.48 12.55 L13.80 12.98 L13.19 13.48 L12.67 14.05 L12.27 14.72 L12.00 15.50"/><path d="M12.00 15.50 L11.93 16.20 L12.01 16.83 L12.23 17.39 L12.57 17.88 L13.01 18.30 L13.55 18.64 L14.16 18.90 L14.82 19.09 L15.54 19.19 L16.28 19.21 L17.04 19.15 L17.79 19.00 L18.53 18.76 L19.24 18.44 L19.90 18.01 L20.50 17.50"/></svg> 8 · El riel</div>
+  <h2>Reglas de estado de cada estación.</h2>
+  <div class="tabla"><table>
+    <tr><th>#</th><th>Estación</th><th>Vistas</th><th>Hecha cuando</th><th>Pendiente que muestra</th><th>Alerta (ámbar)</th></tr>
+    <tr><td>1</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 3.50 L12.00 14.00"/><path d="M7.50 9.80 L12.00 14.30 L16.50 9.80"/><path d="M3.50 14.00 L3.50 18.50 L5.50 20.50 L18.50 20.50 L20.50 18.50 L20.50 14.00"/></svg> Descargar</td><td>Descargador</td><td>Hay nómina abierta.</td><td>—</td><td>—</td></tr>
+    <tr><td>2</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="2.5" width="12" height="16" rx="2"/><path d="M6.50 7.00 L12.50 7.00"/><path d="M6.50 10.50 L10.00 10.50"/><circle cx="15.5" cy="15.5" r="4"/><path d="M18.40 18.40 L21.00 21.00"/></svg> Revisar</td><td>Trabajo</td><td>Hay nómina y Propuesta + Tu criterio = 0.</td><td>«N por revisar»</td><td>Hay filas en Tu criterio.</td></tr>
+    <tr><td>3</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="5.5" width="19" height="13.5" rx="2.2"/><path d="M3.20 6.60 L12.00 13.20 L20.80 6.60"/></svg> Comunicar</td><td>Correos</td><td>Hay borradores incluidos y todos tienen <code>guardado</code>.</td><td>«N sin destinatario» o «N por guardar»</td><td>Hay borradores sin destinatario.</td></tr>
+    <tr><td>4</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="2.5" width="15" height="19" rx="2"/><path d="M8.00 7.50 L16.00 7.50"/><path d="M8.00 11.00 L16.00 11.00"/><path d="M7.80 16.80 L9.60 14.60 L11.00 17.20 L12.60 15.00 L14.20 16.80 L16.20 15.60"/></svg> Resolver</td><td>Resoluciones</td><td>Hay proyectos y un producto «Proyectos de resolución (Word)».</td><td>«N proyectos»</td><td>—</td></tr>
+    <tr><td>5</td><td><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.50 3.50 L3.50 20.50 L20.50 20.50"/><path d="M8.50 17.00 L8.50 12.50"/><path d="M13.00 17.00 L13.00 8.00"/><path d="M17.50 17.00 L17.50 13.50"/></svg> Informar</td><td>Resultados · Meta 4</td><td>Hay un producto «Excel de observaciones».</td><td>—</td><td>—</td></tr>
+  </table></div>
+  <p class="muted">Una estación hecha muestra visto verde y su tramo de hilo lleno. La estación de la vista actual va en dorado con su número. Las demás llevan contorno y número. Las herramientas (Contactos, Anonimizador, Ajustes y ayuda) no tienen estado.</p>
+  <div class="aviso ojo"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 3.80 L21.20 19.60 L2.80 19.60 L12.00 3.80"/><path d="M12.00 9.60 L12.00 14.00"/><circle cx="12" cy="16.8" r="0.35"/></svg><div><b>Dependencia de textos <span class="n n1">N1</span>:</b> «Hecha» en 4 y 5 se reconoce por el <code>tipo</code> con que <code>registrar()</code> anota el producto (<code>ui.rs:223</code> y <code>:348</code>). Si alguien cambia esos textos, el riel deja de reconocerlos. R3 puede reemplazarlos por una constante o un enum, avisando en el informe porque <code>Producto.tipo</code> es compartido.</div></div>
+  <details><summary>Código de referencia completo: <code>riel.rs</code> (con sus 5 pruebas)</summary><pre>//! Riel del trámite: la barra lateral como cinco estaciones en el orden real del trabajo CSMP, cosidas por un hilo.
+//! El estado de cada estación es una función pura de los hechos de la sesión (`estaciones`), para probarla sin interfaz.
+
+use crate::iconos;
+use crate::theme::{self, Pal};
+use crate::ui::Vista;
+use egui::{Color32, RichText};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Paso {
+    Pendiente,
+    Hecho,
+}
+
+/// Lo que el riel necesita saber de la sesión. Se arma en `App::hechos_riel`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Hechos {
+    pub hay_nomina: bool,
+    /// Filas en «Propuesta» o «Tu criterio» (las excluidas y las sin observación no cuentan).
+    pub por_revisar: usize,
+    /// Filas en «Tu criterio» (`Estado::Atencion`): las reglas no alcanzan a decidir.
+    pub criterio: usize,
+    /// Borradores incluidos.
+    pub borradores: usize,
+    pub sin_destinatario: usize,
+    pub guardados: usize,
+    pub proyectos: usize,
+    pub word_generado: bool,
+    pub libro_generado: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Estacion {
+    pub numero: u8,
+    pub icono: &amp;&#x27;static str,
+    pub verbo: &amp;&#x27;static str,
+    pub vistas: &amp;&#x27;static [(Vista, &amp;&#x27;static str)],
+    pub paso: Paso,
+    /// Lo que falta, en palabras («13 por revisar»). `None` si no hay nada pendiente que contar.
+    pub pendiente: Option&lt;String&gt;,
+    /// El pendiente bloquea (sin destinatario) o pide criterio: se pinta en ámbar en vez de dorado.
+    pub alerta: bool,
+}
+
+pub const ESTACIONES: [(u8, &amp;str, &amp;str, &amp;[(Vista, &amp;str)]); 5] = [
+    (1, &quot;descargar&quot;, &quot;Descargar&quot;, &amp;[(Vista::Descargador, &quot;Desde SITFA&quot;)]),
+    (2, &quot;revisar&quot;, &quot;Revisar&quot;, &amp;[(Vista::Trabajo, &quot;Nómina y observaciones&quot;)]),
+    (3, &quot;comunicar&quot;, &quot;Comunicar&quot;, &amp;[(Vista::Correos, &quot;Borradores de correo&quot;)]),
+    (4, &quot;resolver&quot;, &quot;Resolver&quot;, &amp;[(Vista::Resoluciones, &quot;Proyectos Word&quot;)]),
+    (5, &quot;informar&quot;, &quot;Informar&quot;, &amp;[(Vista::Resultados, &quot;Resultados&quot;), (Vista::Meta4, &quot;Meta 4&quot;)]),
+];
+
+pub const HERRAMIENTAS: [(Vista, &amp;str, &amp;str); 3] = [
+    (Vista::Contactos, &quot;contactos&quot;, &quot;Contactos&quot;),
+    (Vista::Anonimizador, &quot;anonimizador&quot;, &quot;Anonimizador&quot;),
+    (Vista::Ajustes, &quot;ajustes&quot;, &quot;Ajustes y ayuda&quot;),
+];
+
+pub const GARANTIAS: [&amp;str; 3] = [&quot;Solo lee RUS y SATURNO&quot;, &quot;Correos solo en borrador&quot;, &quot;CC fijo a la UCC&quot;];
+
+/// Número de estación de una vista, para la cabecera «PASO n DE 5». Las herramientas no tienen.
+pub fn estacion_de(v: Vista) -&gt; Option&lt;u8&gt; {
+    ESTACIONES.iter().find(|(_, _, _, vistas)| vistas.iter().any(|(x, _)| *x == v)).map(|e| e.0)
+}
+
+pub fn estaciones(h: &amp;Hechos) -&gt; Vec&lt;Estacion&gt; {
+    ESTACIONES
+        .iter()
+        .map(|&amp;(numero, icono, verbo, vistas)| {
+            let (hecho, pendiente, alerta) = match numero {
+                1 =&gt; (h.hay_nomina, None, false),
+                2 =&gt; (
+                    h.hay_nomina &amp;&amp; h.por_revisar == 0,
+                    (h.por_revisar &gt; 0).then(|| format!(&quot;{} por revisar&quot;, h.por_revisar)),
+                    h.criterio &gt; 0,
+                ),
+                3 =&gt; {
+                    let pendiente = if h.sin_destinatario &gt; 0 {
+                        Some(format!(&quot;{} sin destinatario&quot;, h.sin_destinatario))
+                    } else if h.borradores &gt; h.guardados {
+                        Some(format!(&quot;{} por guardar&quot;, h.borradores - h.guardados))
+                    } else {
+                        None
+                    };
+                    (h.borradores &gt; 0 &amp;&amp; h.guardados &gt;= h.borradores, pendiente, h.sin_destinatario &gt; 0)
+                }
+                4 =&gt; (
+                    h.proyectos &gt; 0 &amp;&amp; h.word_generado,
+                    (h.proyectos &gt; 0 &amp;&amp; !h.word_generado).then(|| format!(&quot;{} proyectos&quot;, h.proyectos)),
+                    false,
+                ),
+                _ =&gt; (h.libro_generado, None, false),
+            };
+            Estacion { numero, icono, verbo, vistas, paso: if hecho { Paso::Hecho } else { Paso::Pendiente }, pendiente, alerta }
+        })
+        .collect()
+}
+
+pub fn pintar_marca(ui: &amp;mut egui::Ui, p: &amp;Pal) {
+    ui.horizontal(|ui| {
+        iconos::icono(ui, &quot;hilo&quot;, 26.0, p.hilo);
+        ui.label(RichText::new(&quot;Flow&quot;).font(theme::display(ui, 22.0)).color(Color32::WHITE));
+        ui.label(RichText::new(&quot;CSMP&quot;).size(11.0).color(p.hilo));
+    });
+    ui.label(RichText::new(&quot;El trámite, paso a paso&quot;).size(11.5).color(p.nav_text.gamma_multiply(0.7)));
+}
+
+/// Pinta las estaciones y el hilo. Devuelve la vista pulsada, si hubo una.
+pub fn pintar(ui: &amp;mut egui::Ui, p: &amp;Pal, actual: Vista, estaciones: &amp;[Estacion]) -&gt; Option&lt;Vista&gt; {
+    let mut pulsada = None;
+    let mut nodos: Vec&lt;(egui::Pos2, Paso)&gt; = Vec::with_capacity(estaciones.len());
+    for e in estaciones {
+        let aqui = e.vistas.iter().any(|(v, _)| *v == actual);
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
+            let c = r.center();
+            let num = e.numero.to_string();
+            if aqui {
+                ui.painter().circle_filled(c, 13.0, p.hilo);
+                ui.painter().text(c, egui::Align2::CENTER_CENTER, &amp;num, theme::display(ui, 12.0), p.nav);
+            } else if e.paso == Paso::Hecho {
+                ui.painter().circle_filled(c, 13.0, p.green);
+                iconos::pintar(ui.painter(), egui::Rect::from_center_size(c, egui::vec2(16.0, 16.0)), &quot;visto&quot;, Color32::WHITE, 2.2);
+            } else {
+                ui.painter().circle_stroke(c, 12.0, egui::Stroke::new(1.5_f32, p.nav_text.gamma_multiply(0.45)));
+                ui.painter().text(c, egui::Align2::CENTER_CENTER, &amp;num, theme::display(ui, 11.0), p.nav_text.gamma_multiply(0.8));
+            }
+            nodos.push((c, e.paso));
+            ui.add_space(4.0);
+            iconos::icono(ui, e.icono, 18.0, if aqui { p.hilo } else { p.nav_text.gamma_multiply(0.75) });
+            ui.label(RichText::new(e.verbo).font(theme::fuerte(ui, 15.5)).color(if aqui { Color32::WHITE } else { p.nav_text }));
+            if let Some(t) = &amp;e.pendiente {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(t).size(10.5).color(if e.alerta { p.amber } else { p.hilo }));
+                });
+            }
+        });
+        for (v, sub) in e.vistas {
+            if let Some(v) = item(ui, p, *v, None, sub, actual == *v, 34.0) {
+                pulsada = Some(v);
+            }
+        }
+        ui.add_space(12.0);
+    }
+    // El hilo: puntadas entre nodos; el tramo que sale de una estación hecha va lleno.
+    for par in nodos.windows(2) {
+        let (a, b) = (par[0].0, par[1].0);
+        let (mut y, fin) = (a.y + 16.0, b.y - 16.0);
+        let lleno = par[0].1 == Paso::Hecho;
+        let color = if lleno { p.hilo } else { p.hilo.gamma_multiply(0.45) };
+        if lleno {
+            ui.painter().line_segment([egui::pos2(a.x, y), egui::pos2(a.x, fin)], egui::Stroke::new(2.0_f32, color));
+            continue;
+        }
+        while y &lt; fin {
+            let y2 = (y + 6.0).min(fin);
+            ui.painter().line_segment([egui::pos2(a.x, y), egui::pos2(a.x, y2)], egui::Stroke::new(2.0_f32, color));
+            y += 10.0;
+        }
+    }
+    pulsada
+}
+
+/// Herramientas fuera del riel: no son pasos del trámite.
+pub fn pintar_herramientas(ui: &amp;mut egui::Ui, p: &amp;Pal, actual: Vista) -&gt; Option&lt;Vista&gt; {
+    let mut pulsada = None;
+    ui.label(RichText::new(&quot;HERRAMIENTAS&quot;).size(10.5).color(p.nav_text.gamma_multiply(0.55)));
+    ui.add_space(2.0);
+    for (v, ico, rotulo) in HERRAMIENTAS {
+        if let Some(v) = item(ui, p, v, Some(ico), rotulo, actual == v, 0.0) {
+            pulsada = Some(v);
+        }
+    }
+    pulsada
+}
+
+/// Una entrada del riel o de las herramientas. Se pinta con el pintor para que tenga un solo nodo accesible:
+/// un botón con su rótulo, que `egui_kittest` encuentra por el texto.
+fn item(ui: &amp;mut egui::Ui, p: &amp;Pal, v: Vista, ico: Option&lt;&amp;str&gt;, rotulo: &amp;str, activo: bool, sangria: f32) -&gt; Option&lt;Vista&gt; {
+    let ancho = ui.available_width();
+    let (fila, resp) = ui.allocate_exact_size(egui::vec2(ancho, 25.0), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, rotulo));
+    let r = egui::Rect::from_min_max(egui::pos2(fila.left() + sangria, fila.top() + 1.0), egui::pos2(fila.right(), fila.bottom() - 1.0));
+    let color = if activo { Color32::WHITE } else { p.nav_text.gamma_multiply(0.78) };
+    if activo {
+        ui.painter().rect_filled(r, 7.0, p.primary_bg);
+    } else if resp.hovered() {
+        ui.painter().rect_stroke(r, 7.0, egui::Stroke::new(1.0_f32, p.nav_text.gamma_multiply(0.25)), egui::StrokeKind::Inside);
+    }
+    let mut x = r.left() + 10.0;
+    if let Some(ico) = ico {
+        iconos::pintar(ui.painter(), egui::Rect::from_min_size(egui::pos2(x, r.center().y - 8.0), egui::vec2(16.0, 16.0)), ico, color, 1.5);
+        x += 22.0;
+    }
+    ui.painter().text(egui::pos2(x, r.center().y), egui::Align2::LEFT_CENTER, rotulo, egui::FontId::proportional(12.5), color);
+    resp.clicked().then_some(v)
+}
+
+/// Recuadro de garantías, siempre visible. Va dentro de un `Layout::bottom_up`, por eso se pinta de abajo hacia arriba.
+pub fn pintar_garantias(ui: &amp;mut egui::Ui, p: &amp;Pal) {
+    ui.add_space(8.0);
+    let mut caja: Option&lt;egui::Rect&gt; = None;
+    for g in GARANTIAS.iter().rev() {
+        let r = ui
+            .horizontal(|ui| {
+                ui.add_space(10.0);
+                ui.label(RichText::new(format!(&quot;•  {g}&quot;)).size(11.5).color(p.nav_text));
+            })
+            .response
+            .rect;
+        caja = Some(caja.map_or(r, |c| c.union(r)));
+    }
+    let r = ui
+        .horizontal(|ui| {
+            ui.add_space(10.0);
+            iconos::icono(ui, &quot;garantia&quot;, 15.0, p.hilo);
+            ui.label(RichText::new(&quot;GARANTÍAS&quot;).size(10.0).color(p.hilo).strong());
+        })
+        .response
+        .rect;
+    let caja = caja.map_or(r, |c| c.union(r)).expand2(egui::vec2(0.0, 7.0));
+    let caja = egui::Rect::from_min_max(caja.min, egui::pos2(ui.max_rect().right(), caja.max.y));
+    ui.painter().rect_stroke(caja, 8.0, egui::Stroke::new(1.0_f32, p.hilo.gamma_multiply(0.5)), egui::StrokeKind::Inside);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base() -&gt; Hechos {
+        Hechos { hay_nomina: true, por_revisar: 13, criterio: 2, borradores: 6, sin_destinatario: 2, guardados: 0, proyectos: 3, ..Hechos::default() }
+    }
+
+    #[test]
+    fn sin_nomina_nada_esta_hecho() {
+        let e = estaciones(&amp;Hechos::default());
+        assert_eq!(e.len(), 5);
+        assert!(e.iter().all(|x| x.paso == Paso::Pendiente &amp;&amp; x.pendiente.is_none()));
+    }
+
+    #[test]
+    fn con_nomina_abierta_cuenta_lo_que_falta() {
+        let e = estaciones(&amp;base());
+        assert_eq!(e.iter().map(|x| x.paso).collect::&lt;Vec&lt;_&gt;&gt;(), [Paso::Hecho, Paso::Pendiente, Paso::Pendiente, Paso::Pendiente, Paso::Pendiente]);
+        assert_eq!(e[1].pendiente.as_deref(), Some(&quot;13 por revisar&quot;));
+        assert!(e[1].alerta);
+        assert_eq!(e[2].pendiente.as_deref(), Some(&quot;2 sin destinatario&quot;));
+        assert!(e[2].alerta);
+        assert_eq!(e[3].pendiente.as_deref(), Some(&quot;3 proyectos&quot;));
+        assert_eq!(e[4].pendiente, None);
+    }
+
+    #[test]
+    fn el_hilo_avanza_cuando_cada_estacion_se_cierra() {
+        let h = Hechos { por_revisar: 0, criterio: 0, sin_destinatario: 0, guardados: 6, word_generado: true, libro_generado: true, ..base() };
+        let e = estaciones(&amp;h);
+        assert!(e.iter().all(|x| x.paso == Paso::Hecho), &quot;{e:?}&quot;);
+        assert!(e.iter().all(|x| x.pendiente.is_none()));
+        let h = Hechos { sin_destinatario: 0, guardados: 4, ..base() };
+        assert_eq!(estaciones(&amp;h)[2].pendiente.as_deref(), Some(&quot;2 por guardar&quot;));
+    }
+
+    #[test]
+    fn cada_vista_tiene_un_lugar_en_el_riel_o_en_herramientas() {
+        let en_riel: Vec&lt;Vista&gt; = ESTACIONES.iter().flat_map(|e| e.3.iter().map(|(v, _)| *v)).collect();
+        for (v, _, nombre) in crate::ui::VISTAS {
+            let n = en_riel.iter().filter(|x| **x == v).count() + HERRAMIENTAS.iter().filter(|x| x.0 == v).count();
+            assert_eq!(n, 1, &quot;{nombre} debe aparecer exactamente una vez&quot;);
+        }
+        assert_eq!(estacion_de(Vista::Meta4), Some(5));
+        assert_eq!(estacion_de(Vista::Ajustes), None);
+    }
+
+    #[test]
+    fn el_orden_de_los_atajos_sigue_al_riel() {
+        let orden: Vec&lt;Vista&gt; = crate::ui::VISTAS.iter().map(|x| x.0).collect();
+        let esperado: Vec&lt;Vista&gt; = ESTACIONES.iter().flat_map(|e| e.3.iter().map(|(v, _)| *v)).chain(HERRAMIENTAS.iter().map(|h| h.0)).collect();
+        assert_eq!(orden, esperado);
+    }
+}</pre></details>
+  <details><summary>Código de referencia: <code>App::hechos_riel</code> y <code>App::nav</code> (<code>ui.rs</code>)</summary><pre>    /// Hechos de la sesión que el riel necesita. Reusa el conteo en caché de Trabajo.
+    fn hechos_riel(&amp;mut self) -&gt; crate::riel::Hechos {
+        if self.view_cache.rev_conteos != self.revision {
+            self.view_cache.conteos = self.work.as_ref().map(|w| w.conteos()).unwrap_or_default();
+            self.view_cache.rev_conteos = self.revision;
+        }
+        let n = |k: &amp;str| self.view_cache.conteos.get(k).copied().unwrap_or(0);
+        let incluidos = self.borradores.iter().filter(|b| b.incluir);
+        crate::riel::Hechos {
+            hay_nomina: self.work.is_some(),
+            por_revisar: n(&quot;Propuesta&quot;) + n(&quot;Revisar&quot;),
+            criterio: n(&quot;Revisar&quot;),
+            borradores: incluidos.clone().count(),
+            sin_destinatario: incluidos.clone().filter(|b| b.para.trim().is_empty()).count(),
+            guardados: incluidos.filter(|b| b.guardado.is_some()).count(),
+            proyectos: self.proyectos.len(),
+            word_generado: self.productos.iter().any(|p| p.tipo == &quot;Proyectos de resolución (Word)&quot;),
+            libro_generado: self.productos.iter().any(|p| p.tipo == &quot;Excel de observaciones&quot;),
+        }
+    }
+
+    fn nav(&amp;mut self, ctx: &amp;egui::Context, p: &amp;Pal) {
+        let estaciones = crate::riel::estaciones(&amp;self.hechos_riel());
+        let mut ir_a = None;
+        egui::SidePanel::left(&quot;nav&quot;)
+            .exact_width(224.0)
+            .resizable(false)
+            .frame(egui::Frame::new().fill(p.nav).inner_margin(egui::Margin { left: 14, right: 12, top: 18, bottom: 14 }))
+            .show(ctx, |ui| {
+                crate::riel::pintar_marca(ui, p);
+                ui.add_space(16.0);
+                ir_a = crate::riel::pintar(ui, p, self.vista, &amp;estaciones);
+                ui.add_space(6.0);
+                ir_a = ir_a.or(crate::riel::pintar_herramientas(ui, p, self.vista));
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                    let (ico, t) = if self.cfg.tema_oscuro { (&quot;sol&quot;, &quot;Tema claro&quot;) } else { (&quot;luna&quot;, &quot;Tema oscuro&quot;) };
+                    if theme::boton(ui, p, ico, t, theme::Estilo::Secundario).clicked() {
+                        self.cfg.tema_oscuro = !self.cfg.tema_oscuro;
+                        self.guardar_cfg();
+                    }
+                    crate::riel::pintar_garantias(ui, p);
+                });
+            });
+        if let Some(v) = ir_a {
+            if v != self.vista &amp;&amp; self.guardar_pendiente() {
+                self.vista = v;
+            }
+        }
+    }</pre></details>
+</section>
+
+<!-- ═════════ 9 VISTAS ═════════ -->
+<section id="vistas">
+  <div class="kick"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="2.5" width="12" height="16" rx="2"/><path d="M6.50 7.00 L12.50 7.00"/><path d="M6.50 10.50 L10.00 10.50"/><circle cx="15.5" cy="15.5" r="4"/><path d="M18.40 18.40 L21.00 21.00"/></svg> 9 · Vista por vista</div>
+  <h2>Qué cambia en cada pantalla y cómo se acepta.</h2>
+  <p>Cada ficha tiene el archivo y la función, el dueño, los cambios y los criterios de aceptación. Un criterio de aceptación sin prueba automática lo revisa el usuario.</p>
+
+  <div class="vista"><h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="2.5" width="12" height="16" rx="2"/><path d="M6.50 7.00 L12.50 7.00"/><path d="M6.50 10.50 L10.00 10.50"/><circle cx="15.5" cy="15.5" r="4"/><path d="M18.40 18.40 L21.00 21.00"/></svg> Trabajo → «Revisar» (estación 2)</h3>
+    <div class="meta"><span><b>Archivo:</b> <code>ui.rs::v_trabajo</code> (1705), <code>tabla</code> (1947), <code>detalle</code> (2106)</span><span><b>Dueño:</b> A (decisiones) · R2 ya lista</span><span><b>Encargos:</b> R2, R3, R4, R6</span></div>
+    <div class="dos"><div>
+      <h4>Cambios</h4><ul>
+        <li><b>R2 (referencia):</b> cabecera «Paso 2 de 5 · Revisar · Espera»; tarjetas con ícono; barra segmentada; «Siguiente paso» si hay filas en Tu criterio (filtra <code>Estado::Atencion</code>); chips con ícono.</li>
+        <li><b>R3:</b> tabla en <code>denso</code>; botones de la barra masiva con <code>boton</code>.</li>
+        <li><b>R4:</b> rótulos de estado (decisión D4).</li>
+        <li><b>R6:</b> en el detalle, «¿Por qué?» en castellano, opciones con consecuencia y texto trazable (M2).</li>
+      </ul></div><div>
+      <h4>Aceptación</h4><ul class="criterios">
+        <li>Con el ejemplo Espera, el riel dice «15 por revisar» y el siguiente paso dice «2 filas necesitan tu criterio antes de comunicar.». Prueba: <code>ui_riel_cuenta_pendientes_y_navega</code>.</li>
+        <li>«Ver la primera» deja el filtro en Tu criterio.</li>
+        <li>Sin glifos de texto en la vista (R1).</li>
+      </ul></div></div>
+  </div>
+
+  <div class="vista"><h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="5.5" width="19" height="13.5" rx="2.2"/><path d="M3.20 6.60 L12.00 13.20 L20.80 6.60"/></svg> Correos → «Comunicar» (estación 3)</h3>
+    <div class="meta"><span><b>Archivo:</b> <code>ui.rs::v_correos</code> (2525), <code>aplicar_sugerencia_alias</code> (2830)</span><span><b>Dueño:</b> A</span><span><b>Encargos:</b> R3, R5</span></div>
+    <div class="dos"><div>
+      <h4>Cambios (M3)</h4><ul>
+        <li>Cabecera «Paso 3 de 5».</li>
+        <li>Un solo aviso arriba, «N de M borradores no tienen a quién enviarse», con «Completar ahora», que lleva al primero sin destinatario.</li>
+        <li>El campo «Para» vacío pregunta «¿A quién va?» y ofrece las sugerencias de Contactos (ya existe <code>aplicar_sugerencia_alias</code>).</li>
+        <li>CC con ícono de candado y «fijo · no se puede quitar».</li>
+        <li>Botón principal «Guardar N en Borradores», con «· no se envía» al lado. Llama la misma función de hoy.</li>
+      </ul></div><div>
+      <h4>Aceptación</h4><ul class="criterios">
+        <li>Prueba nueva: con borradores sin <code>para</code>, el aviso cuenta exactamente esos borradores y el riel muestra «N sin destinatario» en ámbar.</li>
+        <li>Al aplicar una sugerencia, el conteo baja en 1 y el contacto queda guardado (se reutiliza <code>guardar_borrador_aprende_contacto…</code>).</li>
+        <li>Ninguna ruta llama a <code>.Send(</code>; el verificador estático sigue en verde.</li>
+      </ul></div></div>
+    <img src="img/m3-correos.webp" alt="Maqueta M3 de Comunicar." loading="lazy">
+  </div>
+
+  <div class="vista"><h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="2.5" width="15" height="19" rx="2"/><path d="M8.00 7.50 L16.00 7.50"/><path d="M8.00 11.00 L16.00 11.00"/><path d="M7.80 16.80 L9.60 14.60 L11.00 17.20 L12.60 15.00 L14.20 16.80 L16.20 15.60"/></svg> Resoluciones → «Resolver» (estación 4)</h3>
+    <div class="meta"><span><b>Archivo:</b> <code>ui.rs::v_resoluciones</code> (2962)</span><span><b>Dueño:</b> A (Word)</span><span><b>Encargos:</b> R3</span></div>
+    <ul><li>Cabecera «Paso 4 de 5». Si hay proyectos sin Word, siguiente paso: «Genera los N proyectos en Word» → botón de generar actual. Botones con ícono (<code>documento</code>, <code>carpeta</code>).</li>
+    <li class="criterios">Aceptación: después de generar, el riel marca la estación 4 como hecha (lo cubre la regla del riel; prueba de interfaz opcional).</li></ul>
+  </div>
+
+  <div class="vista"><h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.50 3.50 L3.50 20.50 L20.50 20.50"/><path d="M8.50 17.00 L8.50 12.50"/><path d="M13.00 17.00 L13.00 8.00"/><path d="M17.50 17.00 L17.50 13.50"/></svg> Resultados y Meta 4 → «Informar» (estación 5)</h3>
+    <div class="meta"><span><b>Archivos:</b> <code>ui.rs::v_resultados</code> (3121), <code>meta4_ui.rs::mostrar</code> (333)</span><span><b>Dueño:</b> C</span><span><b>Encargos:</b> R3, R8</span></div>
+    <ul>
+      <li>Cabecera «Paso 5 de 5» en las dos. En Meta 4, el título actual (<code>meta4_ui.rs:337</code>, rótulo de 20 px) pasa a <code>theme::cabecera</code>.</li>
+      <li><b>R8:</b> «Ningún lote agregado.» (<code>meta4_ui.rs:354</code>) pasa a «Aún no hay lotes. Agrega la carpeta que dejó el Descargador.». «Generar Meta 4» deshabilitado (<code>:518</code>) agrega una línea con el motivo, que sale de la condición <code>listo</code> (<code>:517</code>): tarea en curso, sin lotes, o alcance sin acreditar y sin aceptar.</li>
+      <li class="criterios">Aceptación R8: prueba de interfaz con 0 lotes que encuentra el texto del motivo y el botón deshabilitado; al agregar un lote ficticio, el motivo desaparece.</li>
+    </ul>
+  </div>
+
+  <div class="vista"><h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 3.50 L12.00 14.00"/><path d="M7.50 9.80 L12.00 14.30 L16.50 9.80"/><path d="M3.50 14.00 L3.50 18.50 L5.50 20.50 L18.50 20.50 L20.50 18.50 L20.50 14.00"/></svg> Descargador → «Descargar» (estación 1)</h3>
+    <div class="meta"><span><b>Archivo:</b> <code>descargador_ui.rs::mostrar</code> (1586)</span><span><b>Dueño:</b> C</span><span><b>Encargos:</b> R3, R7</span></div>
+    <ul>
+      <li>R3: el título (<code>:1607</code>) pasa a <code>cabecera(…, Some(1), "Descargar desde SITFA", "Flow usa tu sesión de Chrome, solo para leer. Tu clave nunca pasa por Flow.")</code>.</li>
+      <li>R7 (M4): el flujo actual de 3 pasos (Conexión, Rango y Acción, según <code>DISENO.md</code>) se presenta como preguntas. Se agrega el panel «Lo que vas a obtener», que calcula las consultas desde <code>plan.consultas</code> (hoy «Consultas preparadas (N)», <code>:2209</code>) y muestra el árbol de la carpeta que se va a crear. «Retomar» queda visible junto a la acción.</li>
+      <li class="criterios">Aceptación R7: prueba con el ejemplo del Descargador: el número que muestra el panel es igual a <code>plan.consultas.len()</code> y el árbol lista los archivos que el paquete crea. El tiempo estimado no se muestra hasta tener mediciones <span class="n n3">N3</span>.</li>
+    </ul>
+  </div>
+
+  <div class="vista"><h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8.5" r="3.4"/><path d="M3.00 20.50 L3.13 19.25 L3.52 18.06 L4.15 16.97 L4.99 16.04 L6.00 15.30 L7.15 14.79 L8.37 14.53 L9.63 14.53 L10.85 14.79 L12.00 15.30 L13.01 16.04 L13.85 16.97 L14.48 18.06 L14.87 19.25 L15.00 20.50"/><circle cx="16.8" cy="8.2" r="2.6"/><path d="M14.28 14.60 L15.12 14.13 L16.04 13.87 L16.99 13.80 L17.94 13.95 L18.83 14.30 L19.63 14.83 L20.29 15.52 L20.79 16.34 L21.10 17.25 L21.20 18.20"/></svg> Contactos, <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 3.00 L19.00 5.80 L19.00 11.50 L17.60 15.60 L12.00 21.00 L6.40 15.60 L5.00 11.50 L5.00 5.80 L12.00 3.00"/><path d="M8.60 11.50 L15.40 11.50"/><path d="M9.80 14.50 L14.20 14.50"/></svg> Anonimizador y <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.50 7.00 L20.50 7.00"/><circle cx="9" cy="7" r="2.2"/><path d="M3.50 12.00 L20.50 12.00"/><circle cx="15.5" cy="12" r="2.2"/><path d="M3.50 17.00 L20.50 17.00"/><circle cx="7" cy="17" r="2.2"/></svg> Ajustes (herramientas)</h3>
+    <div class="meta"><span><b>Archivos:</b> <code>ui.rs::v_contactos</code> (3224), <code>v_anon</code> (3680), <code>v_ajustes</code> (3803)</span><span><b>Dueños:</b> A (Contactos) · B (Anonimizador) · coordinador (Ajustes)</span><span><b>Encargos:</b> R1, R3</span></div>
+    <ul><li>Cabecera sin paso, botones con ícono y nada más. La prueba <code>ui_ajustes_muestra_16_umbrales_y_filtra</code> debe seguir pasando sin cambios.</li></ul>
+  </div>
+
+  <div class="vista"><h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.00 7.00 L3.00 18.50 L4.50 20.00 L19.50 20.00 L21.00 18.50 L21.00 9.50 L19.50 8.00 L11.50 8.00 L9.50 5.50 L4.50 5.50 L3.00 7.00"/></svg> Primer uso (sin nómina abierta)</h3>
+    <div class="meta"><span><b>Archivo:</b> <code>ui.rs::vacio</code> (1649)</span><span><b>Dueño:</b> coordinador</span><span><b>Encargo:</b> R9</span></div>
+    <ul>
+      <li>Ilustración de la bandeja (PNG incrustado, decisión D5), título «Empieza tu jornada», tres acciones: «Abrir Excel o ZIP», «Descargar desde SITFA» (solo navega a la vista; no inicia nada) y «Probar con el ejemplo ficticio».</li>
+      <li>Franja con las 5 estaciones y lo que entrega cada una; «Lo que Flow nunca hace» en 4 etiquetas.</li>
+      <li class="criterios">Aceptación: prueba de interfaz sin trabajo abierto que encuentra los tres botones; «Probar con el ejemplo ficticio» abre el ejemplo Espera (13 propuestas y 2 para tu criterio).</li>
+    </ul>
+  </div>
+
+  <div class="vista"><h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="16.5" rx="2.2"/><path d="M3.00 9.50 L21.00 9.50"/><path d="M8.00 2.50 L8.00 6.50"/><path d="M16.00 2.50 L16.00 6.50"/><path d="M13.60 12.40 L9.60 16.60 L15.20 16.60"/><path d="M13.60 12.40 L13.60 18.60"/></svg> Jornada cerrada y momentos</h3>
+    <div class="meta"><span><b>Archivos:</b> <code>jornada.rs</code> (nuevo), <code>ui.rs</code></span><span><b>Dueño:</b> coordinador</span><span><b>Encargo:</b> R10</span></div>
+    <ul>
+      <li>Cuando las 5 estaciones están hechas, Resultados ofrece «Cerrar la jornada». El resumen cuenta filas revisadas, borradores guardados, Word y Excel generados, y «CC en N de N», que se calcula comprobando que el <code>cc</code> de cada borrador guardado contiene <code>ucc_concepcion@pjud.cl</code>.</li>
+      <li>«0 correos enviados» y «0 escrituras en RUS o SATURNO» son garantías estructurales: el texto debe decir que Flow no puede hacerlo, no que lo midió.</li>
+      <li>«Para mañana»: borradores sin destinatario y filas en Tu criterio que quedaron abiertas, guardados en la carpeta de datos local junto a la sesión.</li>
+      <li>Momentos (≤ 0,7 s con <code>ctx.animate_value_with_time</code>): el hilo se llena, el timbre «Visado» al marcar revisada y el aviso de bloqueo que pasa a verde. Se apagan con «Reducir movimiento» en Ajustes (egui no expone la preferencia del sistema <span class="n n2">N2</span>).</li>
+      <li class="criterios">Aceptación: prueba unitaria del resumen con un trabajo ficticio (conteos exactos y «CC en 5 de 5»); prueba de que «Reducir movimiento» deja las animaciones en su valor final.</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ═════════ 10 VOZ ═════════ -->
+<section id="voz">
+  <div class="kick"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.50 4.00 L20.00 9.50 L9.50 20.00 L4.00 20.00 L4.00 14.50 L14.50 4.00"/><path d="M12.00 6.50 L17.50 12.00"/></svg> 10 · Textos de interfaz (R4)</div>
+  <h2>Rótulos que cambian, con su lugar en el código.</h2>
+  <p>Solo rótulos de interfaz. <span class="n n1">N1</span> Cada texto de «Hoy» está verificado en <code>d2c245e</code>. Las observaciones y los textos de reglas no se tocan.</p>
+  <div class="tabla"><table>
+    <tr><th>Lugar</th><th>Hoy</th><th>Propuesta</th></tr>
+    <tr><td><code>trabajo.rs:116</code> (vía <code>Estado::rotulo()</code> nuevo)</td><td>Revisar</td><td>Tu criterio <span class="tag t-dec">D4</span></td></tr>
+    <tr><td><code>trabajo.rs:117</code> (ídem)</td><td>Revisada</td><td>Visada <span class="tag t-dec">D4</span></td></tr>
+    <tr><td><code>ui.rs:2673</code>, <code>:2715</code></td><td>⚠ Falta destinatario</td><td>¿A quién va?</td></tr>
+    <tr><td><code>ui.rs:1835</code></td><td>Revisión: {n}/{m} (sin excluidas)</td><td>{n} de {m} revisadas · las excluidas no cuentan <span class="tag t-real">en referencia</span></td></tr>
+    <tr><td><code>ui.rs:1403</code></td><td>No envía correos ni escribe en RUS. Solo borradores, con CC fijo.</td><td>Recuadro GARANTÍAS con 3 líneas <span class="tag t-real">en referencia</span></td></tr>
+    <tr><td><code>ui.rs:1656</code></td><td>Abre un Excel de RUS o un paquete CSMP</td><td>Empieza tu jornada (R9)</td></tr>
+    <tr><td><code>meta4_ui.rs:354</code></td><td>Ningún lote agregado.</td><td>Aún no hay lotes. Agrega la carpeta que dejó el Descargador.</td></tr>
+    <tr><td><code>meta4_ui.rs:518</code></td><td>(botón deshabilitado, sin motivo)</td><td>Línea con el motivo, según la condición <code>listo</code>: «Primero agrega un lote.», «Falta el alcance acreditado (o marca aceptar sin acreditar).» o «Espera a que termine la tarea en curso.»</td></tr>
+    <tr><td><code>descargador_ui.rs:2209</code></td><td>Consultas preparadas (N)</td><td>N consultas listas para descargar</td></tr>
+  </table></div>
+  <div class="aviso no"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.3"/><path d="M6.20 17.80 L17.80 6.20"/></svg><div><b>No cambiar <code>Estado::label()</code>.</b> Se usa como clave de <code>conteos()</code> (<code>trabajo.rs:839</code>), en el orden de la tabla (<code>ui.rs:1583</code>) y en las búsquedas <code>conteos.get("Revisar")</code> (<code>ui.rs:1724</code>, y en <code>hechos_riel</code> de la referencia). Agrega <code>Estado::rotulo()</code> para la interfaz y úsalo solo en chips y filtros.</div></div>
+</section>
+
+<!-- ═════════ 11 ENCARGOS ═════════ -->
+<section id="encargos">
+  <div class="kick"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="2.5" width="15" height="19" rx="2"/><path d="M8.00 2.50 L8.00 21.50"/><path d="M11.00 7.50 L16.50 7.50"/><path d="M11.00 11.00 L16.50 11.00"/></svg> 11 · Encargos</div>
+  <h2>Doce encargos, cada uno con su prueba.</h2>
+  <p>Cada encargo cierra en <code>HECHO</code> con commit, CI en verde y una prueba en el repositorio que afirme sus conteos y falle si faltan sus datos (regla de <code>AGENTS.md</code>). Los esfuerzos son estimaciones <span class="n n2">N2</span> en sesiones de 60 a 90 minutos.</p>
+  <div class="tabla"><table class="enc">
+    <tr><th>Id</th><th>Alcance</th><th>Archivos</th><th>Dueño</th><th>Depende</th><th>Prueba exigida</th><th>Esfuerzo</th><th>Estado</th></tr>
+    <tr><td>R0</td><td>Fuentes incrustadas, paleta nueva, <code>fondo_chip</code>, familias seguras</td><td><code>theme.rs</code>, <code>main.rs</code>, <code>assets/fonts/</code></td><td>Coord.</td><td>D1</td><td><code>pares_de_la_paleta_aa</code> (22), <code>chips_aa</code> (10), <code>fuentes_incrustadas_y_familias</code></td><td>0,5</td><td><span class="estado-ref">Referencia lista</span></td></tr>
+    <tr><td>R1</td><td>34 íconos; reemplazar los 77 glifos</td><td><code>iconos.rs</code>, <code>tools/iconos/</code>, todas las vistas</td><td>Coord. + A/B/C en sus archivos</td><td>R0</td><td><code>hay_34_iconos_dentro_de_la_grilla</code> + nueva <code>sin_glifos_de_texto</code> (lee las fuentes con <code>include_str!</code> y exige 0)</td><td>1–2</td><td><span class="estado-ref">Íconos listos</span> · reemplazo abierto</td></tr>
+    <tr><td>R2</td><td>Riel, <code>VISTAS</code> en orden del riel, cabecera y avance en Trabajo, chips con ícono</td><td><code>riel.rs</code>, <code>ui.rs::nav</code>, <code>v_trabajo</code></td><td>Coord.</td><td>R0, R1 · D2, D3</td><td>5 en <code>riel::tests</code> + <code>ui_riel_cuenta_pendientes_y_navega</code></td><td>0,5</td><td><span class="estado-ref">Referencia lista</span></td></tr>
+    <tr><td>R3</td><td><code>cabecera</code> y <code>boton</code> en las 9 vistas; <code>denso</code> en tablas; «Siguiente paso» donde corresponda</td><td><code>ui.rs</code>, <code>descargador_ui.rs</code>, <code>meta4_ui.rs</code>, <code>descargador_resultados_ui.rs</code></td><td>A · B · C por archivo</td><td>R2</td><td>Las pruebas de interfaz existentes siguen en verde, más una por vista que encuentra «PASO n DE 5»</td><td>2</td><td><span class="estado-ab">Abierto</span></td></tr>
+    <tr><td>R4</td><td><code>Estado::rotulo()</code> y rótulos de la sección 10</td><td><code>trabajo.rs</code>, <code>ui.rs</code>, <code>meta4_ui.rs</code>, <code>descargador_ui.rs</code></td><td>A (+C)</td><td>D4</td><td>Prueba que recorre los 5 estados: <code>rotulo()</code> distinto de <code>label()</code> donde cambia y <code>label()</code> intacto</td><td>0,5</td><td><span class="estado-ab">Abierto</span></td></tr>
+    <tr><td>R5</td><td>Bloqueo con salida en Correos (M3)</td><td><code>ui.rs::v_correos</code></td><td>A</td><td>R3</td><td>Aviso = borradores incluidos sin <code>para</code>; aplicar sugerencia baja el conteo</td><td>1–2</td><td><span class="estado-ab">Abierto</span></td></tr>
+    <tr><td>R6</td><td>«¿Por qué?» en castellano (M2): tabla de 59 códigos</td><td><code>explicaciones.rs</code> nuevo, <code>ui.rs::detalle</code></td><td>A</td><td>R3</td><td>Cada código de <code>textos_base.json</code> (59: COMUN 9, ESPERA 5, CUMPLIMIENTO 11, INFORMES 5, HISTORIA 29) tiene explicación; falla si falta uno</td><td>2–3</td><td><span class="estado-ab">Abierto</span></td></tr>
+    <tr><td>R7</td><td>Descargar guiado (M4)</td><td><code>descargador_ui.rs</code></td><td>C</td><td>R3</td><td>El panel calcula <code>plan.consultas.len()</code> y el árbol del paquete</td><td>2–3</td><td><span class="estado-ab">Abierto</span></td></tr>
+    <tr><td>R8</td><td>Meta 4: textos y motivo del botón deshabilitado</td><td><code>meta4_ui.rs</code></td><td>C</td><td>R3</td><td>Con 0 lotes aparece el motivo; con 1 lote ficticio desaparece</td><td>0,5</td><td><span class="estado-ab">Abierto</span></td></tr>
+    <tr><td>R9</td><td>Primer uso (M1) e ilustración de la bandeja</td><td><code>ui.rs::vacio</code>, <code>assets/ilustraciones/</code></td><td>Coord.</td><td>R3 · D5</td><td>Sin trabajo: 3 acciones; el ejemplo abre 13 + 2</td><td>1</td><td><span class="estado-ab">Abierto</span></td></tr>
+    <tr><td>R10</td><td>Momentos y jornada cerrada (M5)</td><td><code>jornada.rs</code> nuevo, <code>ui.rs</code>, <code>config.rs</code></td><td>Coord.</td><td>R2–R5 · D6</td><td>Resumen con conteos exactos y «CC en 5 de 5»; «Reducir movimiento»</td><td>1–2</td><td><span class="estado-ab">Abierto</span></td></tr>
+    <tr><td>R11</td><td>Capturas: agregar Meta 4, Resultados y Trabajo oscuro; mapear <code>--vista resultados</code></td><td><code>qa/capturar_windows.py</code>, <code>ui.rs::vista_inicial</code></td><td>B</td><td>R3</td><td>El script produce 9 capturas; <code>vista_inicial("resultados")</code> deja la vista en Resultados</td><td>0,5</td><td><span class="estado-ab">Abierto</span></td></tr>
+  </table></div>
+  <p class="muted">Orden sugerido: R0 → R1 (íconos) → R2 en un solo commit (la referencia ya los une); después R3 y R4; luego R5 a R8 en paralelo por dueño, y al final R9 a R11.</p>
+</section>
+
+<!-- ═════════ 12 GUÍA ═════════ -->
+<section id="guia">
+  <div class="kick"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.50 12.00 L19.50 12.00"/><path d="M14.00 6.50 L19.50 12.00 L14.00 17.50"/></svg> 12 · Guía paso a paso</div>
+  <h2>De cero a R0-R2 en verde.</h2>
+  <ol class="pasos">
+    <li><b>Rama de trabajo.</b> Un agente usa <code>estudio/agente-&lt;letra&gt;-&lt;tema&gt;-&lt;fecha&gt;</code>. El coordinador trabaja sobre la rama de migración.
+<pre>git fetch origin estudio/paridad-python-rust-20261119 claude/tender-mccarthy-inz0g4
+git switch -c estudio/agente-X-rediseno-20261218 origin/estudio/paridad-python-rust-20261119
+git checkout origin/claude/tender-mccarthy-inz0g4 -- docs/propuesta_diseno_20261217</pre></li>
+    <li><b>Fuentes y parche.</b>
+<pre>mkdir -p app/assets/fonts
+cp docs/propuesta_diseno_20261217/referencia/fonts/* app/assets/fonts/
+git apply --check docs/propuesta_diseno_20261217/referencia/referencia_r0_r2.patch
+git apply docs/propuesta_diseno_20261217/referencia/referencia_r0_r2.patch</pre></li>
+    <li><b>Generador de íconos en su lugar y comprobación.</b> El <code>iconos.rs</code> del parche debe ser idéntico a la salida del generador.
+<pre>mkdir -p tools/iconos
+cp docs/propuesta_diseno_20261217/fuentes/iconos.py tools/iconos/
+python3 tools/iconos/iconos.py /tmp/iconos_check &amp;&amp; diff /tmp/iconos_check/iconos.rs app/src/iconos.rs &amp;&amp; echo idéntico</pre></li>
+    <li><b>Compilar y probar lo tocado.</b>
+<pre>cd app &amp;&amp; cargo build --locked --features eframe/x11 &amp;&amp; cd ..
+tools/probar_app.sh rapido riel
+tools/probar_app.sh rapido theme
+tools/probar_app.sh rapido iconos</pre>
+    <span class="n n1">N1</span> Resultado en esta sesión: 6 de <code>riel</code>, 4 de <code>theme</code> y 1 de <code>iconos</code> en verde.</li>
+    <li><b>Batería completa, una vez, antes de publicar.</b>
+<pre>tools/probar_app.sh todo</pre>
+    <span class="n n1">N1</span> Con <code>rapido</code> sin filtro: 152 pruebas de biblioteca y 175 del binario en verde, con 10 ignoradas (en <code>d2c245e</code> eran 163 en el binario: hay 12 nuevas).</li>
+    <li><b>Capturas en Linux</b> (opcional; en Windows las hace la CI con <code>entrega=true</code>, que solo se lanza por orden del usuario).
+<pre>Xvfb :77 -screen 0 1440x900x24 &amp;
+DISPLAY=:77 LIBGL_ALWAYS_SOFTWARE=1 app/target/debug/flow_rust --screenshot /tmp/trabajo.png
+DISPLAY=:77 LIBGL_ALWAYS_SOFTWARE=1 app/target/debug/flow_rust --screenshot /tmp/oscuro.png --vista oscuro</pre>
+    En un contenedor sin escritorio hace falta <code>libxkbcommon-x11-0</code>.</li>
+    <li><b>Cerrar.</b> Commit con la línea <code>Agente: &lt;letra&gt; · &lt;herramienta&gt;</code>. El coordinador actualiza <code>ESTADO.md</code> y agrega la entrada en <code>REGISTRO_IMPLEMENTACION.md</code> en el mismo commit; un agente entrega su informe en <code>docs/migracion_python_rust/informes/</code>. Sin fusionar a <code>main</code>.</li>
+  </ol>
+  <h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 3.80 L21.20 19.60 L2.80 19.60 L12.00 3.80"/><path d="M12.00 9.60 L12.00 14.00"/><circle cx="12" cy="16.8" r="0.35"/></svg> Problemas conocidos de la referencia</h3>
+  <ul>
+    <li>Las líneas del recuadro de garantías quedan algo separadas (se pinta de abajo hacia arriba dentro de <code>bottom_up</code>). Se ajusta en R3.</li>
+    <li>La barra de estado inferior todavía muestra □ (glifo sin fuente). Se resuelve en R1.</li>
+    <li>El chip de la tabla sigue diciendo «Revisar» y «Revisada» hasta R4 y D4.</li>
+    <li><code>theme::denso</code> y <code>Estilo::Peligro</code> llevan <code>#[allow(dead_code)]</code> hasta R3.</li>
+  </ul>
+</section>
+
+<!-- ═════════ 13 VERIFICACIÓN ═════════ -->
+<section id="verificacion">
+  <div class="kick"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="2.4"/><path d="M10.40 7.20 L10.40 11.00"/><path d="M13.60 7.20 L13.60 11.00"/><rect x="4.5" y="11" width="15" height="4.5" rx="1.4"/><path d="M4.50 19.50 L19.50 19.50"/></svg> 13 · Verificación</div>
+  <h2>Pruebas nuevas y lista de revisión.</h2>
+  <div class="tabla"><table>
+    <tr><th>Prueba</th><th>Qué afirma</th><th>Falla si…</th></tr>
+    <tr><td><code>theme::pruebas_contraste::pares_de_la_paleta_aa</code></td><td>22 pares (11 por tema) ≥ 4,5</td><td>un token baja de AA o falta un par</td></tr>
+    <tr><td><code>theme::pruebas_contraste::chips_aa</code></td><td>10 chips (5 por tema) ≥ 4,5 sobre <code>fondo_chip</code></td><td>sube el factor de fondo o cambia un color de estado</td></tr>
+    <tr><td><code>theme::pruebas_contraste::fuentes_incrustadas_y_familias</code></td><td>5 fuentes &gt; 50 KB, 3 familias con respaldo, Archivo y JetBrains primero</td><td>falta un TTF o una familia</td></tr>
+    <tr><td><code>iconos::tests::hay_34_iconos_dentro_de_la_grilla</code></td><td>34 nombres con trazos dentro de 0–24</td><td>falta un ícono o se sale de la grilla</td></tr>
+    <tr><td><code>riel::tests</code> (5)</td><td>estados y pendientes del riel; cada vista una vez; orden de atajos</td><td>cambia una regla o falta una vista</td></tr>
+    <tr><td><code>ui::pruebas_interfaz::ui_riel_cuenta_pendientes_y_navega</code></td><td>ejemplo Espera = 13 + 2; «15 por revisar»; 8 entradas; navega a Correos</td><td>cambia el ejemplo, el riel o la navegación</td></tr>
+  </table></div>
+  <h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="2.5" width="12" height="16" rx="2"/><path d="M6.50 7.00 L12.50 7.00"/><path d="M6.50 10.50 L10.00 10.50"/><circle cx="15.5" cy="15.5" r="4"/><path d="M18.40 18.40 L21.00 21.00"/></svg> Lista de revisión visual (la valida el usuario)</h3>
+  <ul class="criterios">
+    <li>Las 9 vistas en claro y oscuro, a 1440×900 y al mínimo de 1100×680, sin textos cortados en el riel.</li>
+    <li>En Windows: las fuentes se ven nítidas (las capturas de esta especificación son de Linux).</li>
+    <li>Ctrl+1…9 sigue el orden del riel (D3).</li>
+    <li>El riel cambia de estado al cerrar cada estación con el ejemplo ficticio.</li>
+    <li>No queda ningún □ visible.</li>
+  </ul>
+  <p><span class="n n2">N2</span> Peso: el ejecutable crece unos 557 KB por las fuentes, y el reemplazo sigue siendo un solo archivo. Rendimiento: <code>familia()</code> pide la lista de familias en cada uso, una docena de veces por cuadro; no se midió y se espera despreciable.</p>
+</section>
+
+<!-- ═════════ 14 DECISIONES ═════════ -->
+<section id="decisiones">
+  <div class="kick"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 4.00 L12.00 19.50"/><path d="M8.00 20.00 L16.00 20.00"/><path d="M4.50 6.50 L19.50 6.50"/><path d="M4.50 6.50 L2.30 12.30"/><path d="M4.50 6.50 L6.70 12.30"/><path d="M6.80 12.30 L6.75 12.78 L6.60 13.24 L6.36 13.65 L6.04 14.01 L5.65 14.29 L5.21 14.49 L4.74 14.59 L4.26 14.59 L3.79 14.49 L3.35 14.29 L2.96 14.01 L2.64 13.65 L2.40 13.24 L2.25 12.78 L2.20 12.30"/><path d="M2.20 12.30 L6.80 12.30"/><path d="M19.50 6.50 L17.30 12.30"/><path d="M19.50 6.50 L21.70 12.30"/><path d="M21.80 12.30 L21.75 12.78 L21.60 13.24 L21.36 13.65 L21.04 14.01 L20.65 14.29 L20.21 14.49 L19.74 14.59 L19.26 14.59 L18.79 14.49 L18.35 14.29 L17.96 14.01 L17.64 13.65 L17.40 13.24 L17.25 12.78 L17.20 12.30"/><path d="M17.20 12.30 L21.80 12.30"/></svg> 14 · Decisiones y riesgos</div>
+  <h2>Lo que decide el usuario antes de empezar.</h2>
+  <div class="dec">
+    <div><b>D1 · Paleta</b>Violeta tinta y hilo dorado. Si se rechaza, solo cambian los valores de <code>Pal</code> y las pruebas de contraste fijan el mínimo.</div>
+    <div><b>D2 · Orden del riel</b>Descargar → Revisar → Comunicar → Resolver → Informar, con Meta 4 dentro de Informar.</div>
+    <div><b>D3 · Atajos</b>Ctrl+1…9 pasan al orden del riel (hoy Ctrl+1 = Descargador, Ctrl+2 = Meta 4, Ctrl+3 = Trabajo…). La referencia ya lo hace; revertirlo cuesta una línea y una prueba.</div>
+    <div><b>D4 · Rótulos de estado</b>«Revisar» → «Tu criterio», «Revisada» → «Visada». Solo en la interfaz; <code>label()</code> no cambia.</div>
+    <div><b>D5 · Ilustraciones</b>PNG generado desde el SVG e incrustado (se decodifica con <code>image</code>, que ya es dependencia), o dibujo con el pintor. Recomendación: PNG, porque llevan texto.</div>
+    <div><b>D6 · Animaciones</b>Momentos de ≤ 0,7 s con «Reducir movimiento» en Ajustes, o sin animaciones.</div>
+  </div>
+  <h3><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.00 3.80 L21.20 19.60 L2.80 19.60 L12.00 3.80"/><path d="M12.00 9.60 L12.00 14.00"/><circle cx="12" cy="16.8" r="0.35"/></svg> Riesgos</h3>
+  <div class="tabla"><table>
+    <tr><th>Riesgo</th><th>Mitigación</th></tr>
+    <tr><td>Conflictos con los agentes A, B y C en <code>ui.rs</code> (4 941 líneas compartidas).</td><td>R0 a R2 en un solo commit del coordinador; R3 por dueño y por función; ningún encargo reformatea archivos enteros.</td></tr>
+    <tr><td>Las pruebas de interfaz que buscan rótulos con glifo (p. ej. «✔ Revisada») fallan al quitar el glifo.</td><td>R1 actualiza los rótulos y las pruebas juntos. <code>boton()</code> expone el texto sin ícono.</td></tr>
+    <tr><td>El riel depende del texto de <code>Producto.tipo</code>.</td><td>Ver sección 8: constante compartida en R3.</td></tr>
+    <tr><td>Renderizado distinto en Windows <span class="n n3">N3</span>.</td><td>Capturas de la CI con <code>entrega=true</code>, por orden del usuario.</td></tr>
+    <tr><td>Tamaño de la ventana mínima (1100 px) con un riel de 224 px.</td><td>Revisar en la lista visual; si se corta, bajar a 208 px.</td></tr>
+  </table></div>
+</section>
+
+<!-- ═════════ 15 ANEXOS ═════════ -->
+<section id="anexos">
+  <div class="kick"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.00 7.00 L3.00 18.50 L4.50 20.00 L19.50 20.00 L21.00 18.50 L21.00 9.50 L19.50 8.00 L11.50 8.00 L9.50 5.50 L4.50 5.50 L3.00 7.00"/></svg> 15 · Anexos</div>
+  <h2>Inventario y glosario.</h2>
+  <div class="tabla"><table>
+    <tr><th>Término</th><th>Significado</th></tr>
+    <tr><td>Riel</td><td>Barra lateral con las 5 estaciones del trámite y el hilo que las une.</td></tr>
+    <tr><td>Estación</td><td>Paso del trámite: Descargar, Revisar, Comunicar, Resolver o Informar. Agrupa una o dos vistas.</td></tr>
+    <tr><td>Tu criterio</td><td>Fila en <code>Estado::Atencion</code>: las reglas no alcanzan a decidir.</td></tr>
+    <tr><td>Hecho / pendiente / alerta</td><td>Estado de una estación según <code>riel::estaciones</code>.</td></tr>
+    <tr><td>Referencia</td><td>El parche <code>referencia_r0_r2.patch</code>: código que compila y pasa las pruebas, listo para revisar y aplicar.</td></tr>
+  </table></div>
+  <p class="muted">Método: el parche se aplicó en una copia aparte de <code>d2c245e</code> (sin tocar ninguna rama), se compiló con <code>cargo build --locked --features eframe/x11</code>, se corrió <code>tools/probar_app.sh rapido</code> y se capturó con <code>--screenshot</code> bajo Xvfb. Contrastes calculados con la fórmula WCAG 2.x. Íconos generados con <code>iconos.py</code>.</p>
+  <footer>Flow · Especificación de implementación del rediseño · v1.0 · 17-dic-2026 · Propuesta sin aceptar. Documento hermano: <a href="index.html">informe de diseño v2</a>.</footer>
+</section>
+</main>
+</div>
+<script>
+var enlaces=[].slice.call(document.querySelectorAll('.riel li'));
+var secciones=enlaces.map(function(li){return document.querySelector(li.querySelector('a').getAttribute('href'));});
+function marcar(){var y=window.scrollY+window.innerHeight*.3;secciones.forEach(function(s,i){enlaces[i].classList.toggle('visto',s.offsetTop<=y);});}
+window.addEventListener('scroll',marcar,{passive:true});marcar();
+</script>
+</body>
+</html>
