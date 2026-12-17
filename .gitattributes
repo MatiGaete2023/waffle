@@ -13,3 +13,6 @@ docs/evidencia_desarrollo_20261008/flow-*.xml -whitespace
 *.ico binary
 *.res binary
 *.rgba binary
+
+# Fuentes incrustadas (OFL)
+*.ttf binary
