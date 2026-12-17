@@ -2,7 +2,8 @@
 <#
   Aplica con Excel de escritorio un plan JSON sobre una COPIA de la planilla (nunca sobre el original):
   inserta filas, traslada (con formato y notas), escribe las celdas autorizadas, elimina las filas salientes,
-  repone los resaltados propios como formato condicional y deja solo las dos hojas operativas.
+  repone los resaltados propios como formato condicional y deja las dos hojas operativas, ordenes y las
+  hojas institucionales que viajan sin cambios (Migrantes, cupos y RESUMEN OB, con B a E recalculados).
 #>
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -198,11 +199,24 @@ try {
       [void]$h.Range($h.Cells.Item([int]$x.encabezado, 1), $h.Cells.Item([int]$x.ultima, [int]$x.columnas)).AutoFilter()
     }
   }
-  # 7. Solo las hojas operativas, ordenes (si existe) y Resumen.
+  # 7. Solo las hojas operativas, ordenes (si existe), las institucionales conservadas y Resumen.
   $nombreOrdenes = if ($p.ordenes) { [string]$p.ordenes.nombre } else { '' }
+  $conservar = @{}
+  foreach ($nombre in @($p.conservar)) { if ($nombre) { $conservar[[string]$nombre] = $true } }
   for ($i = $libro.Worksheets.Count; $i -ge 1; $i--) {
     $h = $libro.Worksheets.Item($i)
-    if (-not $hoja.ContainsKey($h.Name) -and $h.Name -cne $nombreOrdenes) { $h.Visible = -1; [void]$h.Delete() }
+    if (-not $hoja.ContainsKey($h.Name) -and $h.Name -cne $nombreOrdenes -and -not $conservar.ContainsKey($h.Name)) { $h.Visible = -1; [void]$h.Delete() }
+  }
+  $conservadas = 0
+  for ($i = 1; $i -le $libro.Worksheets.Count; $i++) { if ($conservar.ContainsKey($libro.Worksheets.Item($i).Name)) { $conservadas++ } }
+  # RESUMEN OB: B a E con los conteos de esta entrega; una celda con formula se respeta.
+  if ($p.resumen_ob -and $conservar.ContainsKey([string]$p.resumen_ob.hoja)) {
+    $hr = $libro.Worksheets.Item([string]$p.resumen_ob.hoja)
+    $valoresOb = @($p.resumen_ob.valores)
+    for ($ci = 0; $ci -lt $valoresOb.Count; $ci++) {
+      $celdaOb = $hr.Cells.Item([int]$p.resumen_ob.fila, $ci + 2)
+      if (-not $celdaOb.HasFormula) { Set-Celda $celdaOb ([double]$valoresOb[$ci]) }
+    }
   }
   if ($p.ordenes) {
     $ho = $null
@@ -304,14 +318,14 @@ try {
   $libro = $xl.Workbooks.Open([string]$p.copia, 0, $true)
   $conOrdenes = [int][bool]$p.ordenes
   $conElim = [int][bool]$p.eliminados
-  $esperadas = 2 + $conOrdenes + $conElim + [int][bool]$p.resumen + [int][bool]$p.incluir_duplicados
+  $esperadas = 2 + $conOrdenes + $conservadas + $conElim + [int][bool]$p.resumen + [int][bool]$p.incluir_duplicados
   if ($libro.Worksheets.Count -ne $esperadas) { throw "El operativo no quedo con $esperadas hojas." }
   for ($i = 0; $i -lt 2; $i++) {
     if ($libro.Worksheets.Item($i + 1).Name -cne [string]$p.hojas[$i]) { throw 'El orden de las hojas operativas no es el esperado.' }
   }
   if ($p.ordenes -and $libro.Worksheets.Item(3).Name -cne $nombreOrdenes) { throw 'Falta la hoja de ordenes.' }
-  if ($p.eliminados -and $libro.Worksheets.Item(3 + $conOrdenes).Name -cne 'Registros Eliminados') { throw 'Falta la hoja Registros Eliminados.' }
-  if ($p.resumen -and $libro.Worksheets.Item(3 + $conOrdenes + $conElim).Name -cne 'Resumen') { throw 'Falta la hoja Resumen.' }
+  if ($p.eliminados -and $libro.Worksheets.Item(3 + $conOrdenes + $conservadas).Name -cne 'Registros Eliminados') { throw 'Falta la hoja Registros Eliminados.' }
+  if ($p.resumen -and $libro.Worksheets.Item(3 + $conOrdenes + $conservadas + $conElim).Name -cne 'Resumen') { throw 'Falta la hoja Resumen.' }
   if ($p.incluir_duplicados -and $libro.Worksheets.Item($esperadas).Name -cne 'Duplicados') { throw 'Falta la hoja Duplicados.' }
   $notasDespues = Get-Notas $libro
   if ($notasDespues -ne $notasAntes) { throw "El numero de notas cambio de $notasAntes a $notasDespues." }
@@ -325,7 +339,7 @@ catch {
 }
 finally {
   if ($libro) { try { $libro.Close($false) } catch {} }
-  foreach ($objeto in @($primera,$segunda,$tercera,$ho,$he,$r,$dup,$h,$a,$de,$rango,$celda,$regla,$condiciones,$formulas,$used)) {
+  foreach ($objeto in @($primera,$segunda,$tercera,$ho,$hr,$celdaOb,$he,$r,$dup,$h,$a,$de,$rango,$celda,$regla,$condiciones,$formulas,$used)) {
     if ($objeto -and [Runtime.InteropServices.Marshal]::IsComObject($objeto)) { try { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($objeto) } catch {} }
   }
   if ($xl) { try { $xl.Quit() } catch {}; [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($xl) }

@@ -615,3 +615,13 @@ E-R3 · Meta 4: contraste ampliado (`92ab9c1`, CI Windows verde, run 45656558813
 - Causas: 64 de los 71 cotejos ambiguos son 6 variantes de nombre (el código actual cubre 5); W exige autoría del Centro (57 REVISAR); `comparable()` falla con 34/34 listados completos; Q no se consultó en el paquete (sin historia).
 - Entregables: `informes/ANALISIS_RESIDENCIA_VS_FINAL_20261217.md` (15 cambios priorizados) y `tools/comparar_residencia.py`.
 - Pendiente: medición P0-1 con el ejecutable actual; decisiones del usuario sobre W y V.
+
+## 2026-12-17 · Residencia: cambios para acercarse a la planilla final
+
+- Decisión del usuario: parecerse lo más posible a la final, sin copiar sus errores; NAD = «La Niñez y Adolescencia se Defiende» (Curador).
+- Enlace por RUT+RIT con cambio de residencia; alias con localidad final; encabezado «COD/ MEJOR NINEZ» como código.
+- W sin exigir autoría (alerta); V NO→SI en REVISAR (golden s8 con nota).
+- I sin enlace; altas con L, S, T, U, V, X, Y por defecto; X en 3 categorías; grafía del catálogo.
+- Envío conserva Migrantes, RES-CUPOS y RESUMEN OB (B2–E2 recalculados).
+- Pruebas: `brecha_planilla_final_…`, `categorias_de_curador_…`, `encabezados_de_codigo_…`, reglas de W y V, plan del operativo; `cargo test` y clippy en verde.
+- Pendiente: CI, medición con el comparador, Q, corte por defecto, Migrantes. Sin `.exe`.

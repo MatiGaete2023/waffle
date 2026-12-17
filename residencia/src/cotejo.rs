@@ -90,8 +90,14 @@ pub fn cotejar(filas: &[(IdFila, Identidad)], fuentes: &[Identidad], fijos: &BTr
         }
         posibles.retain(|(_, r)| {
             let rit = contradice(&f.rit, &r.rit);
-            // Con paquetes, otra residencia puede ser otro ingreso: no se enlaza solo.
-            let residencia = f.clave.is_some() && contradice(&f.residencia, &r.residencia);
+            // Con paquetes, otra residencia puede ser otro ingreso: no se enlaza solo, salvo que RUT y RIT
+            // coincidan y ningún otro registro de la misma causa esté en la residencia de la fila.
+            let misma_causa = igual(&f.rut, &r.rut) && igual(&f.rit, &r.rit);
+            let otro_en_su_residencia = fuentes.iter().any(|g| {
+                g.clave.is_some() && igual(&g.rut, &r.rut) && igual(&g.rit, &r.rit) && igual(&g.residencia, &r.residencia)
+            });
+            let residencia =
+                f.clave.is_some() && contradice(&f.residencia, &r.residencia) && !(misma_causa && !otro_en_su_residencia);
             if rit {
                 motivos.push("RIT distinto");
             }

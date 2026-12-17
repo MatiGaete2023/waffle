@@ -156,7 +156,7 @@ Cada cambio de regla requiere una decisión expresa del usuario (`AGENTS.md`: re
 6. **Corte por defecto en el último día del mes informado.** En Importar, proponer 30-11 cuando la captura cae en los primeros días del mes siguiente; el corte sigue siendo editable.
 7. **Valores por defecto de las altas** S=NO, T=N/A y U=NO (9 de 9 en la final), con la alerta `VALOR_POR_DEFECTO` existente. L=CHILENA solo si la fuente viene vacía y con alerta.
 8. **Curador en 3 categorías:** PROGRAMA MI ABOGADO, NAD y NO POSEE. Una persona natural («(RUT)NOMBRE») pasa a NAD.
-   - N2: no hay dato sobre la sigla NAD; el usuario debe confirmar su significado.
+   - N1 (usuario, 17-12): NAD = Línea de Representación Jurídica Especializada de NNA «La Niñez y Adolescencia se Defiende»; el dato está en Curador.
 9. **Q necesita historia.** El Descargador debe incluir `historia_tramites` de las causas residenciales, porque hoy Q es `NoConsultada` en 364 de 364. Además, validar que Q=SI equivalga a estar en la hoja OB **por RUT** y alertar las discrepancias.
 
 ### P2
@@ -184,3 +184,24 @@ Cada cambio de regla requiere una decisión expresa del usuario (`AGENTS.md`: re
 
 - P0-1: re-correr con el ejecutable actual y ejecutar el comparador. Sin esa medición no corresponde modificar reglas.
 - Después, P0-2 y P0-4, en ese orden: son defectos de enlace y no cambian reglas de negocio.
+
+## 6. Cambios aplicados (17-12, decisión del usuario)
+
+Decisión del usuario: «aplica tus criterios que reducen la brecha; aunque el producto oficial tiene errores, lo que entregue la herramienta debe parecerse lo más posible a ella». Con eso quedan resueltas W (opción A) y V (opción B). No se copian los errores de §2.9.
+
+| # | Cambio | Archivos | Prueba |
+|---|---|---|---|
+| 2 | Enlace por RUT+RIT aunque la residencia difiera (si ninguna otra fuente está en la residencia de la fila); C, tipo y código toman la residencia de la fuente con alerta «Cambio de residencia». Alias con localidad final (… HUALPEN) en `resolver`. Encabezados «COD/ MEJOR NINEZ» y «COD. MEJOR NINEZ» reconocidos como código (antes no se escribía). | `cotejo.rs`, `corrida.rs`, `catalogo.rs`, `texto.rs`, `entrada/plantilla.rs` | `brecha_planilla_final_…`, `encabezados_de_codigo_…` |
+| 3 | W: la última bitácora del mes al corte se escribe aunque la autoría no esté acreditada, con alerta; una bitácora propia más nueva gana. | `reglas/bitacora.rs`, `evidencia.rs` | `tests/reglas.rs` (autoría) |
+| 5 | I se recalcula también en filas sin enlace, desde la H de la planilla. | `corrida.rs` | `brecha_…` (I=15) |
+| 7, 13 | Altas: L=CHILENA, S=NO, T=N/A, U=NO, V=NO, X=NO POSEE y Y (OB VIGENTE si Q=SI; si no, FALTA APLICAR NOMENCLATURA) cuando la fuente no los trae; una alerta `VALOR_POR_DEFECTO`. | `corrida.rs` | `brecha_…` |
+| 8 | X en 3 categorías: PROGRAMA MI ABOGADO, NAD («SE DEFIENDE», «REPRESENTACION JURIDICA ESPECIALIZADA» o persona natural «(RUT)NOMBRE») y NO POSEE; se aplica a la base y a la fuente. | `corrida.rs` | `categorias_de_curador_…`, `brecha_…` |
+| 10 | V: el cambio de NO a SI en filas existentes queda en REVISAR con el SI propuesto; vacío → SI sigue escribiéndose. Golden s8 actualizado con nota de la decisión. | `reglas/ambulatoria.rs`, `tests/datos/esperado_s8.json` | p09, p10, golden s8 |
+| 11 | Envío (ambos perfiles): se conservan Migrantes, RES-CUPOS y RESUMEN OB de la base; B2–E2 de RESUMEN OB se recalculan (total, OB, causas P y X) salvo que la celda tenga fórmula. F2 no se toca. | `entrada/plantilla.rs`, `salida/operativo.rs`, `salida/operativo.ps1` | `plan_respeta_decision_2c_y_origen_xls` |
+| 14 | C toma la grafía del catálogo de cupos cuando la clave canónica coincide (AYELÉN). | `corrida.rs` | `brecha_…` |
+
+No aplicados:
+- 1 (medición): la hace el usuario con el ejecutable nuevo.
+- 4: ya estaba corregido en el código actual (`tiene_filtro_restrictivo`).
+- 6 (corte por defecto), 9 (Q requiere `historia_tramites` del Descargador), 12 (candidatos a Migrantes), el resto de 14 («()» vacíos y L en femenino) y 15 (orden).
+- El guion de Excel no se probó en Linux; la verificación es la del plan JSON. La comprobación real corresponde al usuario en Windows.

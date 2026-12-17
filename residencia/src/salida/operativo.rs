@@ -214,12 +214,27 @@ pub(super) fn plan(
         filas.iter().map(|f| f.iter().map(valor_json).collect::<Vec<Value>>()).collect::<Vec<Vec<Value>>>()
     });
     let nombres: Vec<&str> = hojas.values().map(|h| h.nombre.as_str()).collect();
+    let resumen_ob = insumos
+        .base
+        .conservadas
+        .iter()
+        .find(|n| crate::entrada::plantilla::es_hoja_resumen_ob(n))
+        .map(|n| json!({"hoja": n, "fila": 2, "valores": resumen_ob(c)}));
     let duplicados = if incluir_duplicados { crate::duplicados::detectar(c).iter().map(|d| json!([d.grupo_id,d.criterio,d.alcance,d.hoja,d.fila,d.tribunal,d.rit,d.rut,d.nombre,d.residencia,d.clave,d.observacion])).collect::<Vec<_>>() } else { Vec::new() };
     json!({"copia": copia, "origen": if extras.origen_xls { copia.with_file_name(super::ENTRADA_XLS) } else { copia.to_path_buf() }, "origen_xls": extras.origen_xls, "incluir_regla_alerta": incluir_regla_alerta, "incluir_duplicados": incluir_duplicados, "duplicados": duplicados, "duplicados_encabezados": ["GRUPO_ID","CRITERIO","ALCANCE","HOJA","FILA FINAL","TRIBUNAL","RIT","RUT","NOMBRE NNA","RESIDENCIA","CLAVE INGRESO","OBSERVACIÓN"], "hojas": nombres, "insertar": insertar, "altas": altas, "copiar": copiar,
         "celdas": celdas, "borrar": borrar, "eliminados_origen": eliminados_origen,
         "numeracion": numeracion, "columnas_alerta": columnas_alerta,
         "colores": colores, "filtros": filtros, "formato_fechas": fechas, "ordenes": ordenes,
-        "eliminados": eliminados_json, "resumen": resumen})
+        "eliminados": eliminados_json, "resumen": resumen,
+        "conservar": insumos.base.conservadas, "resumen_ob": resumen_ob})
+}
+
+/// RESUMEN OB, B a E de la fila 2: total de NNA, con orden de búsqueda, y de esas, causas P y X.
+pub(crate) fn resumen_ob(c: &Corrida) -> [u32; 4] {
+    let texto = |f: &FilaSalida, col: Columna| f.valores.get(&col).map(|v| crate::texto::normalizar(&v.texto())).unwrap_or_default();
+    let con_ob: Vec<_> = c.filas.iter().filter(|f| texto(f, Columna::Orden) == "SI").collect();
+    let causa = |letra: char| con_ob.iter().filter(|f| texto(f, Columna::Rit).starts_with(letra)).count() as u32;
+    [c.filas.len() as u32, con_ob.len() as u32, causa('P'), causa('X')]
 }
 
 #[cfg(windows)]
@@ -392,8 +407,11 @@ mod pruebas {
             h.write_string(1, 2, "P-1-2099").unwrap();
             h.write_string(1, 3, "Juzgado Sintético").unwrap();
             h.write_string(1, 4, "Aurora").unwrap();
-            h.write_string(1, 7, "NO").unwrap();
+            h.write_string(1, 7, if nombre == "CUMPLIMIENTO" { "SI" } else { "NO" }).unwrap();
             h.write_string(1, 9, "NO").unwrap();
+        }
+        for nombre in ["NNA Migrantes", "RESUMEN OB"] {
+            wb.add_worksheet().set_name(nombre).unwrap().write_string(0, 0, "DATO").unwrap();
         }
         wb.save(&base).unwrap();
         let leg = dir.join("legado.xlsx");
@@ -457,6 +475,10 @@ mod pruebas {
         assert!(limpio["duplicados"].as_array().unwrap().is_empty());
         assert_eq!(limpio["incluir_regla_alerta"], json!(false));
         assert_eq!(limpio["origen_xls"], json!(false));
+        // Envío limpio: Migrantes y RESUMEN OB viajan; B a E de RESUMEN OB se recalculan.
+        assert_eq!(limpio["conservar"], json!(["NNA Migrantes", "RESUMEN OB"]));
+        assert_eq!(limpio["resumen_ob"]["hoja"], json!("RESUMEN OB"));
+        assert_eq!(limpio["resumen_ob"]["valores"], json!([corrida.filas.len(), 1, 1, 0]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

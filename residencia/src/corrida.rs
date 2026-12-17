@@ -835,6 +835,30 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
                 t.fuentes = origen.clone();
                 decidir(&mut c, "TRASLADO", t);
             }
+            // C · cambio de residencia acreditado por la fuente en una fila existente enlazada.
+            if !es_alta && tiene(Columna::Residencia) {
+                let previa_c = actual(&valores, Columna::Residencia);
+                let canon_previa = catalogo.clave_canonica(&previa_c.texto());
+                if let Some(nueva) = catalogo.resolver(&r.derivacion()).filter(|x| !x.nombre.trim().is_empty()).cloned() {
+                    let canon_nueva = catalogo.clave_canonica(&nueva.nombre);
+                    let previa_resuelta = catalogo.resolver(&previa_c.texto()).map(|x| catalogo.clave_canonica(&x.nombre));
+                    if canon_nueva != canon_previa && previa_resuelta.as_ref() != Some(&canon_nueva) {
+                        let motivo = format!("La fuente sitúa el ingreso en «{}» (derivación «{}»).", nueva.nombre, r.derivacion());
+                        let res = Resultado::escribir(&previa_c, Valor::Texto(nueva.nombre.clone()), "C · residencia de la fuente", motivo.clone())
+                            .con_alerta(format!("Cambio de residencia: «{}» → «{}».", previa_c.texto(), nueva.nombre))
+                            .con_fuentes(origen.clone());
+                        aplicar(&mut c, &mut valores, &mut cambios, Columna::Residencia, "C", res);
+                        for (col, dato) in [(Columna::TipoResidencia, &nueva.tipo), (Columna::Ubicacion, &nueva.ubicacion)] {
+                            let previo = actual(&valores, col);
+                            if tiene(col) && !dato.trim().is_empty() && previo.texto().trim() != dato.trim() {
+                                let res = Resultado::escribir(&previo, Valor::Texto(dato.clone()), "C · residencia de la fuente", motivo.clone())
+                                    .con_fuentes(origen.clone());
+                                aplicar(&mut c, &mut valores, &mut cambios, col, col.titulo(), res);
+                            }
+                        }
+                    }
+                }
+            }
             // H e I
             let nacimiento: Vec<Valor> = r.dato(&["FEC. NACIMIENTO", "FECHA NACIMIENTO", "FECHA DE NACIMIENTO"]).cloned().into_iter().collect();
             if tiene(Columna::Nacimiento) || tiene(Columna::Edad) {
@@ -973,7 +997,7 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
                             .filter_map(|o| bitacoras.get(o.clave.as_ref()?))
                             .flat_map(|b| b.intervenciones.clone())
                             .collect();
-                        bitacora::evaluar(&bitacora::Entrada { corte, base: &previa, propias: &b.intervenciones, otros_ingresos: &otros, completa: b.completa, inciertas: b.inciertas, con_fuente: b.con_fuente })
+                        bitacora::evaluar(&bitacora::Entrada { corte, base: &previa, propias: &b.intervenciones, otros_ingresos: &otros, completa: b.completa, inciertas: &b.fechas_inciertas, con_fuente: b.con_fuente })
                     }
                     None => sin_fuente(&previa, "W · última intervención acreditada del Centro", "La fuente no trae bitácora de un ingreso identificado."),
                 };
@@ -982,7 +1006,7 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
             // Autocompletado rutinario silencioso en filas existentes cuando el campo base falta o es marcador.
             if !es_alta {
                 let autocompletar = [
-                    (Columna::Curador, "Curador", normalizar_curador(r), false, "CURADOR vacío o marcador en la base; completado desde Waffle."),
+                    (Columna::Curador, "Curador", normalizar_curador(r), false, "CURADOR según la fuente, en las categorías de la planilla (PROGRAMA MI ABOGADO, NAD, NO POSEE)."),
                     (Columna::Ochenta, "80 BIS", normalizar_ochenta(r), true, "80 BIS completado o actualizado a SI desde Waffle."),
                     (Columna::Nacionalidad, "Nacionalidad", normalizar_nacionalidad(r), false, "NACIONALIDAD vacía o marcador en la base; completada desde Waffle."),
                     (Columna::Sexo, "Sexo", normalizar_sexo(r), false, "SEXO vacío o marcador en la base; completado desde Waffle."),
@@ -993,12 +1017,41 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
                     }
                     let prev = actual(&valores, col);
                     let elegible = vacio_o_marcador_celda(&prev)
-                        || (mejora_no_si && normalizar(&prev.texto()) == "NO" && nuevo == "SI");
+                        || (mejora_no_si && normalizar(&prev.texto()) == "NO" && nuevo == "SI")
+                        || (col == Columna::Curador && categoria_curador(&prev.texto()).as_deref() != Some(nuevo.as_str()));
                     if elegible && prev.texto().trim() != nuevo {
                         let r_auto = Resultado::escribir(&prev, Valor::Texto(nuevo), "Autocompletado desde registro", motivo)
                             .con_fuentes(origen.clone());
                         aplicar(&mut c, &mut valores, &mut cambios, col, campo, r_auto);
                     }
+                }
+            }
+            // Altas: valores habituales de la planilla institucional para lo que la fuente no trae.
+            if es_alta {
+                let q_si = normalizar(&actual(&valores, Columna::Orden).texto()) == "SI";
+                let justificacion = if q_si { "OB VIGENTE" } else { "FALTA APLICAR NOMENCLATURA" };
+                let defectos = [
+                    (Columna::Nacionalidad, "CHILENA"),
+                    (Columna::Adopcion, "NO"),
+                    (Columna::RitA, "N/A"),
+                    (Columna::PreEgreso, "NO"),
+                    (Columna::Ambulatoria, "NO"),
+                    (Columna::Curador, "NO POSEE"),
+                    (Columna::Justificacion, justificacion),
+                ];
+                let mut puestos = Vec::new();
+                for (col, defecto) in defectos {
+                    let previo = actual(&valores, col);
+                    if !tiene(col) || !vacio_o_marcador_celda(&previo) {
+                        continue;
+                    }
+                    let res = Resultado::escribir(&previo, Valor::Texto(defecto.into()), "Alta · valor por defecto", format!("La fuente no trae {}; se usa «{defecto}», como en la planilla institucional.", col.titulo()))
+                        .con_fuentes(vec!["Planilla institucional".into()]);
+                    aplicar(&mut c, &mut valores, &mut cambios, col, col.titulo(), res);
+                    puestos.push(format!("{}={defecto}", col.titulo()));
+                }
+                if !puestos.is_empty() {
+                    alerta(&mut c, "VALOR_POR_DEFECTO", format!("Alta de {}: {}.", r.nombre(), puestos.join(", ")), Some(id_final), &referencia);
                 }
             }
             // Extractos textuales acreditados, señales de bitácora y gestión operativa de la fila.
@@ -1113,6 +1166,15 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
                 }
             }
         } else {
+            // I es función de H y del corte: también se recalcula en filas sin enlace.
+            if !es_alta && tiene(Columna::Edad) && tiene(Columna::Nacimiento) {
+                let base_h = actual(&valores, Columna::Nacimiento);
+                let base_i = actual(&valores, Columna::Edad);
+                if base_h.fecha().is_some() {
+                    let (_, i) = edad::evaluar(&edad::Entrada { corte, fuente: &[], base_nacimiento: &base_h, base_edad: &base_i, edad_informada: "" });
+                    aplicar(&mut c, &mut valores, &mut cambios, Columna::Edad, "I", i.con_fuentes(vec!["Fecha de nacimiento de la planilla".into()]));
+                }
+            }
             if tiene(Columna::Orden) {
                 if let Some((val, motivo)) = operador.ajustes.get(&(id_ajuste.clone(), "Q".into())) {
                     let previa = actual(&valores, Columna::Orden);
@@ -1175,10 +1237,22 @@ pub fn evaluar(insumos: &Insumos, corte: NaiveDate, operador: &Operador) -> Resu
         if !es_alta {
             let residencia = valores.get(&Columna::Residencia).map(Valor::texto).unwrap_or_default();
             let cupo = catalogo.resolver(&residencia).filter(|r| !r.codigo.is_empty());
-            for campo in [Columna::Nombre, Columna::Rut, Columna::Codigo] {
+            let grafia = catalogo
+                .resolver(&residencia)
+                .filter(|r| !r.codigo.is_empty() && catalogo.clave_canonica(&r.nombre) == catalogo.clave_canonica(&residencia))
+                .map(|r| r.nombre.clone());
+            for campo in [Columna::Residencia, Columna::Nombre, Columna::Rut, Columna::Codigo, Columna::Curador] {
                 let Some(previo) = valores.get(&campo) else { continue };
                 let anterior = previo.texto();
                 let (nuevo, regla, fuente) = match campo {
+                    Columna::Residencia => {
+                        let Some(n) = grafia.clone() else { continue };
+                        (n.clone(), "Escribir la residencia como en el catálogo de cupos", format!("RES-CUPOS-M.EDAD-EMB. PEND · {n}"))
+                    }
+                    Columna::Curador => {
+                        let Some(n) = categoria_curador(&anterior) else { continue };
+                        (n, "Curador en las categorías de la planilla (PROGRAMA MI ABOGADO, NAD, NO POSEE)", referencia.clone())
+                    }
                     Columna::Nombre => (texto::sin_parentesis(&anterior), "Retirar las anotaciones entre paréntesis del nombre", referencia.clone()),
                     Columna::Rut if texto::es_marcador(&anterior) || anterior.chars().all(|c| c == '0' || !c.is_alphanumeric()) => {
                         ("0-0".into(), "Representar el RUT ausente como 0-0", referencia.clone())
@@ -1485,11 +1559,30 @@ fn normalizar_curador(r: &Registro) -> String {
     let curador = r.texto(&["CURADOR"]);
     if texto::es_marcador(&curador) {
         String::new()
-    } else if normalizar(&curador).contains("MI ABOGADO") {
-        "PROGRAMA MI ABOGADO".into()
     } else {
-        curador.trim().to_owned()
+        categoria_curador(&curador).unwrap_or_else(|| curador.trim().to_owned())
     }
+}
+
+/// Categoría de la planilla para un curador: PROGRAMA MI ABOGADO, NAD (Línea de Representación Jurídica
+/// Especializada «La Niñez y Adolescencia se Defiende») o NO POSEE. Un curador persona natural, «(RUT)NOMBRE»,
+/// se registra como NAD, como en la planilla institucional. `None` si el texto está vacío o no se reconoce.
+pub fn categoria_curador(curador: &str) -> Option<String> {
+    let n = normalizar(curador);
+    if n.is_empty() {
+        return None;
+    }
+    let persona = curador.trim_start().starts_with('(') && curador.chars().filter(char::is_ascii_digit).count() >= 7;
+    let categoria = if n.contains("MI ABOGADO") {
+        "PROGRAMA MI ABOGADO"
+    } else if n == "NAD" || n.contains("SE DEFIENDE") || n.contains("REPRESENTACION JURIDICA ESPECIALIZADA") || persona {
+        "NAD"
+    } else if matches!(n.as_str(), "NO POSEE" | "NO TIENE" | "SIN CURADOR" | "NO") {
+        "NO POSEE"
+    } else {
+        return None;
+    };
+    Some(categoria.to_owned())
 }
 
 /// Q sin historia: un SI heredado se conserva y se explica.

@@ -58,7 +58,8 @@ impl Columna {
             _ if tiene("UBICACION") => Ubicacion,
             _ if tiene("JURISDICCION") => Jurisdiccion,
             _ if tiene("NOMBRE") && tiene("RESIDENCIA") => Residencia,
-            _ if tiene("CODIGO") => Codigo,
+            // «COD/ MEJOR NINEZ» y «COD. MEJOR NINEZ» en la planilla institucional.
+            _ if tiene("CODIGO") || n.starts_with("COD MEJOR") => Codigo,
             _ if tiene("TIPO") && tiene("RESIDENCIA") => TipoResidencia,
             _ if tiene("TRIBUNAL") => Tribunal,
             _ if es(&["RIT CAUSA A", "RIT A"]) => RitA,
@@ -163,6 +164,8 @@ pub struct Base {
     pub hojas: Vec<Hoja>,
     pub ordenes: Option<Auxiliar>,
     pub catalogo: Option<Auxiliar>,
+    /// Hojas de la planilla institucional que el envío conserva tal como vienen (Migrantes, cupos, RESUMEN OB).
+    pub conservadas: Vec<String>,
 }
 
 /// Filas de una hoja con posiciones absolutas desde A1.
@@ -183,6 +186,15 @@ pub fn es_hoja_ordenes(nombre: &str) -> bool {
 
 pub fn es_hoja_catalogo(nombre: &str) -> bool {
     normalizar(nombre).contains("CUPOS")
+}
+
+pub fn es_hoja_resumen_ob(nombre: &str) -> bool {
+    normalizar(nombre).starts_with("RESUMEN OB")
+}
+
+/// Hojas de la planilla institucional que viajan sin cambios en el envío.
+pub fn es_hoja_conservada(nombre: &str) -> bool {
+    normalizar(nombre).contains("MIGRANTE") || es_hoja_catalogo(nombre) || es_hoja_resumen_ob(nombre)
 }
 
 fn leer_hoja(estado: Estado, nombre: &str, filas: &[Vec<Valor>]) -> Result<Hoja, String> {
@@ -254,5 +266,6 @@ pub fn leer(ruta: &Path) -> Result<Base, String> {
     };
     let ordenes = auxiliar(es_hoja_ordenes)?;
     let catalogo = auxiliar(es_hoja_catalogo)?;
-    Ok(Base { ruta: ruta.into(), hojas, ordenes, catalogo })
+    let conservadas = nombres.iter().filter(|n| es_hoja_conservada(n) && !es_hoja_ordenes(n)).cloned().collect();
+    Ok(Base { ruta: ruta.into(), hojas, ordenes, catalogo, conservadas })
 }
