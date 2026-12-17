@@ -1786,18 +1786,17 @@ impl Descargador {
         self.resultados.ofrecer(ui.ctx(), terminada);
 
         let (chrome_ok, chrome_lbl) = self.estado_barra();
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Descargador").size(22.0).strong().color(p.text));
-            theme::status_pill(ui, if chrome_ok { p.green } else { p.gray }, chrome_lbl, p, p.dark);
-            if let Some(act) = self.activo_barra() {
-                theme::shield_badge(ui, p.accent, Icono::Reloj, act, p.dark);
-            }
+        let activo = self.activo_barra();
+        crate::arte::con_ilustracion(ui, p, crate::arte::Arte::Paquete, 190.0, |ui| {
+            theme::cabecera(ui, p, Some((1, "Descargar")), "Descargador", "Centro de misión · perfiles de consulta desde Chrome o catálogo JSON · cola dinámica y recuperación de lotes grandes.");
+            ui.horizontal_wrapped(|ui| {
+                theme::status_pill(ui, if chrome_ok { p.green } else { p.gray }, chrome_lbl, p, p.dark);
+                if let Some(act) = activo {
+                    theme::shield_badge(ui, p.accent, Icono::Reloj, act, p.dark);
+                }
+                theme::shield_badge(ui, p.green, Icono::Candado, "Lee con tu sesión · SITFA en solo lectura", p.dark);
+            });
         });
-        ui.label(
-            RichText::new("Centro de misión · perfiles de consulta desde Chrome o catálogo JSON · cola dinámica y recuperación de lotes grandes.")
-                .size(12.8)
-                .color(p.muted),
-        );
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             theme::segmented_tab(ui, &mut self.tab, TabDescargador::Alcance, "1. Conexión y Alcance", p);

@@ -204,20 +204,18 @@ impl ResidenciaVista {
     }
 
     pub(crate) fn mostrar(&mut self, ui: &mut egui::Ui, p: &Pal) {
-        ui.label(
-            egui::RichText::new("Informe de Residencia")
-                .size(22.0)
-                .strong()
-                .color(p.text),
-        );
-        ui.horizontal_wrapped(|ui| {
-            for (paso, etiqueta) in [
-                (Paso::Importar, "1 · Importar"),
-                (Paso::Revisar, "2 · Revisar"),
-                (Paso::Exportar, "3 · Exportar"),
-            ] {
-                theme::segmented_tab(ui, &mut self.paso, paso, etiqueta, p);
-            }
+        let paso_actual = &mut self.paso;
+        crate::arte::con_ilustracion(ui, p, crate::arte::Arte::Residencia, 170.0, |ui| {
+            theme::cabecera(ui, p, None, "Informe de Residencia", "Control mensual en tres pasos: importar, revisar y exportar. Todo queda en este equipo.");
+            ui.horizontal_wrapped(|ui| {
+                for (paso, etiqueta) in [
+                    (Paso::Importar, "1 · Importar"),
+                    (Paso::Revisar, "2 · Revisar"),
+                    (Paso::Exportar, "3 · Exportar"),
+                ] {
+                    theme::segmented_tab(ui, paso_actual, paso, etiqueta, p);
+                }
+            });
         });
         if let Some(tarea) = &self.tarea {
             ui.horizontal_wrapped(|ui| {

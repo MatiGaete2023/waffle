@@ -15,6 +15,7 @@ pub enum Arte {
 }
 
 impl Arte {
+    #[cfg(test)]
     pub const TODAS: [Arte; 5] = [Arte::Portada, Arte::Paquete, Arte::Residencia, Arte::Cierre, Arte::Sello];
 
     fn bytes(self, oscuro: bool) -> &'static [u8] {
@@ -60,6 +61,23 @@ pub fn mostrar(ui: &mut Ui, p: &Pal, arte: Arte, ancho: f32) {
         let alto = ancho * h as f32 / w as f32;
         ui.add(egui::Image::new((t.id(), egui::vec2(ancho, alto))));
     }
+}
+
+/// Cabecera con la ilustración a la derecha: `contenido` ocupa el ancho que queda. En ventanas angostas la
+/// ilustración se omite y el contenido usa todo el ancho.
+pub fn con_ilustracion(ui: &mut Ui, p: &Pal, arte: Arte, ancho: f32, contenido: impl FnOnce(&mut Ui)) {
+    let espacio = ui.available_width();
+    if espacio < ancho * 3.2 {
+        contenido(ui);
+        return;
+    }
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width(espacio - ancho - 16.0);
+            contenido(ui);
+        });
+        mostrar(ui, p, arte, ancho);
+    });
 }
 
 #[cfg(test)]

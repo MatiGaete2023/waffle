@@ -334,15 +334,12 @@ impl Meta4Vista {
     pub fn mostrar(&mut self, ui: &mut Ui, p: &Pal) {
         self.recibir();
         let ctx = ui.ctx().clone();
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Meta 4 · registros y bitácoras").size(22.0).strong().color(p.text));
-            theme::shield_badge(ui, p.green, Icono::Escudo, "Solo lectura local · Carpeta nueva en cada ejecución", p.dark);
+        crate::arte::con_ilustracion(ui, p, crate::arte::Arte::Paquete, 170.0, |ui| {
+            theme::cabecera(ui, p, None, "Meta 4 · registros y bitácoras", "Lee los lotes del Descargador y arma la planilla del mes. No se conecta a SITFA ni a RUS.");
+            ui.horizontal_wrapped(|ui| {
+                theme::shield_badge(ui, p.green, Icono::Escudo, "Solo lectura local · Carpeta nueva en cada ejecución", p.dark);
+            });
         });
-        ui.label(
-            RichText::new("Lee los lotes del Descargador y arma la planilla del mes. No se conecta a SITFA ni a RUS.")
-                .size(12.8)
-                .color(p.muted),
-        );
         ui.add_space(10.0);
         theme::card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());

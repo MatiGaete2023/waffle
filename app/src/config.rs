@@ -273,6 +273,8 @@ pub struct Config {
     /// U13: ofrecer también entregas de desarrollo (Debug, sin secuencia o de otro canal). Por defecto, no.
     pub actualizaciones_desarrollo: bool,
     pub tema_oscuro: bool,
+    /// Apaga las transiciones de la interfaz (paneles, desplegables, resaltados).
+    pub reducir_movimiento: bool,
     pub periodo: String,
     /// true: guardar en Borradores de Outlook; false: archivos .eml.
     pub destino_outlook: bool,
@@ -309,6 +311,7 @@ impl Default for Config {
             saludo: Saludo::MantenerPlantilla,
             actualizaciones_desarrollo: false,
             tema_oscuro: false,
+            reducir_movimiento: false,
             periodo: "el período revisado".into(),
             destino_outlook: false,
             cuenta_outlook: String::new(),

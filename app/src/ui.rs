@@ -1054,6 +1054,10 @@ impl App {
                 assert!(self.work.as_ref().is_some_and(|w| w.paquete.is_some()), "No abrió el ZIP ficticio de contexto.");
             }
             "inicio" => self.vista = Vista::Inicio,
+            "resultados" => {
+                self.cargar_ejemplo(Mode::Espera);
+                self.vista = Vista::Resultados;
+            }
             "contactos" => self.vista = Vista::Contactos,
             "anonimizador" => self.vista = Vista::Anonimizador,
             "descargador" => {
@@ -1247,6 +1251,10 @@ impl App {
         if self.ultimo_tema != Some(self.cfg.tema_oscuro) {
             theme::aplicar(ctx, self.cfg.tema_oscuro);
             self.ultimo_tema = Some(self.cfg.tema_oscuro);
+        }
+        let animacion = if self.cfg.reducir_movimiento { 0.0 } else { theme::ANIMACION };
+        if ctx.style().animation_time != animacion {
+            ctx.style_mut(|s| s.animation_time = animacion);
         }
         if self.actualizacion_inicial {
             self.actualizacion_inicial = false;
@@ -1807,7 +1815,7 @@ impl App {
                     let actual = e.estado == crate::riel::EstadoEstacion::Actual;
                     let pintor = ui.painter();
                     if actual {
-                        pintor.rect(rect, 10.0, p.card, egui::Stroke::new(1.0_f32, p.border), egui::StrokeKind::Inside);
+                        pintor.rect(rect, 10.0, p.nav_active_bg, egui::Stroke::new(1.0_f32, p.border), egui::StrokeKind::Inside);
                     } else if resp.hovered() {
                         pintor.rect_filled(rect, 10.0, if p.dark { Color32::from_white_alpha(10) } else { Color32::from_black_alpha(9) });
                     }
@@ -4147,7 +4155,25 @@ impl App {
     // ── Resultados ───────────────────────────────────────────────────────────
 
     fn v_resultados(&mut self, ui: &mut egui::Ui, p: &Pal) {
-        theme::titulo(ui, p, "Resultados", "Lo creado en esta sesión. Nada se envía ni se registra en RUS: tú revisas y actúas.");
+        crate::arte::con_ilustracion(ui, p, crate::arte::Arte::Cierre, 190.0, |ui| {
+            theme::cabecera(ui, p, Some((5, "Cerrar")), "Resultados", "Lo creado en esta sesión. Nada se envía ni se registra en RUS: tú revisas y actúas.");
+            ui.add_space(4.0);
+            theme::card_subtle(p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("Lo que Flow no hizo hoy").font(theme::fuerte(ui, 13.5)).color(p.text));
+                ui.horizontal_wrapped(|ui| {
+                    for (ico, t) in [
+                        (Icono::Comunicar, "No envió correos: solo borradores"),
+                        (Icono::Candado, "No escribió en RUS ni en SATURNO"),
+                        (Icono::Escudo, "No sacó datos del equipo"),
+                    ] {
+                        theme::etiqueta(ui, ico, t, p.green, 12.5);
+                        ui.add_space(8.0);
+                    }
+                });
+            });
+        });
+        ui.add_space(4.0);
         let mut cambiar = false;
         theme::card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -4727,11 +4753,12 @@ impl App {
     // ── Anonimizador ─────────────────────────────────────────────────────────
 
     fn v_anon(&mut self, ui: &mut egui::Ui, p: &Pal) {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Anonimizador").size(22.0).strong().color(p.text));
-            theme::shield_badge(ui, p.green, Icono::Escudo, "100% local · Original intacto · Nada sale del equipo", p.dark);
+        crate::arte::con_ilustracion(ui, p, crate::arte::Arte::Sello, 160.0, |ui| {
+            theme::cabecera(ui, p, None, "Anonimizador", "Copias con identidades ficticias de los archivos del Descargador o del Asistente.");
+            ui.horizontal_wrapped(|ui| {
+                theme::shield_badge(ui, p.green, Icono::Escudo, "100% local · Original intacto · Nada sale del equipo", p.dark);
+            });
         });
-        ui.label(RichText::new("Copias con identidades ficticias de los archivos del Descargador o del Asistente.").size(12.8).color(p.muted));
         ui.add_space(6.0);
         let mut ejecutar = false;
         let mut agregar = false;
@@ -4866,6 +4893,19 @@ impl App {
         ui.add_space(6.0);
         egui::ScrollArea::vertical().id_salt(("aj", self.ajustes_tab)).show(ui, |ui| {
             if self.ajustes_tab == 0 {
+                theme::card(p).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    theme::seccion(ui, p, "Apariencia");
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.checkbox(&mut self.cfg.tema_oscuro, "Tema oscuro").changed() {
+                            guardar = true;
+                        }
+                        if ui.checkbox(&mut self.cfg.reducir_movimiento, "Reducir movimiento").on_hover_text("Sin transiciones al abrir paneles, desplegables y resaltados").changed() {
+                            guardar = true;
+                        }
+                    });
+                });
+                ui.add_space(8.0);
                 theme::card(p).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     theme::seccion(ui, p, "Redacción");
@@ -5229,7 +5269,7 @@ fn item_riel(ui: &mut egui::Ui, p: &Pal, ico: Icono, label: &str, atajo: &str, a
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     let pintor = ui.painter();
     if activo {
-        pintor.rect(rect, 8.0, p.card, egui::Stroke::new(1.0_f32, p.border), egui::StrokeKind::Inside);
+        pintor.rect(rect, 8.0, p.nav_active_bg, egui::Stroke::new(1.0_f32, p.border), egui::StrokeKind::Inside);
         pintor.rect_filled(egui::Rect::from_min_max(rect.left_top() + egui::vec2(1.5, 7.0), rect.left_bottom() + egui::vec2(4.0, -7.0)), 2.0, p.accent);
     } else if resp.hovered() {
         pintor.rect_filled(rect, 8.0, if p.dark { Color32::from_white_alpha(10) } else { Color32::from_black_alpha(9) });
@@ -6041,6 +6081,21 @@ mod pruebas_interfaz {
         harness.run();
         assert_eq!(harness.state().modalidades.iter().filter(|m| **m).count(), MODALIDADES.len());
         assert!(harness.query_by_label("Marcar todas las modalidades").is_none(), "el aviso desaparece al salir del bloqueo");
+    }
+
+    #[test]
+    fn ui_reducir_movimiento_apaga_las_transiciones() {
+        let (_candado, _perfil) = crate::prueba_entorno::perfil_aislado();
+        let mut app = App::new(None);
+        app.vista = Vista::Ajustes;
+        let mut harness = interfaz(app);
+        harness.run();
+        assert_eq!(harness.ctx.style().animation_time, theme::ANIMACION);
+        harness.get_by_label("Reducir movimiento").click();
+        // El guardado de la configuración espera 400 ms y repinta mientras tanto: se avanzan pasos fijos.
+        harness.run_steps(3);
+        assert!(harness.state().cfg.reducir_movimiento);
+        assert_eq!(harness.ctx.style().animation_time, 0.0);
     }
 
     #[test]

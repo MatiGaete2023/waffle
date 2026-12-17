@@ -201,6 +201,9 @@ pub fn denso(ui: &Ui, size: f32) -> egui::FontId {
     familia(ui, "denso", size)
 }
 
+/// Duración de las transiciones de egui (su valor por defecto); «Reducir movimiento» la deja en cero.
+pub const ANIMACION: f32 = 1.0 / 12.0;
+
 pub fn aplicar(ctx: &egui::Context, dark: bool) {
     if !fuentes_instaladas(ctx) {
         ctx.set_fonts(definiciones_fuentes(false));
