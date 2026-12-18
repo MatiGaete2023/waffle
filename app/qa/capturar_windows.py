@@ -13,6 +13,7 @@ VISTAS = (
     ("resoluciones", "resoluciones"),
     ("anonimizador", "anonimizador"),
     ("descargador", "descargador"),
+    ("residencia", "residencia"),
     ("ajustes-oscuro", "ajustes,oscuro"),
 )
 

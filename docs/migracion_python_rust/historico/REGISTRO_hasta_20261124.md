@@ -1076,7 +1076,7 @@ La prueba reproduce las respuestas grabadas y compara, en cada escenario:
 
 ## Revisión del plan y de la documentación (24 de noviembre de 2026)
 
-- Documento: [REVISION_20261124.md](../REVISION_20261124.md). Revisado sobre `d03fd71`, entorno L. Sin cambios de código ni de estados de encargos.
+- Documento: [REVISION_20261124.md](REVISION_20261124.md). Revisado sobre `d03fd71`, entorno L. Sin cambios de código ni de estados de encargos.
 - Hallazgos principales (N1):
   - los oráculos de `app/qa` usan el Python de esta rama, que difiere de `flow-python` (`afc4d12`) en `descargador/flujo_paquete.py` y `src/nurus/personal/revision_bitacoras.py`;
   - la matriz declara pendientes F07, F09, F10, F11 y otros que ningún encargo abierto cubre;

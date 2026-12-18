@@ -127,12 +127,24 @@ pub const TEXTOS_REGISTRO: [(&str, &str); 24] = [
 ];
 
 pub fn texto_base(key: &str) -> &'static str {
-    TEXTOS
-        .iter()
-        .chain(TEXTOS_REGISTRO.iter())
-        .find(|(k, _)| *k == key)
-        .map(|(_, t)| *t)
-        .unwrap_or("")
+    TEXTOS.iter().chain(&TEXTOS_CORREO).chain(&TEXTOS_REGISTRO).find(|(k, _)| *k == key).map(|(_, t)| *t).unwrap_or("")
+}
+
+/// Decisión R9 del 04-dic-2026: en las filas descargadas con el filtro de medidas «Por vencer (a 45 días)» (reporte 4)
+/// o «Vencidos» (reporte 5), la observación deja constancia del correo al Tribunal. Son textos propios y editables;
+/// la regla (el evento) sigue siendo la de Flow Python, y en toda otra fila rige su texto de `TEXTOS`.
+pub const TEXTOS_CORREO: [(&str, &str); 2] = [
+    ("CUMPLIMIENTO.C04_VENCIDA_CORREO", "Se remite correo electrónico al Tribunal informando que la medida se encuentra vencida en RUS desde el {FECHA_EGRESO_PROYECTADO}."),
+    ("CUMPLIMIENTO.C05_POR_VENCER_CORREO", "Se remite correo electrónico al Tribunal a fin de informar que la medida se encuentra próxima a vencer en RUS el {FECHA_EGRESO_PROYECTADO}."),
+];
+
+/// Texto R9 de una regla, si lo tiene.
+pub fn clave_correo(regla: &str) -> Option<&'static str> {
+    match regla {
+        "CUMPLIMIENTO.C04_VENCIDA" => Some("CUMPLIMIENTO.C04_VENCIDA_CORREO"),
+        "CUMPLIMIENTO.C05_POR_VENCER" => Some("CUMPLIMIENTO.C05_POR_VENCER_CORREO"),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -243,6 +255,31 @@ pub struct Tribunal {
     pub para: String,
 }
 
+/// U07 (D16): saludo de los correos, elegido por lote en Correos.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Saludo {
+    /// El de cada plantilla, sin cambios (comportamiento anterior).
+    #[default]
+    MantenerPlantilla,
+    BuenosDias,
+    BuenasTardes,
+    /// «Estimados:» (decisión del usuario, 17-dic-2026).
+    Neutro,
+}
+
+impl Saludo {
+    pub const TODOS: [Saludo; 4] = [Saludo::MantenerPlantilla, Saludo::BuenosDias, Saludo::BuenasTardes, Saludo::Neutro];
+
+    pub fn etiqueta(self) -> &'static str {
+        match self {
+            Saludo::MantenerPlantilla => "Mantener plantilla",
+            Saludo::BuenosDias => "Buenos días:",
+            Saludo::BuenasTardes => "Buenas tardes:",
+            Saludo::Neutro => "Estimados:",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -266,7 +303,13 @@ pub struct Config {
     pub carpeta_productos: String,
     /// Carpeta adicional de actualizaciones (por ejemplo, en OneDrive institucional); vacía: solo la fija.
     pub carpeta_actualizaciones_adicional: String,
+    /// U07: saludo de los correos; se recuerda la última elección.
+    pub saludo: Saludo,
+    /// U13: ofrecer también entregas de desarrollo (Debug, sin secuencia o de otro canal). Por defecto, no.
+    pub actualizaciones_desarrollo: bool,
     pub tema_oscuro: bool,
+    /// Apaga las transiciones de la interfaz (paneles, desplegables, resaltados).
+    pub reducir_movimiento: bool,
     pub periodo: String,
     /// true: guardar en Borradores de Outlook; false: archivos .eml.
     pub destino_outlook: bool,
@@ -303,7 +346,10 @@ impl Default for Config {
             plantillas_anteriores: BTreeMap::new(),
             carpeta_productos: String::new(),
             carpeta_actualizaciones_adicional: String::new(),
+            saludo: Saludo::MantenerPlantilla,
+            actualizaciones_desarrollo: false,
             tema_oscuro: false,
+            reducir_movimiento: false,
             periodo: "el período revisado".into(),
             destino_outlook: false,
             cuenta_outlook: String::new(),

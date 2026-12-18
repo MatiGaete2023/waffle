@@ -434,8 +434,10 @@ mod pruebas {
 
     #[test]
     fn el_resumen_de_un_trabajo_cuenta_lo_que_la_persona_completo() {
-        let mut w = Trabajo::default();
-        w.registros = vec![crate::trabajo::Registro::default(), crate::trabajo::Registro::default()];
+        let mut w = Trabajo {
+            registros: vec![crate::trabajo::Registro::default(), crate::trabajo::Registro::default()],
+            ..Trabajo::default()
+        };
         w.registros[0].editada = Some("Obs".into());
         for (k, v) in [("FECHA_OBS", "14/11/2026"), ("TT", "1"), ("CC", "1")] {
             w.registros[0].campos.insert(k.into(), v.into());

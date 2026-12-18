@@ -27,6 +27,7 @@ pub struct Registro {
     pub revisada: bool,
     pub seleccionada: bool,
     pub res: String,
+    pub(crate) res_sis_automatica: bool,
     /// Programas que la propuesta afirma como otro programa vigente (botón «Marcar como consignada»).
     pub otros_programas: Vec<String>,
     /// Campos de revisión que solo viven en Excel (`FECHA_OBS`, `TT`, `CC`).
@@ -70,6 +71,7 @@ impl Default for Registro {
             revisada: false,
             seleccionada: false,
             res: String::new(),
+            res_sis_automatica: false,
             otros_programas: Vec::new(),
             campos: BTreeMap::new(),
             gestiones_correo: BTreeMap::new(),
@@ -88,6 +90,25 @@ impl Default for Registro {
 }
 
 impl Registro {
+    pub(crate) fn res_manual(&self) -> &str {
+        if self.res_sis_automatica && self.res == "NOMENCL" { "" } else { &self.res }
+    }
+
+    pub(crate) fn marcar_res_sis(&mut self) {
+        if self.res_sis_automatica {
+            if self.res == "NOMENCL" {
+                self.res.clear();
+            }
+            self.res_sis_automatica = false;
+        }
+        if !self.excluido && self.res.is_empty() && matches!(self.resolucion.as_str(), "" | "auto")
+            && self.eventos.iter().any(|e| e == motor::ESPERA_INGRESO_EFECTIVO_SIS)
+        {
+            self.res = "NOMENCL".into();
+            self.res_sis_automatica = true;
+        }
+    }
+
     pub fn observacion(&self) -> &str {
         self.editada.as_deref().unwrap_or(&self.propuesta)
     }
@@ -123,6 +144,15 @@ impl Estado {
             Estado::Revisada => "Revisada",
             Estado::Excluido => "Excluido",
             Estado::SinObservacion => "Sin observación",
+        }
+    }
+
+    /// Rótulo de los chips y la leyenda. `label()` sigue siendo la clave de `conteos()` y de las exportaciones.
+    pub fn rotulo(self) -> &'static str {
+        match self {
+            Estado::Atencion => "Tu criterio",
+            Estado::Revisada => "Visada",
+            otro => otro.label(),
         }
     }
 }
@@ -172,6 +202,9 @@ pub struct Trabajo {
     /// P1: otros programas consignados por el funcionario, por identificador de registro del paquete. Se guardan en
     /// la sesión y sobreviven al recálculo; la propuesta deja de repetir esa constancia.
     pub consignaciones: BTreeMap<String, Vec<String>>,
+    /// D04: sesiones del mismo archivo y etapa guardadas con otros cortes (corte, cuándo se guardó), cuando hay más de
+    /// una y la persona debe elegir cuál retomar. Vacío si no hay que elegir.
+    pub sesiones_otros_cortes: Vec<(NaiveDate, String)>,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone)]
@@ -217,6 +250,9 @@ struct Sesion {
     consignaciones: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     preparados: crate::preparados::Preparados,
+    /// Última copia de Excel vinculada (D04). Las sesiones anteriores no la traen.
+    #[serde(default)]
+    copia: Option<PathBuf>,
 }
 
 impl Trabajo {
@@ -387,6 +423,9 @@ impl Trabajo {
                 if let Some(programas) = self.consignaciones.get(&id) {
                     pre.consignados.insert(n, programas.iter().map(|p| captura_trabajo::clave_texto(p)).collect());
                 }
+                if self.paquete.as_ref().is_some_and(|p| p.correo_medidas.contains(&id)) {
+                    pre.correo_medidas.insert(n);
+                }
             }
         }
         let mut registros = Vec::with_capacity(filas.len());
@@ -445,10 +484,11 @@ impl Trabajo {
                 reg.sync_decisiones = v.sync_decisiones.clone();
                 reg.resolucion = v.resolucion.clone();
                 reg.peticion_cuenta = v.peticion_cuenta;
-                if !v.res.is_empty() {
+                if !v.res_manual().is_empty() {
                     reg.res = v.res.clone();
                 }
             }
+            reg.marcar_res_sis();
             registros.push(reg);
         }
         self.registros = registros;
@@ -539,7 +579,7 @@ impl Trabajo {
             let r = &self.registros[i];
             let cambia = match accion {
                 AccionMasiva::Revisada(v) => !r.excluido && r.revisada != *v,
-                AccionMasiva::Res(res) => r.res != *res,
+                AccionMasiva::Res(res) => r.res != *res || r.resolucion != if res.is_empty() { "auto" } else { res.as_str() },
             };
             if cambia && !previas.iter().any(|p: &InstantaneaFila| p.fila == i) {
                 previas.push(InstantaneaFila { fila: i, anterior: r.clone() });
@@ -549,7 +589,12 @@ impl Trabajo {
             let r = &mut self.registros[p.fila];
             match accion {
                 AccionMasiva::Revisada(v) => r.revisada = *v,
-                AccionMasiva::Res(res) => r.res = res.clone(),
+                // D07: la decisión estructurada y la celda quedan coherentes; vacío vuelve a «Automático».
+                AccionMasiva::Res(res) => {
+                    r.res = res.clone();
+                    r.resolucion = if res.is_empty() { "auto".into() } else { res.clone() };
+                    r.res_sis_automatica = false;
+                }
             }
         }
         let n = previas.len();
@@ -627,6 +672,9 @@ impl Trabajo {
                 if let Some(programas) = self.consignaciones.get(&id) {
                     pre_despues.consignados.insert(n, programas.iter().map(|p| captura_trabajo::clave_texto(p)).collect());
                 }
+                if self.paquete.as_ref().is_some_and(|p| p.correo_medidas.contains(&id)) {
+                    pre_despues.correo_medidas.insert(n);
+                }
             }
         }
         let peers: Vec<usize> = (0..self.registros.len())
@@ -661,6 +709,7 @@ impl Trabajo {
             reg.excluido = excluido;
             reg.otros_programas = r.otros_programas;
             reg.explicaciones = r.explicaciones;
+            reg.marcar_res_sis();
         }
         Ok(peers)
     }
@@ -796,13 +845,14 @@ impl Trabajo {
             guardada: chrono::Local::now().to_rfc3339(),
             consignaciones: self.consignaciones.clone(),
             preparados: self.preparados.clone(),
+            copia: self.copia.clone(),
             ..Default::default()
         };
         for r in &self.registros {
             if r.editada.is_some()
                 || r.revisada
                 || r.seleccionada
-                || !r.res.is_empty()
+                || !r.res_manual().is_empty()
                 || !r.campos.is_empty()
                 || !r.gestiones_correo.is_empty()
                 || !r.anulaciones.is_empty()
@@ -817,7 +867,7 @@ impl Trabajo {
                 s.decisiones.insert(
                     r.fila_excel,
                     Decision {
-                        editada: r.editada.clone(), revisada: r.revisada, seleccionada: r.seleccionada, res: r.res.clone(), propuesta: r.propuesta.clone(),
+                        editada: r.editada.clone(), revisada: r.revisada, seleccionada: r.seleccionada, res: r.res_manual().into(), propuesta: r.propuesta.clone(),
                         campos: r.campos.clone(), gestiones_correo: r.gestiones_correo.clone(), sync_correo: r.sync_correo.clone(),
                         anulaciones: r.anulaciones.clone(), sync_anulaciones: r.sync_anulaciones.clone(), sync_decisiones: r.sync_decisiones.clone(),
                         resolucion: r.resolucion.clone(),
@@ -832,12 +882,63 @@ impl Trabajo {
     }
 
     fn restaurar(&mut self, cfg: &Config) {
+        self.sesiones_otros_cortes.clear();
+        let ruta = self.sesion_path();
+        if ruta.is_file() {
+            self.restaurar_desde(&ruta);
+        } else {
+            // D04: sin sesión de este corte, se busca la del mismo archivo y etapa con otro corte.
+            let otras = self.sesiones_de_otros_cortes();
+            match otras.as_slice() {
+                [] => {}
+                [(corte, _)] => return self.retomar_corte(*corte, cfg),
+                _ => {
+                    self.avisos.push(format!(
+                        "Hay {} sesiones guardadas de este archivo con otros cortes. Elige en Trabajo cuál retomar; mientras tanto no se aplicó ninguna.",
+                        otras.len()
+                    ));
+                    self.sesiones_otros_cortes = otras;
+                }
+            }
+        }
+        if !self.consignaciones.is_empty() || self.registros.iter().any(|r| !r.anulaciones.is_empty()) {
+            self.analizar(cfg);
+        }
+    }
+
+    /// Sesiones legibles del mismo archivo (hash completo) y etapa con un corte distinto del actual, más reciente primero.
+    fn sesiones_de_otros_cortes(&self) -> Vec<(NaiveDate, String)> {
+        let prefijo = format!("{}-{}-", &self.hash[..16.min(self.hash.len())], self.mode().key());
+        let Ok(rd) = std::fs::read_dir(config::data_dir().join("sesiones")) else { return Vec::new() };
+        let mut otras: Vec<(NaiveDate, String)> = rd
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(&prefijo))
+            .filter_map(|e| serde_json::from_str::<Sesion>(&std::fs::read_to_string(e.path()).ok()?).ok())
+            .filter(|s| s.hash == self.hash && s.modo == self.mode().key())
+            .filter_map(|s| Some((NaiveDate::parse_from_str(&s.corte, "%Y-%m-%d").ok()?, s.guardada)))
+            .filter(|(c, _)| Some(*c) != self.corte)
+            .collect();
+        otras.sort_by(|a, b| b.1.cmp(&a.1));
+        otras.dedup_by_key(|o| o.0);
+        otras
+    }
+
+    /// D04: reabre el trabajo con el corte de una sesión guardada y aplica sus decisiones. Cambiar después a otro corte
+    /// es una acción explícita de la persona.
+    pub fn retomar_corte(&mut self, corte: NaiveDate, cfg: &Config) {
+        self.sesiones_otros_cortes.clear();
+        self.corte = Some(corte);
+        self.analizar(cfg);
         self.restaurar_desde(&self.sesion_path());
         if !self.consignaciones.is_empty()
             || self.registros.iter().any(|r| !r.anulaciones.is_empty() || r.peticion_cuenta.is_some())
         {
             self.analizar(cfg);
         }
+        self.avisos.push(format!(
+            "Se recuperó tu trabajo del corte {}; para analizar con otro corte, cámbialo y vuelve a abrir.",
+            corte.format("%d/%m/%Y")
+        ));
     }
 
     fn restaurar_desde(&mut self, ruta: &std::path::Path) {
@@ -846,8 +947,16 @@ impl Trabajo {
             self.avisos.push("La sesión anterior de este archivo no se pudo leer; se conserva sin cambios.".into());
             return;
         };
+        // H27: solo se aplican decisiones del mismo archivo (hash completo) y la misma etapa.
+        if s.hash != self.hash || s.modo != self.mode().key() {
+            self.avisos.push("La sesión guardada corresponde a otro archivo o etapa; no se aplicó.".into());
+            return;
+        }
         self.consignaciones = s.consignaciones;
         self.preparados = s.preparados;
+        if self.copia.is_none() {
+            self.copia = s.copia;
+        }
         let mut n = 0;
         for r in &mut self.registros {
             if let Some(d) = s.decisiones.get(&r.fila_excel) {
@@ -869,7 +978,9 @@ impl Trabajo {
                 r.peticion_cuenta = d.peticion_cuenta;
                 if !d.res.is_empty() {
                     r.res = d.res.clone();
+                    r.res_sis_automatica = false;
                 }
+                r.marcar_res_sis();
                 n += 1;
             }
         }
@@ -912,6 +1023,66 @@ pub fn hex(b: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T06 (D04, H27, I08): la sesión de otro corte se recupera con su corte; con dos, se elige; una sesión antigua sin
+    /// `copia` carga; una sesión de otro archivo con el mismo prefijo de hash no se aplica.
+    #[test]
+    fn t06_sesion_de_otro_corte_se_recupera_con_su_corte_y_se_verifica() {
+        let (_candado, _perfil) = crate::prueba_entorno::perfil_aislado();
+        let cfg = Config::default();
+        let fecha = |d: u32| NaiveDate::from_ymd_opt(2026, 11, d).unwrap();
+        let ruta = crate::demo::libro(Mode::Espera, fecha(20)).unwrap();
+        let abrir = |corte| Trabajo::abrir_archivo(ruta.clone(), Some(Mode::Espera), corte, &cfg).unwrap();
+        let mut w = abrir(fecha(20));
+        w.registros[0].editada = Some("Edición ficticia".into());
+        w.copia = Some(PathBuf::from("copia_ficticia.xlsx"));
+        w.guardar_sesion().unwrap();
+        // Otro día, sin sesión de ese corte: se abre con el corte de la sesión guardada y se avisa.
+        let otro = abrir(fecha(21));
+        assert_eq!(otro.corte, Some(fecha(20)));
+        assert_eq!(otro.registros[0].editada.as_deref(), Some("Edición ficticia"));
+        assert_eq!(otro.copia.as_deref(), Some(std::path::Path::new("copia_ficticia.xlsx")));
+        assert!(otro.avisos.iter().any(|a| a.contains("Se recuperó tu trabajo del corte 20/11/2026")), "{:?}", otro.avisos);
+        // Una sesión antigua (sin el campo `copia`) se sigue cargando.
+        let archivo = w.sesion_path();
+        let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&archivo).unwrap()).unwrap();
+        json.as_object_mut().unwrap().remove("copia");
+        std::fs::write(&archivo, serde_json::to_vec(&json).unwrap()).unwrap();
+        let antigua = abrir(fecha(20));
+        assert_eq!(antigua.registros[0].editada.as_deref(), Some("Edición ficticia"));
+        assert!(antigua.copia.is_none());
+        // Dos sesiones con otros cortes: no se aplica ninguna hasta que la persona elige.
+        let mut segunda = abrir(fecha(20));
+        segunda.corte = Some(fecha(22));
+        segunda.registros[0].editada = Some("Otra edición ficticia".into());
+        segunda.guardar_sesion().unwrap();
+        let mut elegir = abrir(fecha(25));
+        assert_eq!(elegir.corte, Some(fecha(25)));
+        assert_eq!(elegir.sesiones_otros_cortes.iter().map(|o| o.0).collect::<std::collections::BTreeSet<_>>(), [fecha(20), fecha(22)].into());
+        assert!(elegir.registros[0].editada.is_none());
+        elegir.retomar_corte(fecha(22), &cfg);
+        assert_eq!((elegir.corte, elegir.registros[0].editada.as_deref()), (Some(fecha(22)), Some("Otra edición ficticia")));
+        assert!(elegir.sesiones_otros_cortes.is_empty());
+        // H27: una sesión con el mismo prefijo de hash pero otro hash completo (u otra etapa) no se aplica.
+        let mut ajena = abrir(fecha(20));
+        ajena.corte = Some(fecha(26));
+        let destino = ajena.sesion_path();
+        let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&archivo).unwrap()).unwrap();
+        json["hash"] = serde_json::json!(format!("{}ffff", &ajena.hash[..ajena.hash.len() - 4]));
+        json["corte"] = serde_json::json!("2026-11-26");
+        std::fs::write(&destino, serde_json::to_vec(&json).unwrap()).unwrap();
+        ajena.registros[0].editada = None;
+        ajena.restaurar_desde(&destino);
+        assert!(ajena.registros[0].editada.is_none());
+        assert!(ajena.avisos.iter().any(|a| a.contains("otro archivo o etapa")));
+        let mut json_modo = json.clone();
+        json_modo["hash"] = serde_json::json!(ajena.hash.clone());
+        json_modo["modo"] = serde_json::json!("informes");
+        std::fs::write(&destino, serde_json::to_vec(&json_modo).unwrap()).unwrap();
+        ajena.restaurar_desde(&destino);
+        assert!(ajena.registros[0].editada.is_none(), "otra etapa no se aplica");
+        let _ = std::fs::remove_file(ruta);
+    }
 
     #[test]
     fn conserva_el_conjunto_transferido_al_restaurar_una_sesion() {
@@ -989,6 +1160,124 @@ mod tests {
         assert!(w.paquete.as_ref().unwrap().fuente.bitacoras_omitidas());
         assert!(w.avisos.iter().any(|a| a == AVISO), "{:?}", w.avisos);
         assert!(!w.registros.is_empty());
+    }
+
+    #[test]
+    fn mot01_y_bit01_usan_la_evidencia_verificada_del_zip() {
+        use std::io::{Cursor, Read, Write};
+        use serde_json::{json, Value};
+
+        let fixture = include_bytes!("../../residencia/tests/datos/captura_espera.zip");
+        let mut zip = zip::ZipArchive::new(Cursor::new(fixture)).unwrap();
+        let mut archivos = BTreeMap::new();
+        for i in 0..zip.len() {
+            let mut archivo = zip.by_index(i).unwrap();
+            let mut bytes = Vec::new();
+            archivo.read_to_end(&mut bytes).unwrap();
+            archivos.insert(archivo.name().to_owned(), bytes);
+        }
+        let armar = |programa: &str, egreso: &str| {
+            let mut archivos = archivos.clone();
+            let mut manifiesto: Value = serde_json::from_slice(&archivos["manifest.json"]).unwrap();
+            for tabla in ["registros", "bitacoras", "incidencias", "historico_proteccion"] {
+                let ruta = format!("data/{tabla}.csv");
+                let mut lector = csv::Reader::from_reader(archivos[&ruta].as_slice());
+                let cabecera = lector.headers().unwrap().clone();
+                let campo = |k| cabecera.iter().position(|h| h == k).unwrap();
+                let mut filas: Vec<Vec<String>> = lector.records().map(|f| f.unwrap().iter().map(str::to_owned).collect()).collect();
+                match tabla {
+                    "registros" => {
+                        for f in &mut filas {
+                            let d = json!({"RIT":"P-1-2099","TRIBUNAL":"Laja","NOMBRE":"Persona Ficticia","DERIVACION":"PRM Ficticio","T ESPERA":"70"});
+                            f[campo("raw_json")] = d.to_string();
+                            f[campo("normalized_json")] = d.to_string();
+                        }
+                    }
+                    "bitacoras" => {
+                        let f = filas.first_mut().unwrap();
+                        f[campo("event_type")] = "Al tribunal".into();
+                        f[campo("event_at")] = "2026-10-31".into();
+                        f[campo("time_precision")] = "DIA".into();
+                        f[campo("origin_verified")] = "false".into();
+                        f[campo("text")] = "Gestión sintética del Centro.".into();
+                        f[campo("response")] = "Respuesta sintética con advertencia.".into();
+                    }
+                    "incidencias" => {
+                        let mut f = vec![String::new(); cabecera.len()];
+                        f[campo("capture_id")] = manifiesto["capture_id"].as_str().unwrap().into();
+                        f[campo("query_id")] = "q-bit-A1-espera".into();
+                        f[campo("incident_id")] = "bit01-sintetica".into();
+                        f[campo("phase")] = "bitacoras".into();
+                        f[campo("code")] = "BITACORA_ADVERTENCIA".into();
+                        f[campo("severity")] = "WARNING".into();
+                        f[campo("message")] = "Advertencia sintética de respuesta del tribunal.".into();
+                        f[campo("recoverable")] = "true".into();
+                        filas.push(f);
+                    }
+                    _ => {
+                        let f = filas.first_mut().unwrap();
+                        f[campo("program_name")] = programa.into();
+                        f[campo("egreso_date")] = egreso.into();
+                        f[campo("raw_json")] = json!({"Fecha Ingreso":"10/25/2026","Fecha egreso":egreso}).to_string();
+                    }
+                }
+                let mut salida = csv::Writer::from_writer(Vec::new());
+                salida.write_record(&cabecera).unwrap();
+                let recuento = filas.len();
+                for f in filas { salida.write_record(f).unwrap(); }
+                let bytes = salida.into_inner().unwrap();
+                let item = manifiesto["files"].as_array_mut().unwrap().iter_mut().find(|f| f["path"] == ruta).unwrap();
+                item["bytes"] = json!(bytes.len());
+                item["rows"] = json!(recuento);
+                item["sha256"] = json!(format!("{:x}", Sha256::digest(&bytes)));
+                archivos.insert(ruta, bytes);
+            }
+            archivos.insert("manifest.json".into(), serde_json::to_vec(&manifiesto).unwrap());
+            let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            for (ruta, bytes) in archivos {
+                zip.start_file(ruta, zip::write::SimpleFileOptions::default()).unwrap();
+                zip.write_all(&bytes).unwrap();
+            }
+            zip.finish().unwrap().into_inner()
+        };
+        // MOT-01 rige sin las reglas OBS del 18-dic; con ellas, la decisión 7 (III-A) solo agrega la constancia.
+        let cfg = Config { reglas_obs_dic2026: false, ..Config::default() };
+        let corte = "2026-10-31".parse().unwrap();
+        let abrir = |programa, egreso| Trabajo::abrir(PathBuf::from("sis-sintetico.zip"), armar(programa, egreso), Some(Mode::Espera), corte, &cfg).unwrap();
+        let mut w = abrir("  prm  ficticio  ", "");
+        assert_eq!(w.registros.len(), 1);
+        let r = &w.registros[0];
+        let cuerpo = "Atendido que en Sistema SIS se registra ingreso efectivo a la derivación \"PRM Ficticio\", se remite proyecto de resolución a fin de aplicar nomenclatura \"Ingreso Efectivo\", a fin de regularizar informáticamente la causa.";
+        assert_eq!(r.propuesta, format!("{}{cuerpo}", prefijo_observacion("Persona Ficticia", "PRM Ficticio")));
+        assert_eq!(r.eventos, [motor::ESPERA_INGRESO_EFECTIVO_SIS]);
+        assert_eq!(r.acciones, ["NOMENCL"]);
+        assert_eq!(r.res, "NOMENCL");
+        let id = w.id_registro(r).unwrap();
+        let cronologia = w.paquete.as_ref().unwrap().contextos[&id].cronologia.as_ref().unwrap();
+        assert!(cronologia.ultimas.iter().chain(&cronologia.posteriores).chain(&cronologia.orden_incierto)
+            .any(|e| e.al_tribunal && e.texto == "Gestión sintética del Centro."));
+        assert!(!cronologia.sin_autoria.iter().any(|e| e.al_tribunal));
+        assert!(!abrir("PRM Otro Ficticio", "").registros[0].eventos.iter().any(|e| e == motor::ESPERA_INGRESO_EFECTIVO_SIS));
+        assert!(!abrir("PRM Ficticio", "13/10/2026").registros[0].eventos.iter().any(|e| e == motor::ESPERA_INGRESO_EFECTIVO_SIS));
+        let obs = Config::default();
+        let con_obs = Trabajo::abrir(PathBuf::from("sis-sintetico.zip"), armar("PRM Ficticio", ""), Some(Mode::Espera), corte, &obs).unwrap();
+        let r = &con_obs.registros[0];
+        assert!(!r.eventos.iter().any(|e| e == motor::ESPERA_INGRESO_EFECTIVO_SIS), "{:?}", r.eventos);
+        assert!(r.propuesta.ends_with("(En SIS consta ingreso efectivo con fecha 25 de octubre de 2026)."), "{}", r.propuesta);
+        assert!(!r.acciones.contains(&"NOMENCL"));
+        let proyectos = productos::preparar_proyectos(&w, &cfg, false);
+        assert_eq!(proyectos.len(), 1);
+        assert_eq!(proyectos[0].vars["NOMENCLATURA"], "Ingreso Efectivo");
+        assert!(productos::texto_proyecto(&proyectos[0]).iter().any(|p| p.contains("Ingreso Efectivo")));
+        let (_candado, perfil) = crate::prueba_entorno::perfil_aislado();
+        let ruta = crate::producto_excel::exportar(&w, &perfil.join("mot01"), None).unwrap();
+        let hojas = lectura::read_sheets(&std::fs::read(ruta).unwrap()).unwrap();
+        let filas = &hojas.iter().find(|h| h.rows.first().is_some_and(|r| r.iter().any(|v| v.display() == "RES"))).unwrap().rows;
+        let res = filas[0].iter().position(|v| v.display() == "RES").unwrap();
+        assert_eq!(filas[1][res].display(), "NOMENCL");
+        w.aplicar_masivo(&[0], &AccionMasiva::Res("PC_IE".into())).unwrap();
+        w.analizar(&cfg);
+        assert_eq!(w.registros[0].res, "PC_IE");
     }
 
     /// F08: la gestión de correo de una fila y su línea base de sincronización sobreviven a la sesión.

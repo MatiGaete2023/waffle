@@ -40,7 +40,7 @@ fn sis(programas: &[(&str, Option<&str>)]) -> Option<ResumenHistorico> {
         cobertura: "COMPLETA".into(),
         verificada: true,
         vigentes: programas.iter().map(|(p, _)| p.to_string()).collect(),
-        ingresos: programas.iter().map(|(_, f)| f.map(d)).collect(),
+        ingresos_vigentes: programas.iter().filter_map(|(p, f)| f.map(|f| (p.to_string(), d(f)))).collect(),
         ..Default::default()
     })
 }

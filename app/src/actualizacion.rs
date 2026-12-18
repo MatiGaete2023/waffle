@@ -38,6 +38,100 @@ pub struct Pendiente {
     pub huella: String,
     /// El commit que declara `SHA256.txt`, si lo trae.
     pub commit: String,
+    /// U13/D12: por qué esta entrega íntegra no se anuncia como nueva (anterior, de otro repositorio o canal, Debug o
+    /// sin secuencia). `None`: es posterior y se anuncia. Se lista en Ajustes y se puede aplicar a mano.
+    pub ignorada: Option<String>,
+    /// Hay `SHA256.txt.sig`, pero se lee sin verificación criptográfica (no hay clave configurada).
+    pub firma_sin_verificar: bool,
+}
+
+/// Repositorio de las entregas de Flow Rust.
+pub const REPO: &str = "MatiGaete2023/waffle";
+
+/// D12: identidad ordenable de una compilación. La CI la incrusta (`GITHUB_RUN_NUMBER`, `GITHUB_REF_NAME`,
+/// `GITHUB_REPOSITORY`, `GITHUB_SHA` y la fecha del commit en `FLOW_BUILD_FECHA`); una compilación local queda con
+/// secuencia 0 y no ofrece ni bloquea por orden.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Identidad {
+    pub repo: String,
+    pub canal: String,
+    pub secuencia: u64,
+    pub commit: String,
+    pub fecha: String,
+    pub release: bool,
+}
+
+/// Identidad del programa en uso.
+pub fn identidad_propia() -> Identidad {
+    Identidad {
+        repo: option_env!("GITHUB_REPOSITORY").unwrap_or("").into(),
+        canal: option_env!("GITHUB_REF_NAME").unwrap_or("").into(),
+        secuencia: option_env!("GITHUB_RUN_NUMBER").and_then(|n| n.parse().ok()).unwrap_or(0),
+        commit: option_env!("GITHUB_SHA").unwrap_or("").into(),
+        fecha: option_env!("FLOW_BUILD_FECHA").unwrap_or("").into(),
+        release: !cfg!(debug_assertions),
+    }
+}
+
+/// `SHA256.txt`: huella, commit y, desde B8, `repo=`, `canal=`, `secuencia=`, `modalidad=` y `fecha=`. El programa
+/// anterior ignora esas líneas (no empiezan con una huella), así la entrega nueva se aplica sin reinstalar.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Manifiesto {
+    pub huella: Option<String>,
+    pub commit: String,
+    pub repo: Option<String>,
+    pub canal: Option<String>,
+    pub secuencia: Option<u64>,
+    /// `release` o `debug`; también `debug` si la huella declara `flow_rust.exe (debug)`.
+    pub modalidad: Option<String>,
+}
+
+impl Manifiesto {
+    pub fn debug(&self) -> bool {
+        self.modalidad.as_deref() == Some("debug")
+    }
+}
+
+/// Qué entregas se anuncian: la identidad del programa en uso y si la persona pidió en Ajustes ver también las de
+/// desarrollo (Debug, sin secuencia o de otro canal), como antes de B8.
+#[derive(Clone, Debug, Default)]
+pub struct Politica {
+    pub propia: Identidad,
+    pub desarrollo: bool,
+}
+
+impl Politica {
+    pub fn de_este_programa(desarrollo: bool) -> Self {
+        Self { propia: identidad_propia(), desarrollo }
+    }
+}
+
+/// D12: motivo para no anunciar una entrega íntegra, o `None` si es posterior a la instalada. Nunca se anuncia una
+/// regresión: la novedad la da la secuencia, no que la huella sea distinta.
+pub fn motivo_para_ignorar(m: &Manifiesto, politica: &Politica) -> Option<String> {
+    if politica.desarrollo {
+        return None;
+    }
+    if let Some(repo) = m.repo.as_deref().filter(|r| *r != REPO) {
+        return Some(format!("es de otro repositorio ({repo})."));
+    }
+    if m.debug() {
+        return Some("es una compilación de depuración (Debug).".into());
+    }
+    let Some(secuencia) = m.secuencia else {
+        return Some("entrega no ordenable: su SHA256.txt no declara secuencia (entrega anterior a esta versión).".into());
+    };
+    let propia = &politica.propia;
+    if let Some(canal) = m.canal.as_deref().filter(|c| !propia.canal.is_empty() && *c != propia.canal) {
+        return Some(format!("es de otro canal ({canal})."));
+    }
+    if propia.secuencia == 0 {
+        return Some("el programa en uso es una compilación local sin secuencia; no se puede ordenar.".into());
+    }
+    if secuencia <= propia.secuencia {
+        return Some(format!("es anterior o igual a la instalada (secuencia {secuencia}, instalada {}).", propia.secuencia));
+    }
+    None
 }
 
 /// Carpeta donde se deja el ejecutable nuevo.
@@ -70,13 +164,31 @@ fn huella_archivo(ruta: &Path, mz: bool) -> Result<String, String> {
 
 /// `SHA256.txt` de la CI: «<huella>  flow_rust.exe (…)» y una línea «commit <sha>».
 fn declarada_archivo(ruta: &Path) -> (Option<String>, String) {
+    let m = manifiesto_archivo(ruta);
+    (m.huella, m.commit)
+}
+
+/// `SHA256.txt` completo (D12). Dos huellas distintas lo invalidan entero.
+pub fn manifiesto_archivo(ruta: &Path) -> Manifiesto {
     let mut texto = String::new();
-    let Ok(f) = std::fs::File::open(ruta) else { return (None, String::new()) };
+    let Ok(f) = std::fs::File::open(ruta) else { return Manifiesto::default() };
     if f.take(MAX_SHA + 1).read_to_string(&mut texto).is_err() || texto.len() as u64 > MAX_SHA {
-        return (None, String::new());
+        return Manifiesto::default();
     }
-    let mut huella: Option<String> = None;
+    let mut m = Manifiesto::default();
+    let mut debug_nombre = false;
     for linea in texto.trim_start_matches('\u{feff}').lines() {
+        if let Some((clave, valor)) = linea.trim().split_once('=').filter(|(k, _)| !k.contains(char::is_whitespace)) {
+            let valor = valor.trim().to_string();
+            match clave {
+                "repo" => m.repo = Some(valor),
+                "canal" => m.canal = Some(valor),
+                "secuencia" => m.secuencia = valor.parse().ok(),
+                "modalidad" => m.modalidad = Some(valor.to_lowercase()),
+                _ => {}
+            }
+            continue;
+        }
         let mut partes = linea.split_whitespace();
         let Some(h) = partes.next() else { continue };
         if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) { continue; }
@@ -84,12 +196,16 @@ fn declarada_archivo(ruta: &Path) -> (Option<String>, String) {
         if !resto.is_empty() && !matches!(resto.trim_start_matches('*'), "flow_rust.exe" | "flow_rust.exe (debug)") {
             continue;
         }
+        debug_nombre |= resto.ends_with("(debug)");
         let h = h.to_lowercase();
-        if huella.as_ref().is_some_and(|previa| previa != &h) { return (None, String::new()); }
-        huella = Some(h);
+        if m.huella.as_ref().is_some_and(|previa| previa != &h) { return Manifiesto::default(); }
+        m.huella = Some(h);
     }
-    let commit = texto.lines().find_map(|l| l.strip_prefix("commit ")).map(|c| c.trim().to_string()).unwrap_or_default();
-    (huella, commit)
+    m.commit = texto.lines().find_map(|l| l.strip_prefix("commit ")).map(|c| c.trim().to_string()).unwrap_or_default();
+    if m.modalidad.is_none() && debug_nombre {
+        m.modalidad = Some("debug".into());
+    }
+    m
 }
 
 fn declarada(carpeta: &Path) -> (Option<String>, String) {
@@ -182,22 +298,37 @@ pub fn verificar_firma_opcional(
     Ok(EstadoFirma::PresenteSinClave { firma_hex: crate::trabajo::hex(&firma) })
 }
 
-/// La versión nueva que espera en `carpeta`, si la hay y difiere del programa que corre (`actual`).
+/// La versión que espera en `carpeta`, si la hay y difiere del programa que corre (`actual`), con la política del
+/// programa en uso (sin la opción de desarrollo).
+#[cfg(test)]
 pub fn buscar(carpeta: &Path, actual: &Path) -> Result<Option<Pendiente>, String> {
+    buscar_con(carpeta, actual, &Politica::de_este_programa(false))
+}
+
+/// `buscar` con una política explícita. Una entrega íntegra que no es posterior vuelve con `ignorada` (no se anuncia).
+pub fn buscar_con(carpeta: &Path, actual: &Path, politica: &Politica) -> Result<Option<Pendiente>, String> {
     let nuevo = carpeta.join(NOMBRE);
     if !nuevo.is_file() {
         return Ok(None);
     }
     let h = huella_archivo(&nuevo, true)?;
-    let (esperada, commit) = declarada(carpeta);
-    if esperada.as_deref() != Some(h.as_str()) {
+    let m = manifiesto_archivo(&carpeta.join("SHA256.txt"));
+    if m.huella.as_deref() != Some(h.as_str()) {
         return Err("Falta SHA256.txt válido o la huella de la actualización no coincide: no se aplicó.".into());
     }
-    verificar_firma_opcional(carpeta, None)?;
+    // La firma opcional se lee sin clave: no autentica la entrega (sin verificación criptográfica).
+    let firma = verificar_firma_opcional(carpeta, None)?;
     if huella(actual).is_ok_and(|a| a == h) {
         return Ok(None);
     }
-    Ok(Some(Pendiente { ruta: nuevo, huella: h, commit }))
+    let ignorada = motivo_para_ignorar(&m, politica);
+    Ok(Some(Pendiente {
+        ruta: nuevo,
+        huella: h,
+        commit: m.commit,
+        ignorada,
+        firma_sin_verificar: matches!(firma, EstadoFirma::PresenteSinClave { .. }),
+    }))
 }
 
 /// Comprueba si el archivo está disponible localmente (no es un marcador de solo nube de OneDrive)
@@ -338,11 +469,23 @@ fn publicar_pareja(
 }
 
 /// Busca en la carpeta fija y, si está configurada, en la adicional con una pausa configurable para la verificación de sincronización.
+#[cfg(test)]
 pub fn buscar_con_adicional_pausa(
     fija: &Path,
     adicional: Option<&Path>,
     actual: &Path,
     pausa: std::time::Duration,
+) -> Result<Option<Pendiente>, String> {
+    buscar_con_adicional_politica(fija, adicional, actual, pausa, &Politica::de_este_programa(false))
+}
+
+/// `buscar_con_adicional_pausa` con la política de Ajustes.
+pub fn buscar_con_adicional_politica(
+    fija: &Path,
+    adicional: Option<&Path>,
+    actual: &Path,
+    pausa: std::time::Duration,
+    politica: &Politica,
 ) -> Result<Option<Pendiente>, String> {
     if let Some(adicional) = adicional.filter(|p| !p.as_os_str().is_empty()) {
         let nuevo_adicional = adicional.join(NOMBRE);
@@ -372,7 +515,7 @@ pub fn buscar_con_adicional_pausa(
             }
 
             if h_actual.as_deref() == Some(h_nuevo.as_str()) {
-                return buscar(fija, actual);
+                return buscar_con(fija, actual, politica);
             }
 
             // Copiar a la fija (por temporal y renombrado, nunca sobrescribe a medias)
@@ -380,7 +523,7 @@ pub fn buscar_con_adicional_pausa(
         }
     }
 
-    buscar(fija, actual)
+    buscar_con(fija, actual, politica)
 }
 
 /// Busca en la carpeta fija (%LOCALAPPDATA%\FlowRust\actualizaciones) y, si está configurada, en la adicional.
@@ -388,8 +531,9 @@ pub fn buscar_con_adicional(
     fija: &Path,
     adicional: Option<&Path>,
     actual: &Path,
+    desarrollo: bool,
 ) -> Result<Option<Pendiente>, String> {
-    buscar_con_adicional_pausa(fija, adicional, actual, PAUSA_SINCRONIZACION)
+    buscar_con_adicional_politica(fija, adicional, actual, PAUSA_SINCRONIZACION, &Politica::de_este_programa(desarrollo))
 }
 
 fn anterior_de(actual: &Path) -> PathBuf {
@@ -421,7 +565,7 @@ const AVISO_PENDIENTE: &str = "aviso.txt";
 
 pub fn guardar_aviso(carpeta: &Path, aviso: &str) -> io::Result<()> {
     std::fs::create_dir_all(carpeta)?;
-    std::fs::write(carpeta.join(AVISO_PENDIENTE), aviso)
+    crate::util::guardar_atomico(&carpeta.join(AVISO_PENDIENTE), aviso.as_bytes()).map_err(io::Error::other)
 }
 
 /// El aviso pendiente, una sola vez.
@@ -631,6 +775,52 @@ mod pruebas {
         assert_eq!(std::fs::read(&actual).unwrap(), b"MZversion vieja");
         volver(&actual).unwrap();
         assert_eq!(std::fs::read(&actual).unwrap(), b"MZversion nueva");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// T14 (U13, D12, H30): solo se anuncia una entrega Release del mismo repositorio y canal con secuencia mayor; una
+    /// anterior, igual, legada, ajena o Debug queda «ignorada» con su motivo; la integridad se verifica como antes.
+    #[test]
+    fn t14_solo_se_anuncian_entregas_posteriores() {
+        let base = carpeta_temporal("t14");
+        let nuevas = base.join("actualizaciones");
+        std::fs::create_dir_all(&nuevas).unwrap();
+        let actual = base.join(NOMBRE);
+        exe(&actual, "instalada");
+        exe(&nuevas.join(NOMBRE), "candidata");
+        let h = huella(&nuevas.join(NOMBRE)).unwrap();
+        let politica = Politica {
+            propia: Identidad { repo: REPO.into(), canal: "estudio/x".into(), secuencia: 50, release: true, ..Default::default() },
+            desarrollo: false,
+        };
+        let manifiesto = |extra: &str| std::fs::write(nuevas.join("SHA256.txt"), format!("{h}  flow_rust.exe\ncommit abc1234\n{extra}")).unwrap();
+        let motivo = |pol: &Politica| buscar_con(&nuevas, &actual, pol).unwrap().expect("candidata íntegra").ignorada;
+        manifiesto("repo=MatiGaete2023/waffle\ncanal=estudio/x\nsecuencia=51\nmodalidad=release\n");
+        assert_eq!(motivo(&politica), None, "mayor ⇒ se anuncia");
+        manifiesto("repo=MatiGaete2023/waffle\ncanal=estudio/x\nsecuencia=49\nmodalidad=release\n");
+        assert!(motivo(&politica).unwrap().contains("anterior o igual"), "menor ⇒ regresión, no se anuncia");
+        manifiesto("repo=MatiGaete2023/waffle\ncanal=estudio/x\nsecuencia=50\nmodalidad=release\n");
+        assert!(motivo(&politica).unwrap().contains("anterior o igual"));
+        manifiesto("");
+        assert!(motivo(&politica).unwrap().contains("no ordenable"), "manifiesto legado");
+        manifiesto("repo=Otro/repo\ncanal=estudio/x\nsecuencia=99\nmodalidad=release\n");
+        assert!(motivo(&politica).unwrap().contains("otro repositorio"));
+        manifiesto("repo=MatiGaete2023/waffle\ncanal=otra\nsecuencia=99\nmodalidad=release\n");
+        assert!(motivo(&politica).unwrap().contains("otro canal"));
+        manifiesto("repo=MatiGaete2023/waffle\ncanal=estudio/x\nsecuencia=99\nmodalidad=debug\n");
+        assert!(motivo(&politica).unwrap().contains("Debug"));
+        // Debug también por el nombre que escribe la CI («flow_rust.exe (debug)»).
+        std::fs::write(nuevas.join("SHA256.txt"), format!("{h}  flow_rust.exe (debug)\ncommit abc\nsecuencia=99\n")).unwrap();
+        assert!(motivo(&politica).unwrap().contains("Debug"));
+        // La opción de desarrollo vuelve al comportamiento anterior; una compilación local no ordena.
+        assert_eq!(motivo(&Politica { desarrollo: true, ..politica.clone() }), None);
+        manifiesto("repo=MatiGaete2023/waffle\nsecuencia=99\nmodalidad=release\n");
+        assert!(motivo(&Politica::default()).unwrap().contains("compilación local"));
+        // El programa anterior a B8 ignora las líneas nuevas: sigue leyendo la huella y el commit.
+        assert_eq!(declarada(&nuevas), (Some(h.clone()), "abc1234".to_string()));
+        // Integridad como hoy: un manifiesto alterado es error, con o sin secuencia.
+        std::fs::write(nuevas.join("SHA256.txt"), format!("{}  flow_rust.exe\nsecuencia=99\n", "0".repeat(64))).unwrap();
+        assert!(buscar_con(&nuevas, &actual, &politica).unwrap_err().contains("no coincide"));
         let _ = std::fs::remove_dir_all(&base);
     }
 

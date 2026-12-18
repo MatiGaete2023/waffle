@@ -27,6 +27,8 @@ WizardStyle=modern
 CloseApplications=yes
 RestartApplications=no
 UninstallDisplayIcon={app}\flow_rust.exe
+; U09 (D15): ícono del asistente de instalación (el del programa va dentro de flow_rust.exe).
+SetupIconFile=..\app\recursos\iconos\flow_rust.ico
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 [Languages]

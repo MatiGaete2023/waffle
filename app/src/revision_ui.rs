@@ -1,3 +1,4 @@
+use crate::iconos::Icono;
 use crate::copia_excel::{self, FilaBitacora, COLUMNAS_BITACORA};
 use crate::theme::Pal;
 use crate::trabajo::Trabajo;
@@ -137,7 +138,7 @@ impl Dialogo {
                     ui.add(egui::TextEdit::singleline(&mut self.desde).desired_width(86.0));
                     ui.label("Hasta");
                     ui.add(egui::TextEdit::singleline(&mut self.hasta).desired_width(86.0));
-                    if crate::theme::primary(ui, p, "Revisar período").clicked() {
+                    if crate::theme::boton(ui, p, Icono::Bitacora, "Revisar período", crate::theme::Estilo::Primario).clicked() {
                         self.calcular(w);
                     }
                 });
@@ -361,7 +362,7 @@ fn exportar(
                 Some(aviso)
             }
         };
-        std::fs::write(&informe, json).map_err(|err| err.to_string())?;
+        crate::util::guardar_atomico(&informe, &json).map_err(|err| err.to_string())?;
         Ok::<_, String>(aviso)
     })();
     match resultado {

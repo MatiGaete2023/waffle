@@ -1,5 +1,7 @@
 # Anonimizador CSMP (herramienta independiente)
 
+> **Aviso · Versión Python congelada (3-dic-2026).** La versión Python (Flow Python: `src/`, `descargador/`, `tests/`, `anonimizador/`, `META4_Bitacoras/`, `descargador_lite/` y la rama `flow-python`) **ya no recibe mejoras ni actualizaciones, salvo orden expresa del usuario**. Se conserva solo como referencia funcional y como oráculo de las pruebas de Flow Rust; todo desarrollo nuevo se hace en `app/` (Flow Rust). Ver [PYTHON_CONGELADO.md](../PYTHON_CONGELADO.md).
+
 Anonimiza **localmente** cualquier archivo que entreguen el Descargador SITFA o el Asistente CSMP. No importa
 ni necesita ninguno de los dos: solo Python 3.12+ con `openpyxl` (y `xlrd` para `.xls` antiguos). Sin red, sin
 servicios de IA, sin registros del contenido y sin escribir jamás sobre el original ni sobre un archivo existente.

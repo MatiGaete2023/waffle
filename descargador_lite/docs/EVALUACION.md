@@ -1,5 +1,7 @@
 # Evaluación del descargador integral y diseño de SITFA Lite
 
+> **Aviso · Versión Python congelada (3-dic-2026).** La versión Python (Flow Python: `src/`, `descargador/`, `tests/`, `anonimizador/`, `META4_Bitacoras/`, `descargador_lite/` y la rama `flow-python`) **ya no recibe mejoras ni actualizaciones, salvo orden expresa del usuario**. Se conserva solo como referencia funcional y como oráculo de las pruebas de Flow Rust; todo desarrollo nuevo se hace en `app/` (Flow Rust). Ver [PYTHON_CONGELADO.md](../../PYTHON_CONGELADO.md).
+
 Fuente evaluada: rama `ultima-version/asistente-descargador` (commit `1f4e1fd`, 29-oct-2026), carpeta `descargador/` (versión 2.8.1).
 
 ## Hechos (N1)

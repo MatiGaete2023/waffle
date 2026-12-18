@@ -16,6 +16,19 @@ pub(super) use escritos::{
 
 const SERVICIO: &str = "ing serv proteccion especializada y otras redes";
 const INGRESO_EFECTIVO: &str = "ingreso efectivo";
+pub(crate) const ESPERA_INGRESO_EFECTIVO_SIS: &str = "HISTORIA.ESPERA_INGRESO_EFECTIVO_SIS";
+
+pub(super) fn ingreso_efectivo_sis(ctx: &mut Ctx, programa: &str) -> Option<String> {
+    let historico = ctx.captura?.historico.as_ref().filter(|h| h.verificada)?;
+    let clave = clave_texto(programa);
+    if clave.is_empty() || ctx.cfg.desactivadas.contains(ESPERA_INGRESO_EFECTIVO_SIS)
+        || !historico.ingresos_vigentes.iter().any(|(nombre, fecha)| *fecha <= ctx.hoy && clave_texto(nombre) == clave)
+    {
+        return None;
+    }
+    ctx.eventos.push(ESPERA_INGRESO_EFECTIVO_SIS.into());
+    Some(format!("Atendido que en Sistema SIS se registra ingreso efectivo a la derivación \"{programa}\", se remite proyecto de resolución a fin de aplicar nomenclatura \"Ingreso Efectivo\", a fin de regularizar informáticamente la causa."))
+}
 const PRORROGA: &str = "prorroga";
 const CIERRES: [&str; 2] = ["conciliacion", "dictacion de sentencia"];
 const EGRESO_SERVICIO: [&str; 1] = ["egreso de servicio proteccion especializada y otras redes"];
@@ -709,11 +722,10 @@ fn fecha_sis(texto: &str, mes_primero: Option<bool>) -> Option<NaiveDate> {
 pub(super) fn constancia_sis(ctx: &mut Ctx, programa: &str) {
     let Some(historico) = ctx.captura.and_then(|c| c.historico.as_ref()).filter(|h| h.verificada) else { return };
     let hallado = historico
-        .vigentes
+        .ingresos_vigentes
         .iter()
-        .zip(historico.ingresos.iter().chain(std::iter::repeat(&None)))
-        .filter(|(nombre, _)| equivalentes(ctx.cfg, nombre, programa).is_some())
-        .filter_map(|(_, fecha)| *fecha)
+        .filter(|(nombre, fecha)| *fecha <= ctx.hoy && equivalentes(ctx.cfg, nombre, programa).is_some())
+        .map(|(_, fecha)| *fecha)
         .max();
     if let Some(fecha) = hallado {
         if let Some(frag) = ctx.render("REGISTRO.SIS_INGRESO_EFECTIVO", &[("FECHA_INGRESO", fecha_es(fecha))]) {
@@ -980,8 +992,12 @@ fn otro_programa_registro(
     let nombre = clave_texto(&limpiar_nombre(nombre));
     let nombre: Vec<_> = nombre.split_whitespace().collect();
     let mut elegidos: Vec<(String, Option<NaiveDate>)> = Vec::new();
-    let fechas = historico.ingresos.iter().chain(std::iter::repeat(&None));
-    for (otro, fecha) in historico.vigentes.iter().zip(fechas) {
+    let fecha_de = |p: &str| {
+        let clave = clave_texto(p);
+        historico.ingresos_vigentes.iter().filter(|(n, _)| clave_texto(n) == clave).map(|(_, f)| *f).max()
+    };
+    for otro in &historico.vigentes {
+        let fecha = fecha_de(otro);
         let clave = clave_texto(otro);
         if clave.is_empty() {
             continue;
@@ -996,7 +1012,7 @@ fn otro_programa_registro(
             ctx.explicar(format!("«{otro}» es DCE: se omite como otro programa (decisión 21)."));
             continue;
         }
-        if elegidos.iter().any(|(e, f)| equivalentes(ctx.cfg, e, otro).is_some() && f == fecha) {
+        if elegidos.iter().any(|(e, f)| equivalentes(ctx.cfg, e, otro).is_some() && *f == fecha) {
             continue;
         }
         if ctx.consignados.iter().any(|c| equivalentes(ctx.cfg, c, otro).is_some()) {
@@ -1023,7 +1039,7 @@ fn otro_programa_registro(
         } else if notas.iter().any(|n| mencion(&n.texto, &clave)) {
             ctx.marcar(3, "OTRO_PROGRAMA_MENCION_PREVIA", &format!("La bitácora menciona «{otro}» sin una constancia reconocible: revisar si ya se consignó"));
         }
-        elegidos.push((otro.clone(), *fecha));
+        elegidos.push((otro.clone(), fecha));
     }
     if elegidos.is_empty() {
         return Vec::new();

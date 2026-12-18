@@ -28,11 +28,12 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 sha2 = "0.10"
 base64 = "0.22"
 getrandom = "0.4"
-tiny_http = "0.12"
 scraper = { version = "0.24", default-features = false }
 flate2 = "1"
 quick-xml = "0.42"
 # E-R0: Meta 4 y el Anonimizador del workspace histórico, reutilizados por ruta.
+flow-csmp = { path = "../crates/flow-csmp" }
+flow-residencia = { path = "../residencia", default-features = false }
 flow-meta4 = { path = "../rust/crates/flow-meta4" }
 flow-anonimo = { path = "../rust/crates/flow-anonimo" }
 flow-dominio = { path = "../rust/crates/flow-dominio" }

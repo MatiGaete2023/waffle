@@ -49,7 +49,16 @@ pub struct Opciones {
     pub historia: Option<u32>,
     /// `LectorHistoria(anterior=…)`: `historias.json` de un lote anterior para reutilizar lo ya leído.
     pub historia_anterior: Option<PathBuf>,
+    /// Varias pestañas: historias de esta parte que pueden tomar las pestañas libres (y el número de la parte).
+    pub ayuda_historia: Option<(std::sync::Arc<super::historia::AyudaHistoria>, usize)>,
+    /// Ingresos (tribunal, causa, ingreso) con vínculo verificado en la consulta inicial del paquete. Las filas del
+    /// listado ajenas a ellos no se leen (bitácora, calendario, histórico ni historia): el paquete las descartaría.
+    /// `None` lee todas las filas.
+    pub solo_ingresos: Option<std::sync::Arc<BTreeSet<Ingreso>>>,
 }
+
+/// Identidad remota de un ingreso: (tribunal, causa, ingreso).
+pub type Ingreso = (String, String, String);
 
 impl Default for Opciones {
     fn default() -> Self {
@@ -64,6 +73,8 @@ impl Default for Opciones {
             historico: false,
             historia: None,
             historia_anterior: None,
+            ayuda_historia: None,
+            solo_ingresos: None,
         }
     }
 }
@@ -77,8 +88,8 @@ const PESTANAS_CALENDARIO: [&str; 2] = ["Cumplimiento", "Informes"];
 /// Ventana por omisión y ventanas que se ofrecen para reutilizar lecturas de otros lotes.
 pub const REUTILIZAR_HORAS: u32 = 12;
 pub const VENTANAS_REUTILIZACION: [u32; 4] = [6, 12, 24, 48];
-/// Lotes de bitácoras revisados: un paquete repartido en pestañas deja hasta cuatro.
-const REUTILIZAR_CARPETAS: usize = 40;
+/// Lotes de bitácoras revisados: un paquete repartido en pestañas deja una carpeta por consulta o tramo (D-01).
+const REUTILIZAR_CARPETAS: usize = 160;
 
 /// `lotes.Batch` de Seguimiento para bitácoras (informe por omisión «1», sin otros filtros conservados).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -134,11 +145,12 @@ impl LoteBitacoras {
         }
         let mut plan = Vec::new();
         for t in &self.tribunales {
-            if !catalogo.tribunales.contains_key(t) {
+            let Some(tribunal_nombre) = catalogo.tribunales.get(t) else {
                 return Err("Tribunal fuera del catálogo.".into());
-            }
+            };
             for tab in &self.pestanas {
                 for m in &self.modalidades {
+                    let mod_nombre = MODALIDADES.iter().find(|(c, _)| c == m).map_or(m.as_str(), |(_, n)| *n);
                     plan.push(Perfil {
                         pantalla: Pantalla::Seguimiento,
                         tribunal: t.clone(),
@@ -147,13 +159,43 @@ impl LoteBitacoras {
                             modalidad: m.clone(),
                             reporte: (tab == "Informes").then(|| "1".to_string()),
                         },
-                        etiqueta: String::new(),
+                        etiqueta: format!("{tribunal_nombre} / {tab} / {mod_nombre}"),
                     });
                 }
             }
         }
         Ok(plan)
     }
+}
+
+/// D-01: tramo de páginas de UNA consulta de Seguimiento (1..=total, inclusivo) para repartir un listado grande entre
+/// pestañas. `total` son las páginas que acreditó la Fase 1: si el listado cambió, el tramo no se lee.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TramoPaginas {
+    pub desde: usize,
+    pub hasta: usize,
+    pub total: usize,
+}
+
+impl TramoPaginas {
+    pub fn a_json(&self) -> Value {
+        json!({"desde": self.desde, "hasta": self.hasta, "total": self.total})
+    }
+
+    pub fn desde_json(v: &Value) -> Option<Self> {
+        let n = |k: &str| v[k].as_u64().and_then(|x| usize::try_from(x).ok());
+        let t = TramoPaginas { desde: n("desde")?, hasta: n("hasta")?, total: n("total")? };
+        (1 <= t.desde && t.desde <= t.hasta && t.hasta <= t.total).then_some(t)
+    }
+}
+
+/// `asdict(batch)` y, en un tramo, sus páginas: dos tramos de la misma consulta no se confunden al retomar.
+fn seleccion_con(lote: &LoteBitacoras, tramo: Option<TramoPaginas>) -> Value {
+    let mut s = lote.seleccion();
+    if let Some(t) = tramo {
+        s["paginas"] = t.a_json();
+    }
+    s
 }
 
 /// Formato de fechas del puente SITFA y de los comprobantes de descarga.
@@ -192,6 +234,7 @@ struct Sesion<'a> {
     carpeta: PathBuf,
     estado: Value,
     pendiente: usize,
+    ultimo_guardado: std::time::Instant,
     aperturas: usize,
     fallas_seguidas: usize,
     cancelar: &'a AtomicBool,
@@ -210,8 +253,12 @@ struct Sesion<'a> {
     historicos: Option<BTreeMap<String, Value>>,
     historicos_fallidos: usize,
     historico_suspendido: bool,
+    /// Tribunal de la última fila con histórico: al cambiar se reinician las fallas seguidas y la suspensión (D-02).
+    historico_tribunal: String,
     ahora: chrono::DateTime<chrono::FixedOffset>,
     historia: Option<super::historia::LectorHistoria>,
+    /// Ingresos de la consulta inicial que se leen (`Opciones::solo_ingresos`); `None`: todas las filas.
+    solo_ingresos: Option<std::sync::Arc<BTreeSet<Ingreso>>>,
     /// `emit` de `DiaryRunner`: `query`, `diary_progress` y `warning` para la interfaz (E-Q7).
     avance: Avance<'a>,
 }
@@ -219,12 +266,16 @@ struct Sesion<'a> {
 /// Canal de avance del lote de bitácoras: nombre del evento de Python y su valor.
 pub type Avance<'a> = &'a dyn Fn(&str, Value);
 
+/// Intervalo mínimo entre guardados perezosos de `bitacoras.json` para evitar reescrituras O(N²) en lotes masivos.
+const INTERVALO_CHECKPOINT: Duration = Duration::from_secs(4);
+
 impl Sesion<'_> {
-    /// `_Lectura.persistir`: escritura atómica (`bitacoras.tmp` y reemplazo); con `perezosa`, cada `CHECKPOINT_CADA`.
+    /// `_Lectura.persistir`: escritura atómica (`bitacoras.tmp` y reemplazo con reintento); con `perezosa`,
+    /// exige al menos `CHECKPOINT_CADA` filas y `INTERVALO_CHECKPOINT` entre escrituras intermedias.
     fn persistir(&mut self, perezosa: bool) -> Result<(), String> {
         if perezosa {
             self.pendiente += 1;
-            if self.pendiente < CHECKPOINT_CADA {
+            if self.pendiente < CHECKPOINT_CADA || self.ultimo_guardado.elapsed() < INTERVALO_CHECKPOINT {
                 return Ok(());
             }
             self.pendiente = 0;
@@ -251,8 +302,10 @@ impl Sesion<'_> {
         let datos = serde_json::to_vec_pretty(&self.estado).map_err(|e| e.to_string())?;
         let temporal = self.carpeta.join("bitacoras.tmp");
         std::fs::write(&temporal, datos)
-            .and_then(|_| std::fs::rename(&temporal, self.carpeta.join(MANIFIESTO)))
-            .map_err(|e| format!("No se pudo guardar el manifiesto de bitácoras: {e}"))
+            .and_then(|_| lote::renombrar_con_reintento(&temporal, &self.carpeta.join(MANIFIESTO)))
+            .map_err(|e| format!("No se pudo guardar el manifiesto de bitácoras: {e}"))?;
+        self.ultimo_guardado = std::time::Instant::now();
+        Ok(())
     }
 
     fn detener_si_cancelada(&self) -> Result<(), Detencion> {
@@ -354,13 +407,33 @@ pub fn ejecutar_con_avance(
     cancelar: &AtomicBool,
     avance: Avance<'_>,
 ) -> Result<Value, String> {
+    ejecutar_tramo(conexion, catalogo, lote_bitacoras, None, destino, opciones, cancelar, avance)
+}
+
+/// `ejecutar_con_avance` de un tramo de páginas de una sola consulta (D-01): recorre las páginas anteriores sin leer
+/// sus filas y lee solo las filas, la historia y el histórico de las páginas del tramo.
+#[allow(clippy::too_many_arguments)]
+pub fn ejecutar_tramo(
+    conexion: &dyn Conexion,
+    catalogo: &Catalogo,
+    lote_bitacoras: &LoteBitacoras,
+    tramo: Option<TramoPaginas>,
+    destino: &Path,
+    opciones: &Opciones,
+    cancelar: &AtomicBool,
+    avance: Avance<'_>,
+) -> Result<Value, String> {
+    let reloj = std::time::Instant::now();
     let plan = lote_bitacoras.plan(catalogo)?;
+    if tramo.is_some() && plan.len() != 1 {
+        return Err("Un tramo de páginas corresponde a una sola consulta.".into());
+    }
     let inicio = opciones.ahora.unwrap_or_else(|| ahora_local().fixed_offset());
     let (mut previos, mut antiguos) = (Vec::new(), BTreeMap::new());
     let carpeta = if let Some(retomar) = &opciones.retomar {
         let carpeta = retomar.canonicalize().map_err(|e| format!("No se pudo abrir el lote recuperado: {e}"))?;
         let anterior = cargar(&carpeta.join(MANIFIESTO))?;
-        if anterior["seleccion"] != lote_bitacoras.seleccion() {
+        if anterior["seleccion"] != seleccion_con(lote_bitacoras, tramo) {
             return Err("El alcance no coincide con el lote recuperado.".into());
         }
         for clave in ["registros", "anteriores_no_reenumeradas"] {
@@ -389,11 +462,12 @@ pub fn ejecutar_con_avance(
         conexion,
         carpeta: carpeta.clone(),
         estado: json!({
-            "version": 1, "tipo": "BITACORAS_LECTURA", "estado": "EN_CURSO", "seleccion": lote_bitacoras.seleccion(),
+            "version": 1, "tipo": "BITACORAS_LECTURA", "estado": "EN_CURSO", "seleccion": seleccion_con(lote_bitacoras, tramo),
             "fecha": inicio.format("%Y-%m-%dT%H:%M:%S%.6f%:z").to_string(), "consultas": [], "registros": [],
             "origen": {"version": "2.9.0", "commit": "desarrollo"},
         }),
         pendiente: 0,
+        ultimo_guardado: std::time::Instant::now(),
         aperturas: 0,
         fallas_seguidas: 0,
         cancelar,
@@ -409,6 +483,7 @@ pub fn ejecutar_con_avance(
         historicos: None,
         historicos_fallidos: 0,
         historico_suspendido: false,
+        historico_tribunal: String::new(),
         ahora: inicio,
         historia: match opciones.historia {
             Some(meses) => Some(super::historia::LectorHistoria::nuevo(
@@ -419,8 +494,12 @@ pub fn ejecutar_con_avance(
             )?),
             None => None,
         },
+        solo_ingresos: opciones.solo_ingresos.clone(),
         avance,
     };
+    if let (Some(h), Some(solo)) = (s.historia.as_mut(), opciones.solo_ingresos.as_deref()) {
+        h.solo_causas(solo);
+    }
     s.persistir(false)?;
     let mut bloqueado = false;
     let corrida = (|| -> Result<(), Detencion> {
@@ -441,7 +520,10 @@ pub fn ejecutar_con_avance(
         // La lectura anticipada pediría a SITFA filas que se van a reutilizar.
         s.rapido = config.activado && opciones.retomar.is_none() && s.ajenas.is_empty();
         if propia { s.estado["origen"]["version"] = json!(version_ext); }
-        if let Some(h) = s.historia.as_mut() { h.configurar_rapido(config, if propia { version_ext } else { "" }); }
+        if let Some(h) = s.historia.as_mut() {
+            h.configurar_rapido(config, if propia { version_ext } else { "" });
+            if let Some((ayuda, parte)) = &opciones.ayuda_historia { h.compartir(ayuda.clone(), *parte); }
+        }
         conexion.habilitar_lecturas(true);
         s.estado["extension"] = json!({"version": version["version"], "protocolos": version["protocolos"]});
         if propia { s.estado["extension"]["distribucion"] = json!(version_ext); }
@@ -457,7 +539,7 @@ pub fn ejecutar_con_avance(
         }
         for (indice, perfil) in plan.iter().enumerate() {
             (s.avance)("query", json!({"index": indice + 1, "total": plan.len(), "label": perfil.etiqueta}));
-            if !enumerar(&mut s, catalogo, perfil, lote_bitacoras.fechas)? {
+            if !enumerar(&mut s, catalogo, perfil, lote_bitacoras.fechas, tramo)? {
                 break;
             }
         }
@@ -483,6 +565,7 @@ pub fn ejecutar_con_avance(
     if let Some(h) = s.historia.as_mut() {
         h.cerrar(&estado_lote, cancelar.load(Ordering::SeqCst));
     }
+    escribir_telemetria(&s, &estado_lote, reloj.elapsed(), opciones);
     // `_cerrar`
     if s.estado["estado"] == "EN_CURSO" {
         s.estado["estado"] = json!("INCOMPLETA");
@@ -507,14 +590,14 @@ pub fn ejecutar_con_avance(
         serde_json::to_vec_pretty(&diagnostico_anonimo(&s.estado))
             .map_err(|e| e.to_string())
             .and_then(|b| std::fs::write(&temporal, b).map_err(|e| e.to_string()))
-            .and_then(|()| std::fs::rename(&temporal, &ruta).map_err(|e| e.to_string()))
+            .and_then(|()| lote::renombrar_con_reintento(&temporal, &ruta).map_err(|e| e.to_string()))
             .and_then(|()| {
                 let ruta = s.carpeta.join("diagnostico_calendarios.json");
                 let temporal = s.carpeta.join("diagnostico_calendarios.tmp");
                 serde_json::to_vec_pretty(&diagnostico_calendarios(&s.estado))
                     .map_err(|e| e.to_string())
                     .and_then(|b| std::fs::write(&temporal, b).map_err(|e| e.to_string()))
-                    .and_then(|()| std::fs::rename(&temporal, &ruta).map_err(|e| e.to_string()))
+                    .and_then(|()| lote::renombrar_con_reintento(&temporal, &ruta).map_err(|e| e.to_string()))
             })
     });
     if bloqueado {
@@ -546,6 +629,7 @@ pub fn ejecutar_con_avance(
         "detalle": detalle,
         "faltantes_por_tribunal": faltantes_por_tribunal(&registros),
         "historicos": conteo_historicos(&registros),
+        "historias": s.historia.as_ref().map_or_else(|| json!({}), super::historia::LectorHistoria::conteo_estados),
         "diagnostico_anonimo": carpeta.join("diagnostico_bitacoras.json").display().to_string(),
     });
     if let Some(r) = reutilizacion {
@@ -561,7 +645,13 @@ pub fn ejecutar_con_avance(
 }
 
 /// `enumerar_listado`: formulario, páginas del listado y lectura de cada fila. `Ok(false)` detiene el lote.
-fn enumerar(s: &mut Sesion<'_>, catalogo: &Catalogo, perfil: &Perfil, fechas: Option<(NaiveDate, NaiveDate)>) -> Result<bool, Detencion> {
+fn enumerar(
+    s: &mut Sesion<'_>,
+    catalogo: &Catalogo,
+    perfil: &Perfil,
+    fechas: Option<(NaiveDate, NaiveDate)>,
+    tramo: Option<TramoPaginas>,
+) -> Result<bool, Detencion> {
     s.detener_si_cancelada()?;
     let Alcance::Seguimiento { pestana, modalidad, reporte } = &perfil.alcance else {
         return Err(Detencion::Lote("Las bitácoras se consultan desde Seguimiento.".into()));
@@ -599,6 +689,7 @@ fn enumerar(s: &mut Sesion<'_>, catalogo: &Catalogo, perfil: &Perfil, fechas: Op
         lote::validar_fechas_formulario(&pares, fechas).map_err(Detencion::Consulta)?;
         let html = lote::cuerpo(&s.pedir("search", json!({"pairs": pares, "timeout": ESPERA_MS}))?, false)?;
         let primera = match sitfa::validar_respuesta(&html, &pares, &consulta, None)? {
+            Respuesta::SinRegistros if tramo.is_some() => return Err(Detencion::Consulta(LISTADO_CAMBIO.into())),
             Respuesta::SinRegistros => {
                 s.estado["consultas"][q]["estado"] = json!("SIN_REGISTROS");
                 s.persistir(false)?;
@@ -609,9 +700,17 @@ fn enumerar(s: &mut Sesion<'_>, catalogo: &Catalogo, perfil: &Perfil, fechas: Op
         if primera.actual != 1 {
             return Err(Detencion::Consulta("La consulta no comenzó en la primera página.".into()));
         }
+        // D-01: el tramo se planificó con las páginas de la Fase 1; con otro total las filas cambiaron de página.
+        if let Some(t) = tramo {
+            if primera.total != t.total {
+                return Err(Detencion::Consulta(format!("{LISTADO_CAMBIO} (tenía {} páginas y ahora {}).", t.total, primera.total)));
+            }
+            s.estado["consultas"][q]["tramo"] = t.a_json();
+        }
+        let (leer_desde, leer_hasta) = tramo.map_or((1, primera.total), |t| (t.desde, t.hasta));
         let mut vistos = BTreeSet::new();
         let (mut actuales, mut pagina, mut cuerpo_html) = (pares.clone(), primera.clone(), html);
-        for numero in 1..=primera.total {
+        for numero in 1..=leer_hasta {
             s.detener_si_cancelada()?;
             if numero > 1 {
                 actuales = sitfa::siguiente_consulta(&actuales, &consulta, &pagina, numero)?;
@@ -624,6 +723,10 @@ fn enumerar(s: &mut Sesion<'_>, catalogo: &Catalogo, perfil: &Perfil, fechas: Op
                         ))
                     }
                 };
+            }
+            if numero < leer_desde {
+                // Página de otro tramo: solo se recorre para llegar a las propias.
+                continue;
             }
             let seleccion = vinculos::Seleccion {
                 tribunal: perfil.tribunal.clone(),
@@ -640,13 +743,28 @@ fn enumerar(s: &mut Sesion<'_>, catalogo: &Catalogo, perfil: &Perfil, fechas: Op
             if control != pagina.registros {
                 return Err(Detencion::Consulta("El control de filas no coincide con el listado validado.".into()));
             }
+            // Filas de ingresos de la consulta inicial; las de otro ingreso verificado no se leen y quedan contadas en la
+            // consulta. Una fila sin vínculo verificado sigue su camino (SIN_VINCULO, sin lectura): su ingreso no se sabe.
+            let propias: Vec<bool> = filas.iter().map(|v| s.solo_ingresos.as_ref().is_none_or(|solo| {
+                !v.bitacora_verificada || v.causa.is_empty() || v.ingreso.is_empty()
+                    || solo.contains(&(perfil.tribunal.clone(), v.causa.clone(), v.ingreso.clone()))
+            })).collect();
+            let ajenas = propias.iter().filter(|p| !**p).count() as u64;
+            if ajenas > 0 {
+                let previas = s.estado["consultas"][q]["fuera_de_seleccion"].as_u64().unwrap_or(0);
+                s.estado["consultas"][q]["fuera_de_seleccion"] = json!(previas + ajenas);
+            }
             for (pos, v) in filas.iter().enumerate() {
+                if !propias[pos] {
+                    continue;
+                }
                 let mut siguientes = Vec::new();
                 if s.rapido {
                     let mut comprobadas = BTreeSet::new();
                     comprobadas.insert((perfil.tribunal.clone(), v.causa.clone(), v.ingreso.clone()));
                     // No cruzar páginas, vínculos dudosos ni duplicados; el contexto DOM sigue siendo el mismo.
-                    for proxima in filas[pos + 1..].iter().take(3) {
+                    let proximas = filas[pos + 1..].iter().zip(&propias[pos + 1..]).filter(|(_, p)| **p).map(|(f, _)| f);
+                    for proxima in proximas.take(3) {
                         if proxima.tribunal != perfil.tribunal || !proxima.bitacora_verificada || proxima.causa.is_empty() || proxima.ingreso.is_empty()
                             || vistos.contains(&(perfil.tribunal.clone(), proxima.causa.clone(), proxima.ingreso.clone()))
                             || !comprobadas.insert((perfil.tribunal.clone(), proxima.causa.clone(), proxima.ingreso.clone())) { break; }
@@ -660,7 +778,7 @@ fn enumerar(s: &mut Sesion<'_>, catalogo: &Catalogo, perfil: &Perfil, fechas: Op
             let (conexion, cancelar) = (s.conexion, s.cancelar);
             let tribunal_nombre = s.estado["consultas"][q]["tribunal_nombre"].as_str().unwrap_or("").to_string();
             if let Some(h) = s.historia.as_mut() {
-                h.pagina(conexion, cancelar, &perfil.tribunal, pestana, modalidad, &tribunal_nombre, numero, &cuerpo_html);
+                h.pagina(conexion, cancelar, &perfil.tribunal, pestana, modalidad, &tribunal_nombre, numero, &cuerpo_html, &json!(actuales));
             }
             s.estado["consultas"][q]["paginas"] = json!(numero);
             s.persistir(false)?;
@@ -684,6 +802,10 @@ fn enumerar(s: &mut Sesion<'_>, catalogo: &Catalogo, perfil: &Perfil, fechas: Op
         }
     }
 }
+
+/// D-01: el listado de un tramo ya no tiene las páginas con que se planificó el reparto.
+pub const LISTADO_CAMBIO: &str =
+    "El listado cambió desde la consulta inicial del paquete; este tramo no se leyó para no perder ni repetir filas. Crea un paquete nuevo";
 
 /// `leer_bitacora`: identidad, lectura de la bitácora de la fila y pausa.
 #[allow(clippy::too_many_arguments)]
@@ -842,6 +964,43 @@ fn estructura_reutilizable(r: &Value) -> bool {
 }
 
 /// `carpetas_previas`: carpetas «Bitacoras *» (y «*/respaldo/Bitacoras *») del destino, más recientes primero.
+/// Telemetría anónima de una sesión (una parte del reparto): duración, conteos por estado y contadores de lectura
+/// de la pausa adaptativa. Sin RIT, RUT ni nombres. Nunca detiene el lote: si no se puede escribir, se omite.
+pub const TELEMETRIA_LECTURAS: &str = "telemetria_lecturas.json";
+
+fn escribir_telemetria(s: &Sesion<'_>, estado: &str, duracion: Duration, opciones: &Opciones) {
+    let registros = s.estado["registros"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let contar = |f: &dyn Fn(&Value) -> &Value| {
+        let mut m = BTreeMap::<String, u64>::new();
+        for r in registros {
+            if let Some(e) = f(r).as_str() {
+                *m.entry(e.to_string()).or_default() += 1;
+            }
+        }
+        json!(m)
+    };
+    let rapido = opciones.rapido.limitado();
+    let datos = json!({
+        "version": 1,
+        "estado": estado,
+        "duracion_s": (duracion.as_secs_f64() * 10.0).round() / 10.0,
+        "consultas": s.estado["consultas"].as_array().map_or(0, Vec::len),
+        "registros": registros.len(),
+        "filas_fuera_de_seleccion": s.estado["consultas"].as_array().into_iter().flatten()
+            .filter_map(|c| c["fuera_de_seleccion"].as_u64()).sum::<u64>(),
+        "registros_por_estado": contar(&|r| &r["estado"]),
+        "calendarios_por_estado": contar(&|r| &r["calendario_lectura"]["estado"]),
+        "historicos_por_estado": contar(&|r| &r["historico_lectura"]["estado"]),
+        "reutilizadas": registros.iter().filter(|r| r["reutilizada"] == true).count(),
+        "modo_rapido": {"activado": rapido.activado, "en_uso": s.rapido, "pausa_ms": rapido.pausa_ms, "concurrencia": rapido.concurrencia},
+        "lecturas_bitacoras_calendario_historico": s.control_pausa.get().estadistica().a_json(),
+        "lecturas_historia": s.historia.as_ref().map(super::historia::LectorHistoria::estadistica_lecturas),
+    });
+    if let Ok(texto) = serde_json::to_vec_pretty(&datos) {
+        let _ = std::fs::write(s.carpeta.join(TELEMETRIA_LECTURAS), texto);
+    }
+}
+
 pub fn carpetas_previas(base: &Path, actual: Option<&Path>) -> Vec<PathBuf> {
     let Ok(raiz) = base.canonicalize() else { return Vec::new() };
     let actual = actual.and_then(|a| a.canonicalize().ok());
@@ -1110,10 +1269,70 @@ pub fn diagnostico_calendarios(datos: &Value) -> Value {
         codigo_calendario(texto).to_string()
     }));
     let historicos = contar(&mut registros.iter().filter(|r| r["historico_lectura"].is_object()).map(|r| estado_lectura(&r["historico_lectura"]["estado"])));
+    // Decisión 3A: filas apartadas de calendarios leídos (solo el código cerrado, nunca la fila ni sus fechas).
+    let filas_apartadas = contar(&mut registros.iter().flat_map(|r| r["calendario_lectura"]["advertencias"].as_array().cloned().unwrap_or_default())
+        .map(|a| if a["codigo"] == lecturas::CAL_FILA_ESTADO_FECHA { lecturas::CAL_FILA_ESTADO_FECHA } else { "CAL_OTRA" }.to_string()));
     json!({
         "tipo": "CALENDARIOS_DIAGNOSTICO_ANONIMO", "version": 1, "registros": registros.len(), "calendarios": calendarios,
-        "errores_calendario": errores_calendario, "historicos": historicos, "contiene_identificadores_personales": false,
+        "errores_calendario": errores_calendario, "filas_apartadas": filas_apartadas, "historicos": historicos,
+        "contiene_identificadores_personales": false,
     })
+}
+
+/// D-02: esperas antes del primer y segundo reintento de una lectura de histórico o calendario con falla transitoria.
+pub(super) const ESPERAS_REINTENTO: [Duration; 2] = [Duration::from_millis(600), Duration::from_millis(1800)];
+
+/// Código cerrado de la extensión o del puente: desde su texto fijo (puente real) o el código literal.
+fn codigo_extension(error: &str) -> Option<&'static str> {
+    super::codigo_de_error(error).or_else(|| {
+        let literal = error.trim();
+        super::mensaje_codigo(literal).and_then(super::codigo_de_error)
+    })
+}
+
+/// D-02: falla de red, plazo o pestaña que vale la pena reintentar en la misma ventana de lectura.
+fn transitoria(error: &str) -> bool {
+    matches!(
+        codigo_extension(error),
+        Some("HISTORICO_TIMEOUT" | "HISTORICO_NETWORK" | "CALENDAR_TIMEOUT" | "CALENDAR_NETWORK" | "LOCAL_TIMEOUT"
+            | "LOCAL_SIN_RESPUESTA" | "SITFA_TIMEOUT" | "SITFA_HTTP" | "TAB_DISCARDED")
+    ) || lote::es_error_transitorio(error)
+}
+
+/// D-02: código real de una falla del Ingreso Histórico. Lo que no viene de la extensión (respaldo local, respuesta
+/// que no coincide) conserva los códigos de Flow Python.
+pub(super) fn codigo_historico(error: &str) -> &'static str {
+    match codigo_extension(error) {
+        Some(c @ ("HISTORICO_RESPONSE" | "HISTORICO_LINK" | "HISTORICO_NETWORK" | "HISTORICO_TIMEOUT"
+            | "HISTORICO_IDENTITY" | "HISTORICO_CONTEXT")) => c,
+        Some("LOCAL_TIMEOUT" | "SITFA_TIMEOUT") => "HISTORICO_TIMEOUT",
+        Some("LOCAL_SIN_RESPUESTA" | "LOCAL_CERRADA" | "LOCAL_SIN_CONEXION" | "SITFA_HTTP" | "TAB_DISCARDED" | "TAB_MISSING"
+            | "TAB_NOT_SITFA" | "SITE_ACCESS") => "HISTORICO_NETWORK",
+        _ if error == "HISTORICO_RESPONSE" => "HISTORICO_RESPONSE",
+        _ if error.contains("La extensión no respondió a tiempo") => "HISTORICO_TIMEOUT",
+        _ if error.contains("No se pudo recibir la respuesta completa de la extensión") => "HISTORICO_NETWORK",
+        _ => "HISTORICO_RESPALDO_INVALIDO",
+    }
+}
+
+/// D-02: pide una ventana de lectura con hasta dos reintentos ante fallas transitorias (600 ms y 1.800 ms, cancelables).
+fn pedir_con_reintentos(s: &mut Sesion<'_>, comando: &str, payload: Value) -> Result<Value, Detencion> {
+    let mut intento = 0;
+    loop {
+        match s.pedir(comando, payload.clone()) {
+            Ok(r) => return Ok(r),
+            Err(e) if intento < ESPERAS_REINTENTO.len() && transitoria(&e) => {
+                let fin = std::time::Instant::now() + ESPERAS_REINTENTO[intento];
+                while std::time::Instant::now() < fin && !s.cancelar.load(Ordering::SeqCst) {
+                    std::thread::sleep((fin - std::time::Instant::now()).min(Duration::from_millis(20)));
+                }
+                s.detener_si_cancelada()?;
+                intento += 1;
+                s.aperturas += 1;
+            }
+            Err(e) => return Err(Detencion::Consulta(e)),
+        }
+    }
 }
 
 /// `persona_por_rut`: clave de persona cuando la fila no trae `SITFA_PERSONA_RUS`. Es una huella, no el RUT.
@@ -1127,6 +1346,13 @@ fn leer_historico(s: &mut Sesion<'_>, i: usize) -> Result<bool, Detencion> {
     static RUT: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"^[0-9]{6,9}[0-9K]$").unwrap());
     let r = s.estado["registros"][i].clone();
+    // D-02: un tribunal con fallas puntuales no suspende el histórico de los tribunales siguientes.
+    let tribunal = r["tribunal_codigo"].as_str().map_or_else(|| r["tribunal_codigo"].to_string(), str::to_string);
+    if tribunal != s.historico_tribunal {
+        s.historico_tribunal = tribunal;
+        s.historicos_fallidos = 0;
+        s.historico_suspendido = false;
+    }
     let rut = lecturas::rut_canonico(r["rut"].as_str().unwrap_or(""));
     if !RUT.is_match(&rut) {
         s.estado["registros"][i]["historico_lectura"] = json!({"estado": "FALLIDA", "error": "HISTORICO_RUT"});
@@ -1188,7 +1414,7 @@ fn leer_historico(s: &mut Sesion<'_>, i: usize) -> Result<bool, Detencion> {
             s.aperturas += 1;
             abierto = true;
             let params = json!({"tribunal": persona["tribunal"], "rut": rut});
-            let respuesta = s.pedir("historico_open", json!({"params": params, "timeout": ESPERA_MS}))?;
+            let respuesta = pedir_con_reintentos(s, "historico_open", json!({"params": params, "timeout": ESPERA_MS}))?;
             let datos = lote::cuerpo(&respuesta, false)?;
             if datos.len() > super::historico::MAX_BYTES
                 || respuesta["digest"].as_str() != Some(sha256(&datos).as_str())
@@ -1210,9 +1436,9 @@ fn leer_historico(s: &mut Sesion<'_>, i: usize) -> Result<bool, Detencion> {
         Ok(e) => e,
         Err(Detencion::Lote(e)) => return Err(Detencion::Lote(e)),
         Err(Detencion::Consulta(e)) => {
-            // El puente de Rust no trae el `code` de la extensión: «HISTORICO_RESPONSE» o respaldo inválido, como Python
-            // con una excepción sin código.
-            let codigo = if e == "HISTORICO_RESPONSE" { e } else { "HISTORICO_RESPALDO_INVALIDO".to_string() };
+            // D-02 (diferencia declarada con Flow Python, que anota «HISTORICO_RESPALDO_INVALIDO» para toda excepción
+            // sin código): se conserva el código real de la extensión (plazo, red, enlace, identidad).
+            let codigo = codigo_historico(&e);
             let mut entrada = base.clone();
             entrada["estado"] = json!("FALLIDA");
             entrada["error"] = json!(codigo);
@@ -1235,7 +1461,9 @@ fn leer_historico(s: &mut Sesion<'_>, i: usize) -> Result<bool, Detencion> {
         } else {
             s.historicos_fallidos = 0;
         }
-        if let Some(h) = s.historicos.as_mut() {
+        // D-02: una falla transitoria no se recuerda; si la persona reaparece en otra fila, se vuelve a leer.
+        let transitoria = entrada["estado"] == "FALLIDA" && matches!(entrada["error"].as_str(), Some("HISTORICO_TIMEOUT" | "HISTORICO_NETWORK"));
+        if let Some(h) = s.historicos.as_mut().filter(|_| !transitoria) {
             h.insert(huella, entrada);
         }
     }
@@ -1266,6 +1494,9 @@ fn reutilizar_calendario(s: &mut Sesion<'_>, i: usize, args: &Value) -> bool {
     lectura["sha256"] = anterior["sha256"].clone();
     lectura["capturada"] = json!(anterior["capturada"].as_str().unwrap_or(""));
     lectura["proyecciones"] = leido["proyecciones"].clone();
+    if leido["advertencias"].is_array() {
+        lectura["advertencias"] = leido["advertencias"].clone();
+    }
     lectura["reutilizada"] = json!(true);
     true
 }
@@ -1294,8 +1525,13 @@ fn leer_calendario(s: &mut Sesion<'_>, i: usize, pausar: bool) -> Result<bool, D
     }
     s.aperturas += 1;
     let clave = s.estado["registros"][i]["clave"].as_str().unwrap_or("").to_string();
+    let pedida = match pedir_con_reintentos(s, "calendar_open", json!({"args": args, "timeout": ESPERA_MS})) {
+        Err(Detencion::Lote(e)) => return Err(Detencion::Lote(e)),
+        Err(Detencion::Consulta(e)) => Err(e),
+        Ok(r) => Ok(r),
+    };
     let lectura = (|| -> Result<Value, String> {
-        let respuesta = s.pedir("calendar_open", json!({"args": args, "timeout": ESPERA_MS}))?;
+        let respuesta = pedida?;
         let datos = lote::cuerpo(&respuesta, false)?;
         let huella = sha256(&datos);
         if datos.len() > 8 * 1024 * 1024 || respuesta["digest"].as_str() != Some(huella.as_str()) || respuesta["args"] != args {
@@ -1318,7 +1554,12 @@ fn leer_calendario(s: &mut Sesion<'_>, i: usize, pausar: bool) -> Result<bool, D
         } else {
             lote::guardar_exclusivo(&ruta, &datos)?;
         }
-        Ok(json!({"archivo": nombre, "sha256": huella, "capturada": capturada, "proyecciones": leido["proyecciones"]}))
+        let mut v = json!({"archivo": nombre, "sha256": huella, "capturada": capturada, "proyecciones": leido["proyecciones"]});
+        // Decisión 3A: filas apartadas por estado y fecha incoherentes; el resto del calendario queda LEIDA.
+        if leido["advertencias"].is_array() {
+            v["advertencias"] = leido["advertencias"].clone();
+        }
+        Ok(v)
     })();
     let destino = &mut s.estado["registros"][i]["calendario_lectura"];
     match lectura {
@@ -1410,13 +1651,15 @@ mod tests {
         let datos = json!({"estado": "COMPLETA", "consultas": [], "registros": [
             {"estado": "LEIDA", "calendario": [1], "historico_lectura": {"estado": "LEIDA"},
              "calendario_lectura": {"estado": "FALLIDA", "error": "El calendario contiene una fecha ilegible en «Fecha Informe» (forma «- x -»)."}},
-            {"estado": "LEIDA", "calendario": [1], "calendario_lectura": {"estado": "LEIDA"}},
+            {"estado": "LEIDA", "calendario": [1], "calendario_lectura": {"estado": "LEIDA",
+             "advertencias": [{"codigo": "CAL_FILA_ESTADO_FECHA", "fila": 2, "estado": "ENVIADO"}]}},
             {"estado": "LEIDA", "calendario": [1], "calendario_lectura": {"estado": "PENDIENTE", "error": "Pendiente: se alcanzó el máximo de lecturas del lote."}},
             {"estado": "LEIDA", "calendario": [1]},
             {"estado": "LEIDA"}]});
         let d = diagnostico_calendarios(&datos);
         assert_eq!(d["calendarios"], json!({"FALLIDA": 1, "LEIDA": 1, "NO_INTENTADO": 1, "PENDIENTE": 1}));
         assert_eq!(d["errores_calendario"], json!({"CAL_FECHA_ILEGIBLE": 1, "CAL_TOPE": 1}));
+        assert_eq!(d["filas_apartadas"], json!({"CAL_FILA_ESTADO_FECHA": 1}));
         assert_eq!(d["historicos"], json!({"LEIDA": 1}));
         assert!(!d.to_string().contains("Fecha Informe"));
     }
@@ -1439,6 +1682,29 @@ mod tests {
                 Some(r) => Ok(r.clone()),
                 None => Err(paso["error"].as_str().unwrap_or("error del puente").to_string()),
             }
+        }
+    }
+
+    /// Guion de Python más las ventanas de histórico que Flow Rust abre de más por una diferencia declarada
+    /// (D-02, reinicio de fallas por tribunal): responde con la última ventana del guion y la deja aparte.
+    struct GuionConExtras {
+        guion: Guion,
+        extras: RefCell<Vec<Value>>,
+    }
+
+    impl Conexion for GuionConExtras {
+        fn llamar(&self, comando: &str, payload: Value, plazo: Duration) -> Result<Value, String> {
+            let n = self.guion.pedidos.borrow().len();
+            if comando == "historico_open" && self.guion.pasos.get(n).is_some_and(|p| p["comando"] != "historico_open") {
+                let plantilla = self.guion.pasos[..n].iter().rev()
+                    .find(|p| p["comando"] == "historico_open" && p.get("respuesta").is_some())
+                    .ok_or("histórico extra sin una ventana previa en el guion")?;
+                let mut respuesta = plantilla["respuesta"].clone();
+                respuesta["params"] = payload["params"].clone();
+                self.extras.borrow_mut().push(payload);
+                return Ok(respuesta);
+            }
+            self.guion.llamar(comando, payload, plazo)
         }
     }
 
@@ -1522,7 +1788,13 @@ mod tests {
     fn contrastar_paquete(e: &Value, destino: &Path, carpeta: &Path, registros: &Value) {
         use super::super::paquete;
 
-        let esperado = &e["paquete"];
+        let mut esperado = e["paquete"].clone();
+        if e["escenario"] == "cal_enviado_guiones" {
+            // Decisión 3A: la fila incoherente se aparta con su propio código y el resto del calendario va al paquete.
+            assert_eq!(esperado["incidencias"], json!(["CALENDARIO_FALLIDO"]));
+            esperado["incidencias"] = json!([lecturas::CAL_FILA_ESTADO_FECHA]);
+        }
+        let esperado = &esperado;
         let listados = destino.join("listados");
         std::fs::create_dir(&listados).unwrap();
         for (nombre, datos) in esperado["archivos"].as_object().unwrap() {
@@ -1541,7 +1813,7 @@ mod tests {
         assert_eq!(diferencia_paquete(&captura, esperado), None, "{caso}");
         let (calendario, codigo) = match caso {
             "cal_pendiente_guiones" => ("LEIDA", None),
-            "cal_enviado_guiones" => ("FALLIDA", Some("CAL_ESTADO_FECHA")),
+            "cal_enviado_guiones" => ("LEIDA", Some(lecturas::CAL_FILA_ESTADO_FECHA)),
             "cal_proyeccion_guiones" => ("FALLIDA", Some("CAL_FECHA_PROYECCION")),
             "cal_estado_desconocido" => ("FALLIDA", Some("CAL_ESTADO")),
             "historico_no_verificado" => ("", Some("HISTORICO_NO_VERIFICADA")),
@@ -1607,8 +1879,8 @@ mod tests {
             let mut s = Sesion { conexion: &guion, carpeta: carpeta.clone(), estado: json!({"registros":caso["manifiesto"]["registros"]}), pendiente: 0,
                 aperturas: 0, fallas_seguidas: 0, cancelar: &cancelar, control_pausa: Cell::new(PausaAdaptativa::nueva(Duration::ZERO, Rapido::default())), rapido,
                 prefetched: VecDeque::new(), previos: Vec::new(), antiguos: BTreeMap::new(), ajenas: BTreeMap::new(), base_ajenas: PathBuf::new(), calendarios: false, historico: false,
-                historicos: None, historicos_fallidos: 0, historico_suspendido: false, ahora: chrono::DateTime::parse_from_rfc3339(caso["ahora"].as_str().unwrap()).unwrap(), historia: None,
-                avance: &|_, _| {} };
+                historicos: None, historicos_fallidos: 0, historico_suspendido: false, historico_tribunal: String::new(), ahora: chrono::DateTime::parse_from_rfc3339(caso["ahora"].as_str().unwrap()).unwrap(), historia: None,
+                solo_ingresos: None, avance: &|_, _| {}, ultimo_guardado: std::time::Instant::now() };
             assert!(abrir(&mut s, 0, &params[0], &params[1..]).is_ok());
             if rapido { assert_eq!(s.prefetched.len(), 1); assert_eq!(guion.pedidos.borrow().len(), 2); }
             assert!(abrir(&mut s, 1, &params[1], &[]).is_ok());
@@ -1797,15 +2069,18 @@ mod tests {
         let datos: Value = serde_json::from_str(include_str!("../../tests/datos/bitacoras.json")).unwrap();
         let catalogo: Catalogo = serde_json::from_value(datos["catalogo"].clone()).unwrap();
         let (mut iguales, mut fallos) = (0usize, Vec::new());
-        let mut fechas_ingreso_sis = 0usize;
         let mut avances: Vec<(String, usize, usize, usize)> = Vec::new();
+        let mut declaradas: Vec<String> = Vec::new();
         let escenarios = datos["escenarios"].as_array().unwrap();
         for e in escenarios {
             let nombre = e["escenario"].as_str().unwrap();
 
             let lista = |k: &str| -> Vec<String> { serde_json::from_value(e["lote"][k].clone()).unwrap() };
             let lote = LoteBitacoras { tribunales: lista("tribunales"), modalidades: lista("modalidades"), pestanas: lista("pestanas"), fechas: None };
-            let guion = Guion { pasos: e["guion"].as_array().unwrap().clone(), pedidos: RefCell::default() };
+            let guion = GuionConExtras {
+                guion: Guion { pasos: e["guion"].as_array().unwrap().clone(), pedidos: RefCell::default() },
+                extras: RefCell::default(),
+            };
             let destino = std::env::temp_dir().join(format!("flow-eq4-{}-{nombre}", std::process::id()));
             let _ = std::fs::remove_dir_all(&destino);
             std::fs::create_dir_all(&destino).unwrap();
@@ -1847,10 +2122,20 @@ mod tests {
             }
             let mut manifiesto: Value = serde_json::from_slice(&std::fs::read(carpeta.join(MANIFIESTO)).unwrap()).unwrap();
             manifiesto["fecha"] = json!("<FECHA>");
+            let mut resultado = resultado;
+            let mut obtenidas = instantaneas(&carpeta);
+            let registros_rust = manifiesto["registros"].clone();
+            let mut historicos_rust = historicos(&carpeta);
+            let extras = guion.extras.borrow().clone();
+            if declarar_diferencia(e, &mut manifiesto, &mut resultado, &mut obtenidas, &mut historicos_rust, &extras) {
+                declaradas.push(nombre.to_string());
+            } else if !extras.is_empty() {
+                fallos.push(format!("{nombre}: Rust abrió {} históricos fuera del guion de Python", extras.len()));
+            }
             // Diferencia declarada: Flow Rust resume en el manifiesto lo reutilizado de otros lotes.
             manifiesto.as_object_mut().unwrap().remove("reutilizacion");
             let mut diferencias = Vec::new();
-            let pedidos = guion.pedidos.borrow();
+            let pedidos = guion.guion.pedidos.borrow();
             let esperados = e["guion"].as_array().unwrap();
             if pedidos.len() != esperados.len() {
                 diferencias.push(format!("órdenes: Rust {} / Python {}", pedidos.len(), esperados.len()));
@@ -1866,8 +2151,8 @@ mod tests {
                 }
             }
             let esperadas: BTreeMap<String, String> = serde_json::from_value(e["instantaneas"].clone()).unwrap();
-            if instantaneas(&carpeta) != esperadas {
-                diferencias.push(format!("instantáneas: Rust {:?} / Python {esperadas:?}", instantaneas(&carpeta)));
+            if obtenidas != esperadas {
+                diferencias.push(format!("instantáneas: Rust {obtenidas:?} / Python {esperadas:?}"));
             }
             let diagnostico: Value =
                 serde_json::from_slice(&std::fs::read(carpeta.join("diagnostico_bitacoras.json")).unwrap()).unwrap();
@@ -1881,17 +2166,7 @@ mod tests {
                 }
             }
             if let Some(esperado) = e.get("historicos") {
-                let mut obtenido = historicos(&carpeta);
-                // Diferencia declarada (decisión 6, 18-dic-2026): Flow Rust conserva «Fecha Ingreso» de SIS en cada fila.
-                if let Some(capturas) =
-                    obtenido.get_mut("historico.json").and_then(|h| h.get_mut("capturas")).and_then(Value::as_object_mut)
-                {
-                    for fila in capturas.values_mut().filter_map(|c| c["filas"].as_array_mut()).flatten() {
-                        if fila.as_object_mut().and_then(|f| f.remove("fecha_ingreso")).is_some() {
-                            fechas_ingreso_sis += 1;
-                        }
-                    }
-                }
+                let obtenido = historicos_rust;
                 if &obtenido != esperado {
                     diferencias.push(format!("histórico:\n    Rust   {obtenido}\n    Python {esperado}"));
                 }
@@ -1902,7 +2177,7 @@ mod tests {
                 }
             }
             if e.get("paquete").is_some() {
-                contrastar_paquete(e, &destino, &carpeta, &manifiesto["registros"]);
+                contrastar_paquete(e, &destino, &carpeta, &registros_rust);
             }
             let _ = std::fs::remove_dir_all(&destino);
             if diferencias.is_empty() {
@@ -1921,10 +2196,253 @@ mod tests {
         assert!(distintos.is_empty(), "el avance por fila no cubre cada registro");
         assert!(avances.iter().all(|(_, _, _, consultas)| *consultas > 0), "falta el evento de consulta");
         assert_eq!(escenarios.len(), 21, "el fixture cambió de tamaño: regenerar y revisar");
-        println!("FECHA_INGRESO_SIS: {fechas_ingreso_sis} filas del histórico con «Fecha Ingreso»");
-        assert!(fechas_ingreso_sis >= 4, "el histórico perdió «Fecha Ingreso» de SIS");
         assert_eq!(escenarios.iter().filter(|e| e.get("paquete").is_some()).count(), 5);
+        println!("DECLARADAS: {declaradas:?}");
+        assert_eq!(declaradas, DECLARADAS, "cada diferencia declarada con Flow Python debe ejercerse en su escenario");
         assert!(fallos.is_empty(), "{} escenarios difieren de Flow Python", fallos.len());
+    }
+
+    /// Corre un escenario del oráculo con otro guion; devuelve resultado, manifiesto y órdenes pedidas.
+    fn correr_con_guion(e: &Value, pasos: Vec<Value>, etiqueta: &str) -> (Value, Value, Vec<Value>) {
+        let datos: Value = serde_json::from_str(include_str!("../../tests/datos/bitacoras.json")).unwrap();
+        let catalogo: Catalogo = serde_json::from_value(datos["catalogo"].clone()).unwrap();
+        let lista = |k: &str| -> Vec<String> { serde_json::from_value(e["lote"][k].clone()).unwrap() };
+        let lote = LoteBitacoras { tribunales: lista("tribunales"), modalidades: lista("modalidades"), pestanas: lista("pestanas"), fechas: None };
+        let guion = Guion { pasos, pedidos: RefCell::default() };
+        let destino = std::env::temp_dir().join(format!("flow-c3-{}-{etiqueta}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&destino);
+        std::fs::create_dir_all(&destino).unwrap();
+        let opciones = Opciones {
+            ahora: Some(chrono::DateTime::parse_from_rfc3339(e["ahora"].as_str().unwrap()).unwrap()),
+            calendarios: e["calendarios"] == true,
+            historico: e["historico"] == true,
+            ..Default::default()
+        };
+        let r = ejecutar_con_avance(&guion, &catalogo, &lote, &destino, &opciones, &AtomicBool::new(false), &|_, _| {}).unwrap();
+        let m: Value = serde_json::from_slice(&std::fs::read(r["manifest"].as_str().unwrap()).unwrap()).unwrap();
+        let _ = std::fs::remove_dir_all(&destino);
+        (r, m, guion.pedidos.into_inner())
+    }
+
+    /// C3 · D-02: el Ingreso Histórico se reintenta ante fallas transitorias (código literal o texto del puente), una
+    /// falla transitoria agotada no se recuerda (la fila siguiente de la persona vuelve a pedirla) y el calendario
+    /// también se reintenta.
+    #[test]
+    fn historico_y_calendario_reintentan_fallas_transitorias_sin_recordarlas() {
+        let datos: Value = serde_json::from_str(include_str!("../../tests/datos/bitacoras.json")).unwrap();
+        let escenario = |n: &str| datos["escenarios"].as_array().unwrap().iter().find(|e| e["escenario"] == n).unwrap().clone();
+        let e = escenario("historico");
+        let pasos = e["guion"].as_array().unwrap().clone();
+        let k = pasos.iter().position(|p| p["comando"] == "historico_open").unwrap();
+        assert_eq!(pasos[k + 1]["comando"], "search");
+        assert_eq!(pasos[k + 2]["comando"], "diary_open");
+        let falla = |error: &str| json!({"comando": "historico_open", "error": error});
+        let texto_puente = super::super::mensaje_codigo("LOCAL_TIMEOUT").unwrap();
+        let abiertos = |pedidos: &[Value]| pedidos.iter().filter(|p| p["comando"] == "historico_open").count();
+
+        // Dos fallas transitorias y luego la ventana: misma lectura que sin fallas, tres pedidos.
+        let mut con_reintento = pasos[..k].to_vec();
+        con_reintento.extend([falla("HISTORICO_TIMEOUT"), falla(texto_puente)]);
+        con_reintento.extend(pasos[k..].iter().cloned());
+        let (r, m, pedidos) = correr_con_guion(&e, con_reintento, "reintento");
+        assert_eq!(abiertos(&pedidos), 3);
+        assert_eq!(r["historicos"], json!({"LEIDA": 4}));
+        assert_eq!(m["registros"], e["manifiesto"]["registros"]);
+
+        // Tres fallas transitorias: la fila 1 queda FALLIDA con el código real y la fila 2 (misma persona) la vuelve a pedir.
+        let mut agotado = pasos[..k].to_vec();
+        agotado.extend([falla("HISTORICO_NETWORK"), falla("HISTORICO_NETWORK"), falla("HISTORICO_NETWORK")]);
+        agotado.extend([pasos[k + 1].clone(), pasos[k + 2].clone(), pasos[k].clone()]);
+        agotado.extend(pasos[k + 3..].iter().cloned());
+        let (r, m, pedidos) = correr_con_guion(&e, agotado, "agotado");
+        assert_eq!(abiertos(&pedidos), 4, "tres intentos de la fila 1 y uno nuevo en la fila 2");
+        assert_eq!(m["registros"][0]["historico_lectura"]["error"], "HISTORICO_NETWORK");
+        assert_eq!(m["registros"][1]["historico_lectura"]["estado"], "LEIDA");
+        assert_eq!(r["historicos"], json!({"FALLIDA": 1, "LEIDA": 3}));
+
+        // Una falla que no es transitoria (enlace) no se reintenta.
+        let mut enlace = pasos[..k].to_vec();
+        enlace.push(falla("HISTORICO_LINK"));
+        enlace.extend(pasos[k + 1..].iter().cloned());
+        let (_, m, pedidos) = correr_con_guion(&e, enlace, "enlace");
+        assert_eq!(abiertos(&pedidos), 1);
+        assert!(m["registros"].as_array().unwrap().iter().all(|r| r["historico_lectura"]["error"] == "HISTORICO_LINK"));
+
+        // Calendario: una falla de red y luego la ventana.
+        let e = escenario("calendario");
+        let pasos = e["guion"].as_array().unwrap().clone();
+        let k = pasos.iter().position(|p| p["comando"] == "calendar_open").unwrap();
+        let mut calendario = pasos[..k].to_vec();
+        calendario.push(json!({"comando": "calendar_open", "error": "CALENDAR_NETWORK"}));
+        calendario.extend(pasos[k..].iter().cloned());
+        let (r, m, pedidos) = correr_con_guion(&e, calendario, "calendario");
+        assert_eq!(pedidos.iter().filter(|p| p["comando"] == "calendar_open").count(), pasos.iter().filter(|p| p["comando"] == "calendar_open").count() + 1);
+        assert_eq!(r["calendarios_fallidos"], 0);
+        assert_eq!(m["registros"], e["manifiesto"]["registros"]);
+    }
+
+    /// C3 · D-03 y D-07: una fila sin RUT utilizable (`HISTORICO_RUT`) no deja pendiente el respaldo del histórico y
+    /// queda como incidencia informativa `HISTORICO_SIN_RUT`; una lectura realmente pendiente (`HISTORICO_TOPE`) sí lo
+    /// deja. Un `historico.json` inválido de otra parte del reparto se informa con su número y sus tribunales.
+    #[test]
+    fn historico_sin_rut_no_deja_pendiente_y_parte_invalida_se_informa() {
+        use super::super::paquete;
+        let datos: Value = serde_json::from_str(include_str!("../../tests/datos/bitacoras.json")).unwrap();
+        let escenario = |n: &str| datos["escenarios"].as_array().unwrap().iter().find(|e| e["escenario"] == n).unwrap().clone();
+        let e = escenario("historico");
+        let catalogo: Catalogo = serde_json::from_value(datos["catalogo"].clone()).unwrap();
+        let lista = |k: &str| -> Vec<String> { serde_json::from_value(e["lote"][k].clone()).unwrap() };
+        let lote = LoteBitacoras { tribunales: lista("tribunales"), modalidades: lista("modalidades"), pestanas: lista("pestanas"), fechas: None };
+        let destino = std::env::temp_dir().join(format!("flow-c3-rut-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&destino);
+        std::fs::create_dir_all(&destino).unwrap();
+        let opciones = Opciones {
+            ahora: Some(chrono::DateTime::parse_from_rfc3339(e["ahora"].as_str().unwrap()).unwrap()),
+            historico: true,
+            ..Default::default()
+        };
+        let guion = Guion { pasos: e["guion"].as_array().unwrap().clone(), pedidos: RefCell::default() };
+        let r = ejecutar_con_avance(&guion, &catalogo, &lote, &destino, &opciones, &AtomicBool::new(false), &|_, _| {}).unwrap();
+        let carpeta = PathBuf::from(r["folder"].as_str().unwrap());
+        let listados = destino.join("listados");
+        std::fs::create_dir(&listados).unwrap();
+        for (nombre, d) in escenario("historico_no_verificado")["paquete"]["archivos"].as_object().unwrap() {
+            std::fs::write(listados.join(nombre), serde_json::to_vec(d).unwrap()).unwrap();
+        }
+        let manifiesto: Value = serde_json::from_slice(&std::fs::read(carpeta.join(MANIFIESTO)).unwrap()).unwrap();
+        let exportar = |nombre: &str, lectura: Value, extra: Option<PathBuf>| {
+            let mut m = manifiesto.clone();
+            m["registros"][3]["historico_lectura"] = lectura;
+            let control = carpeta.join(format!("control_{nombre}.json"));
+            std::fs::write(&control, serde_json::to_vec(&m).unwrap()).unwrap();
+            let op = paquete::Opciones {
+                bitacoras: vec![control], historico: Some(carpeta.clone()), historicos_extra: extra.into_iter().collect(),
+                ..Default::default()
+            };
+            let ruta = destino.join(format!("{nombre}.zip"));
+            paquete::exportar_con(std::slice::from_ref(&listados), &ruta, &op).unwrap();
+            let captura = crate::captura::leer_captura(&std::fs::read(&ruta).unwrap()).unwrap();
+            let diagnostico = paquete::leer_json(&ruta.with_extension("diagnostico_cobertura.json")).unwrap();
+            let incidencias: Vec<(String, String)> = captura.filas("incidencias")
+                .map(|f| (f.get("code").to_string(), f.get("message").to_string())).collect();
+            (diagnostico["motivos"].clone(), incidencias)
+        };
+        let (motivos, incidencias) = exportar("rut", json!({"estado": "FALLIDA", "error": "HISTORICO_RUT"}), None);
+        assert!(motivos.get("HISTORICO_PENDIENTE").is_none(), "una fila sin RUT no deja pendiente el histórico: {motivos}");
+        assert!(motivos.get("HISTORICO_SIN_RUT").is_none(), "la incidencia sin RUT es informativa");
+        let sin_rut: Vec<_> = incidencias.iter().filter(|(c, _)| c == "HISTORICO_SIN_RUT").collect();
+        assert_eq!(sin_rut.len(), 1);
+        assert!(sin_rut[0].1.starts_with("1 fila(s) sin RUT"));
+        let (motivos, incidencias) = exportar("tope", json!({"estado": "PENDIENTE", "error": "HISTORICO_TOPE"}), None);
+        assert_eq!(motivos["HISTORICO_PENDIENTE"], 1, "una lectura pendiente de verdad sí deja pendiente el respaldo");
+        assert!(incidencias.iter().all(|(c, _)| c != "HISTORICO_SIN_RUT"));
+
+        // D-07: otra parte del reparto con su `historico.json` dañado.
+        let parte = destino.join("parte-2");
+        std::fs::create_dir(&parte).unwrap();
+        std::fs::write(parte.join("historico.json"), b"{}").unwrap();
+        std::fs::write(parte.join(MANIFIESTO), serde_json::to_vec(&json!({"seleccion": {"tribunals": ["113", "121"]}})).unwrap()).unwrap();
+        let (motivos, incidencias) = exportar("parte", manifiesto["registros"][3]["historico_lectura"].clone(), Some(parte));
+        assert_eq!(motivos["HISTORICO_RESPALDO_INVALIDO"], 1);
+        let parte: Vec<_> = incidencias.iter().filter(|(_, m)| m.contains("parte 2")).collect();
+        assert_eq!(parte.len(), 1);
+        assert!(parte[0].1.contains("113, 121"), "{}", parte[0].1);
+        let _ = std::fs::remove_dir_all(&destino);
+    }
+
+    /// Diferencias declaradas con Flow Python, por escenario del oráculo (decisiones del usuario, informe 03-dic).
+    const DECLARADAS: [&str; 4] = ["historico", "historico_falla", "historico_sin_tabla", "cal_enviado_guiones"];
+
+    /// Comprueba lo propio de Flow Rust en un escenario declarado y lo lleva a la forma de Python para comparar el
+    /// resto byte a byte. Devuelve si el escenario tenía una diferencia declarada.
+    fn declarar_diferencia(
+        e: &Value,
+        manifiesto: &mut Value,
+        resultado: &mut Value,
+        instantaneas: &mut BTreeMap<String, String>,
+        historicos: &mut Value,
+        extras: &[Value],
+    ) -> bool {
+        let python = &e["manifiesto"];
+        match e["escenario"].as_str().unwrap() {
+            "historico" => {
+                // MOT-01 (C5b): Flow Rust captura la columna opcional "Fecha Ingreso" del Ingreso Histórico Protección;
+                // Flow Python no la incluía en `historico.json`.
+                let capturas = historicos["historico.json"]["capturas"].as_object_mut().unwrap();
+                assert_eq!(capturas.len(), 2);
+                for (clave, c) in capturas.iter_mut() {
+                    let filas = c["filas"].as_array_mut().unwrap();
+                    assert_eq!(filas.len(), 2, "{clave}");
+                    assert_eq!(filas[0]["fecha_ingreso"], "2/10/2026", "{clave}");
+                    assert_eq!(filas[1]["fecha_ingreso"], "11/25/2025", "{clave}");
+                    for f in filas.iter_mut() {
+                        f.as_object_mut().unwrap().remove("fecha_ingreso");
+                    }
+                }
+                true
+            }
+            "historico_falla" => {
+                // D-02: la extensión respondió HISTORICO_LINK; Python lo anota como respaldo inválido, Flow Rust conserva
+                // el código real. Una falla no transitoria se sigue recordando: mismas órdenes que Python.
+                let mut filas = 0;
+                for (r, p) in manifiesto["registros"].as_array_mut().unwrap().iter_mut().zip(python["registros"].as_array().unwrap()) {
+                    if p["historico_lectura"]["error"] == "HISTORICO_RESPALDO_INVALIDO" {
+                        assert_eq!(r["historico_lectura"]["error"], "HISTORICO_LINK");
+                        r["historico_lectura"]["error"] = json!("HISTORICO_RESPALDO_INVALIDO");
+                        filas += 1;
+                    }
+                }
+                assert_eq!(filas, 4, "las cuatro filas de la persona llevan el código real");
+                let capturas = historicos["historico.json"]["capturas"].as_object_mut().unwrap();
+                assert_eq!(capturas.len(), 2);
+                for c in capturas.values_mut() {
+                    assert_eq!(c["error"], "HISTORICO_LINK");
+                    c["error"] = json!("HISTORICO_RESPALDO_INVALIDO");
+                }
+                true
+            }
+            "historico_sin_tabla" => {
+                // D-02: Python suspende el histórico tras 5 ventanas fallidas seguidas, aunque la quinta sea la primera
+                // del tribunal 113; Flow Rust reinicia las fallas al cambiar de tribunal y lee 306, 307 y 308.
+                let ruts: Vec<&str> = extras.iter().map(|x| x["params"]["rut"].as_str().unwrap()).collect();
+                assert_eq!(ruts, ["100000060", "100000070", "100000080"]);
+                assert!(extras.iter().all(|x| x["params"]["tribunal"] == "113"));
+                let mut filas = 0;
+                for (r, p) in manifiesto["registros"].as_array_mut().unwrap().iter_mut().zip(python["registros"].as_array().unwrap()) {
+                    if p["historico_lectura"]["error"] == "HISTORICO_SUSPENDIDO" {
+                        assert_eq!((&r["historico_lectura"]["estado"], &r["historico_lectura"]["error"]), (&json!("FALLIDA"), &json!("HISTORICO_NO_VERIFICADA")));
+                        r["historico_lectura"] = p["historico_lectura"].clone();
+                        filas += 1;
+                    }
+                }
+                assert_eq!(filas, 6, "seis filas del tribunal 113 se leen en vez de suspenderse");
+                let esperadas = &e["historicos"]["historico.json"]["capturas"];
+                for persona in ["113|306", "113|307", "113|308"] {
+                    let c = &mut historicos["historico.json"]["capturas"][persona];
+                    assert_eq!(c["error"], "HISTORICO_NO_VERIFICADA", "{persona}");
+                    *c = esperadas[persona].clone();
+                }
+                assert_eq!(resultado["historicos"], json!({"FALLIDA": 16}));
+                resultado["historicos"] = e["resultado"]["historicos"].clone();
+                true
+            }
+            "cal_enviado_guiones" => {
+                // 3A: Python rechaza el calendario completo del segundo ingreso; Flow Rust aparta solo su fila incoherente
+                // (la única de ese calendario), lo deja LEIDA y conserva su instantánea.
+                let lectura = manifiesto["registros"][1]["calendario_lectura"].clone();
+                assert_eq!(lectura["estado"], "LEIDA");
+                assert_eq!(lectura["advertencias"], json!([{"codigo": lecturas::CAL_FILA_ESTADO_FECHA, "fila": 1, "estado": "ENVIADO"}]));
+                assert_eq!(lectura["proyecciones"], json!([]), "la única fila del calendario quedó apartada");
+                assert_eq!(python["registros"][1]["calendario_lectura"]["estado"], "FALLIDA");
+                instantaneas.remove(lectura["archivo"].as_str().unwrap()).expect("instantánea del calendario conservado");
+                manifiesto["registros"][1]["calendario_lectura"] = python["registros"][1]["calendario_lectura"].clone();
+                assert_eq!((resultado["calendarios_leidos"].as_u64(), resultado["calendarios_fallidos"].as_u64()), (Some(2), Some(0)));
+                resultado["calendarios_leidos"] = json!(1);
+                resultado["calendarios_fallidos"] = json!(1);
+                true
+            }
+            _ => false,
+        }
     }
 
     #[test]

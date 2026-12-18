@@ -1,0 +1,54 @@
+[package]
+name = "flow-residencia"
+version = "0.1.0"
+edition = "2021"
+description = "Informe de Residencia CSMP (plan en docs/residencia)"
+publish = false
+
+# Proyecto independiente: no forma parte del workspace de `app/` ni de `rust/`.
+[workspace]
+
+[dependencies]
+# Lector de capturas y acreditación de bitácoras compartido sin dependencia circular con `app/`.
+flow-csmp = { path = "../crates/flow-csmp" }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+calamine = { version = "0.38", features = ["dates"] }
+rust_xlsxwriter = "0.103"
+unicode-normalization = "0.1"
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"], optional = true }
+egui = { version = "0.31", optional = true }
+egui_extras = { version = "0.31", default-features = false, optional = true }
+rfd = { version = "0.15", optional = true }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+
+[features]
+default = []
+standalone = ["dep:eframe", "dep:egui", "dep:egui_extras", "dep:rfd", "dep:image"]
+
+[[bin]]
+name = "informe_residencia"
+path = "src/main.rs"
+required-features = ["standalone"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.31", default-features = false, features = ["x11"], optional = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+eframe = { version = "0.31", default-features = false, features = ["x11"] }
+
+[dev-dependencies]
+egui_kittest = { version = "=0.31.1", features = ["eframe"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[[test]]
+name = "interfaz"
+path = "tests/interfaz.rs"
+required-features = ["standalone"]

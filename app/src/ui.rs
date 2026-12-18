@@ -1,5 +1,6 @@
 //! Ventana principal: navegación lateral y las pantallas del Asistente y del Anonimizador.
 
+use crate::iconos::Icono;
 use crate::anon;
 use crate::config::{self, Config, CC_OBLIGATORIO, UMBRALES};
 use crate::motor::Mode;
@@ -14,8 +15,9 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Instant;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Vista {
+    Inicio,
     Trabajo,
     Correos,
     Resoluciones,
@@ -24,19 +26,24 @@ pub enum Vista {
     Anonimizador,
     Descargador,
     Meta4,
+    Residencia,
     Ajustes,
 }
 
-pub(crate) const VISTAS: [(Vista, &str, &str); 9] = [
-    (Vista::Descargador, "↓", "Descargador"),
-    (Vista::Meta4, "📅", "Meta 4"),
-    (Vista::Trabajo, "🗂", "Trabajo"),
-    (Vista::Correos, "✉", "Correos"),
-    (Vista::Resoluciones, "⚖", "Resoluciones"),
-    (Vista::Resultados, "📊", "Resultados"),
-    (Vista::Contactos, "👥", "Contactos"),
-    (Vista::Anonimizador, "🛡", "Anonimizador"),
-    (Vista::Ajustes, "⚙", "Ajustes"),
+/// Vistas en el orden del riel (decisión del usuario, 17-12-2026): Ctrl+1…9 siguen este orden.
+/// Las cinco primeras son las estaciones de la jornada; Anonimizador (10.ª) se abre con Ctrl+K.
+pub(crate) const VISTAS: [(Vista, Icono, &str); 10] = [
+    (Vista::Descargador, Icono::Descargar, "Descargador"),
+    (Vista::Trabajo, Icono::Revisar, "Trabajo"),
+    (Vista::Correos, Icono::Comunicar, "Correos"),
+    (Vista::Resoluciones, Icono::Resolver, "Resoluciones"),
+    (Vista::Resultados, Icono::Cerrar, "Resultados"),
+    (Vista::Meta4, Icono::Meta4, "Meta 4"),
+    // U11: Residencia junto a Meta 4 (ambas parten de paquetes del Descargador).
+    (Vista::Residencia, Icono::Residencia, "Residencia"),
+    (Vista::Contactos, Icono::Contactos, "Contactos"),
+    (Vista::Ajustes, Icono::Ajustes, "Ajustes"),
+    (Vista::Anonimizador, Icono::Anonimizador, "Anonimizador"),
 ];
 
 pub struct Producto {
@@ -62,8 +69,16 @@ struct DialogoConciliacion {
 struct DialogoSincronia {
     conflictos: Vec<crate::sincronizar::Conflicto>,
     usar_excel: Vec<bool>,
-    headers: Vec<String>,
-    filas: Vec<Vec<Cell>>,
+    datos: CopiaLeida,
+}
+
+/// Encabezados, filas de datos y número de fila Excel de cada una (`sincronizar::leer_copia_numerada`).
+type CopiaLeida = (Vec<String>, Vec<Vec<Cell>>, Vec<usize>);
+
+/// T05: archivo que usa «Actualizar desde Excel…»: el elegido por la persona o, si no eligió, la copia vinculada que
+/// todavía existe. `None`: hay que preguntar.
+fn ruta_copia(vinculada: Option<&std::path::Path>, elegida: Option<PathBuf>) -> Option<PathBuf> {
+    elegida.or_else(|| vinculada.filter(|r| r.is_file()).map(std::path::Path::to_path_buf))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -99,23 +114,23 @@ impl Default for ViewCache {
 
 // Un canal de resultados y otro de progreso. No se hace join en el hilo de egui.
 #[derive(Clone)]
-struct Progreso {
+pub(crate) struct Progreso {
     tx: std::sync::mpsc::Sender<String>,
     ctx: egui::Context,
 }
 impl Progreso {
-    fn emitir(&self, estado: impl Into<String>) {
+    pub(crate) fn emitir(&self, estado: impl Into<String>) {
         let _ = self.tx.send(estado.into());
         self.ctx.request_repaint();
     }
 }
-struct BackgroundJob<T> {
+pub(crate) struct BackgroundJob<T> {
     progreso: std::sync::mpsc::Receiver<String>,
     resultado: std::sync::mpsc::Receiver<Result<T, String>>,
-    estado: String,
+    pub(crate) estado: String,
 }
 impl<T: Send + 'static> BackgroundJob<T> {
-    fn iniciar(ctx: &egui::Context, estado: &str, f: impl FnOnce(Progreso) -> T + Send + 'static) -> Self {
+    pub(crate) fn iniciar(ctx: &egui::Context, estado: &str, f: impl FnOnce(Progreso) -> T + Send + 'static) -> Self {
         let (tx, progreso) = std::sync::mpsc::channel();
         let (fin, resultado) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
@@ -128,7 +143,7 @@ impl<T: Send + 'static> BackgroundJob<T> {
         });
         Self { progreso, resultado, estado: estado.into() }
     }
-    fn sondear(&mut self) -> Option<Result<T, String>> {
+    pub(crate) fn sondear(&mut self) -> Option<Result<T, String>> {
         for estado in self.progreso.try_iter() { self.estado = estado; }
         match self.resultado.try_recv() {
             Ok(r) => Some(r),
@@ -237,10 +252,8 @@ impl OperacionProductos {
             None => (0..self.borradores.len()).filter(|j| self.borradores[*j].incluir && self.borradores[*j].guardado.is_none()).collect(),
         };
         let outlook = self.cfg.destino_outlook;
-        let total = idx.len();
-        let mut recien_guardados: Vec<Borrador> = Vec::new();
-        for (paso, j) in idx.into_iter().enumerate() {
-            progreso.emitir(format!("Borrador {} de {total}", paso + 1));
+        let mut elegibles: Vec<(usize, String)> = Vec::new();
+        for j in idx {
             let huella = crate::preparados::huella_borrador(&self.borradores[j]);
             if let Some(w) = self.work.as_ref() {
                 if crate::preparados::borrador_obsoleto(w, &self.cfg, &self.borradores[j]) {
@@ -259,9 +272,23 @@ impl OperacionProductos {
                     continue;
                 }
             }
+            elegibles.push((j, huella));
+        }
+        let total = elegibles.len();
+        let resultados_outlook: Vec<Option<Result<crate::outlook::ReciboOutlook, crate::outlook::ErrorOutlook>>> = if outlook && total > 1 {
+            progreso.emitir(format!("Guardando {total} borradores en una sesión de Outlook…"));
+            let refs: Vec<&Borrador> = elegibles.iter().map(|(j, _)| &self.borradores[*j]).collect();
+            crate::outlook::guardar_outlook_lote(&refs, &self.cfg.cuenta_outlook).into_iter().map(Some).collect()
+        } else {
+            vec![None; total]
+        };
+        let mut recien_guardados: Vec<Borrador> = Vec::new();
+        for (paso, ((j, huella), res_lote)) in elegibles.into_iter().zip(resultados_outlook).enumerate() {
+            progreso.emitir(format!("Borrador {} de {total}", paso + 1));
             let mut guardado: Option<(String, bool)> = None;
             if outlook {
-                match crate::outlook::guardar_outlook(&self.borradores[j], &self.cfg.cuenta_outlook) {
+                let res = res_lote.unwrap_or_else(|| crate::outlook::guardar_outlook(&self.borradores[j], &self.cfg.cuenta_outlook));
+                match res {
                     Ok(_) => {
                         self.borradores[j].guardado = Some(PathBuf::from("Outlook: Borradores"));
                         guardado = Some(("Outlook: Borradores".into(), true));
@@ -344,6 +371,9 @@ impl OperacionProductos {
                     }
                 }
                 self.aviso(format!("Proyectos generados: {n_archivos} archivo(s), {n_proyectos} proyecto(s) en {}", res.carpeta.display()), false);
+                for motivo in &res.bloqueados {
+                    self.aviso(format!("No se generó {motivo}"), true);
+                }
                 self.marcar_sucio();
                 self.registrar(res.carpeta, "Proyectos de resolución (Word)");
             }
@@ -390,6 +420,8 @@ pub struct App {
     proyectos: Vec<Proyecto>,
     psel: Option<usize>,
     solo_sel_res: bool,
+    /// U02: fecha masiva de los proyectos que escribe la persona (dd/mm/aaaa).
+    fecha_res_txt: String,
     formato_word: FormatoWord,
     // resultados
     productos: Vec<Producto>,
@@ -418,6 +450,10 @@ pub struct App {
     plantilla_error: Option<String>,
     /// Plantilla que usa «Gestión particular».
     plantilla_particular: String,
+    plantilla_nueva: String,
+    plantilla_con_nomina: bool,
+    vista_previa_correo: Option<Borrador>,
+    borradores_eliminados: Vec<(usize, Borrador)>,
     filtro_contactos: String,
     filtro_umbrales: String,
     // anonimizador
@@ -437,17 +473,25 @@ pub struct App {
     huella_programa: Option<String>,
     descargador: crate::descargador_ui::Descargador,
     meta4: crate::meta4_ui::Meta4Vista,
+    residencia: crate::residencia_ui::ResidenciaVista,
     // ajustes
     texto_sel: String,
     // estado
     avisos: Vec<(String, bool, Instant)>,
     pub screenshot: Option<Screenshot>,
     sucio: Option<Instant>,
+    sucio_fallos: u32,
+    sucio_proximo: Option<Instant>,
+    sucio_error: Option<String>,
     confirmar_reinicio: bool,
     revision_bitacoras: Option<crate::revision_ui::Dialogo>,
     sincronia: Option<DialogoSincronia>,
     conciliacion: Option<DialogoConciliacion>,
     ultimo_tema: Option<bool>,
+    paleta_abierta: bool,
+    paleta_query: String,
+    paleta_sel: usize,
+    avisos_trabajo_abiertos: bool,
 }
 
 impl App {
@@ -456,7 +500,7 @@ impl App {
         let hoy = chrono::Local::now().date_naive();
         let mut app = App {
             cfg,
-            vista: Vista::Trabajo,
+            vista: Vista::Inicio,
             work: None,
             corte_txt: hoy.format("%d/%m/%Y").to_string(),
             corte_valido: hoy,
@@ -489,6 +533,7 @@ impl App {
             proyectos: vec![],
             psel: None,
             solo_sel_res: false,
+            fecha_res_txt: String::new(),
             formato_word: FormatoWord::PorProyecto,
             productos: vec![],
             nuevo_prog: String::new(),
@@ -508,6 +553,10 @@ impl App {
             plantilla_edicion: None,
             plantilla_error: None,
             plantilla_particular: "especial".into(),
+            plantilla_nueva: String::new(),
+            plantilla_con_nomina: false,
+            vista_previa_correo: None,
+            borradores_eliminados: Vec::new(),
             nuevo_mail: String::new(),
             filtro_contactos: String::new(),
             filtro_umbrales: String::new(),
@@ -525,15 +574,23 @@ impl App {
             anon_inf: None,
             descargador: Default::default(),
             meta4: Default::default(),
+            residencia: Default::default(),
             texto_sel: "ESPERA.E05_PROYECTO_Y_CORREO".into(),
             avisos: vec![],
             screenshot: screenshot.map(|path| Screenshot { path, frames: 0, pedido: false }),
             sucio: None,
+            sucio_fallos: 0,
+            sucio_proximo: None,
+            sucio_error: None,
             confirmar_reinicio: false,
             revision_bitacoras: None,
             sincronia: None,
             conciliacion: None,
             ultimo_tema: None,
+            paleta_abierta: false,
+            paleta_query: String::new(),
+            paleta_sel: 0,
+            avisos_trabajo_abiertos: true,
         };
         if let Some(e) = err {
             app.aviso(e, true);
@@ -563,10 +620,11 @@ impl App {
         }
         let adicional = (!self.cfg.carpeta_actualizaciones_adicional.trim().is_empty())
             .then(|| PathBuf::from(self.cfg.carpeta_actualizaciones_adicional.trim()));
+        let desarrollo = self.cfg.actualizaciones_desarrollo;
         ctx.request_repaint();
         self.actualizacion_rx = Some(BackgroundJob::iniciar(ctx, "Buscando actualizaciones…", move |_| {
             let actual = std::env::current_exe().map_err(|e| e.to_string())?;
-            crate::actualizacion::buscar_con_adicional(&dir, adicional.as_deref(), &actual)
+            crate::actualizacion::buscar_con_adicional(&dir, adicional.as_deref(), &actual, desarrollo)
         }));
     }
 
@@ -709,6 +767,7 @@ impl App {
     fn marcar_sucio(&mut self) {
         self.revision += 1;
         self.sucio = Some(Instant::now());
+        self.sucio_proximo = None;
         self.huellas_cache.clear();
     }
 
@@ -751,9 +810,19 @@ impl App {
         let pedida = if previo_paquete { self.work.as_ref().map(|w| w.mode()) } else { self.pedida };
         match Trabajo::abrir_archivo(p.clone(), pedida, self.corte(), &self.cfg) {
             Ok(w) if previo_paquete && w.paquete.is_some() => self.conciliar_con_anterior(w, Default::default()),
-            Ok(w) => {
+            Ok(mut w) => {
+                // D05: un XLSX de Flow abierto como trabajo trae su revisión como ediciones.
+                let importada = crate::sincronizar::importar_revision_al_abrir(&mut w, &self.cfg);
                 self.work = Some(w);
                 self.activar_trabajo();
+                match importada {
+                    Some(Ok(r)) => {
+                        self.aviso(format!("Revisión de la copia de Excel incorporada: {} filas con ediciones.", r.filas_cambiadas), false);
+                        self.sucio = Some(Instant::now());
+                    }
+                    Some(Err(e)) => self.aviso(format!("La revisión de esta copia no se incorporó: {}", e.mensaje()), true),
+                    None => {}
+                }
             }
             Err(e) if previo_paquete && pedida.is_some() => match Trabajo::abrir_archivo(p, self.pedida, self.corte(), &self.cfg) {
                 Ok(w) => self.conciliar_con_anterior(w, Default::default()),
@@ -859,9 +928,13 @@ impl App {
         self.sel = (n > 0).then_some(0);
         let (preparados_b, preparados_p) = self.work.as_ref().map(|w| (w.preparados.borradores.clone(), w.preparados.proyectos.clone())).unwrap_or_default();
         self.borradores = preparados_b;
+        self.borradores_eliminados.clear();
+        self.vista_previa_correo = None;
         self.huellas_cache.clear();
         self.bsel = (!self.borradores.is_empty()).then_some(0);
         self.proyectos = preparados_p;
+        // CA1: proyectos de sesiones anteriores con todas las claves que su plantilla usa.
+        self.proyectos.iter_mut().for_each(crate::productos::completar_claves);
         self.psel = (!self.proyectos.is_empty()).then_some(0);
         self.vista = Vista::Trabajo;
         self.revision_bitacoras = None;
@@ -980,6 +1053,11 @@ impl App {
                 self.abrir(PathBuf::from(ruta));
                 assert!(self.work.as_ref().is_some_and(|w| w.paquete.is_some()), "No abrió el ZIP ficticio de contexto.");
             }
+            "inicio" => self.vista = Vista::Inicio,
+            "resultados" => {
+                self.cargar_ejemplo(Mode::Espera);
+                self.vista = Vista::Resultados;
+            }
             "contactos" => self.vista = Vista::Contactos,
             "anonimizador" => self.vista = Vista::Anonimizador,
             "descargador" => {
@@ -999,6 +1077,10 @@ impl App {
                 self.vista = Vista::Descargador;
             }
             "meta4" => self.vista = Vista::Meta4,
+            "residencia" => {
+                self.residencia.ejemplo();
+                self.vista = Vista::Residencia;
+            }
             "ajustes" => self.vista = Vista::Ajustes,
             "oscuro" => self.cfg.tema_oscuro = true,
             _ => {}
@@ -1058,20 +1140,33 @@ impl App {
         self.iniciar_producto(ctx, "Guardando observaciones…", move |op, progreso| op.guardar_excel(dir, progreso));
     }
 
+    /// «Actualizar desde Excel…» con otro archivo que la persona elige (H03).
+    fn actualizar_desde_otro_excel(&mut self) {
+        if let Some(r) = rfd::FileDialog::new().set_title("Copia de Excel de este trabajo").add_filter("Excel", &["xlsx", "xlsm"]).pick_file() {
+            self.actualizar_desde_excel_en(Some(r));
+        }
+    }
+
     /// «Actualizar desde Excel»: trae a Trabajo la revisión hecha en la última copia guardada.
-    fn actualizar_desde_excel(&mut self, previo: Option<(Vec<String>, Vec<Vec<Cell>>)>, resoluciones: crate::sincronizar::Resoluciones) {
+    fn actualizar_desde_excel(&mut self, previo: Option<CopiaLeida>, resoluciones: crate::sincronizar::Resoluciones) {
+        match previo {
+            Some(datos) => self.incorporar_copia(datos, resoluciones),
+            None => self.actualizar_desde_excel_en(None),
+        }
+    }
+
+    /// Lee el archivo elegido (o la copia vinculada; sin ninguna, pregunta) y lo incorpora.
+    fn actualizar_desde_excel_en(&mut self, elegida: Option<PathBuf>) {
         let Some(w) = self.work.as_mut() else { return };
-        let (headers, filas) = match previo {
-            Some(datos) => datos,
-            None => {
-                let ruta = match w.copia.clone().filter(|r| r.is_file()) {
+        let datos = {
+                let ruta = match ruta_copia(w.copia.as_deref(), elegida) {
                     Some(r) => r,
                     None => match rfd::FileDialog::new().set_title("Copia de Excel de este trabajo").add_filter("Excel", &["xlsx", "xlsm"]).pick_file() {
                         Some(r) => r,
                         None => return,
                     },
                 };
-                let leida = std::fs::read(&ruta).map_err(|e| format!("No se pudo leer la copia: {e}")).and_then(|b| crate::sincronizar::leer_copia(w, &b));
+                let leida = std::fs::read(&ruta).map_err(|e| format!("No se pudo leer la copia: {e}")).and_then(|b| crate::sincronizar::leer_copia_numerada(w, &b));
                 match leida {
                     Ok(datos) => {
                         w.copia = Some(ruta);
@@ -1082,9 +1177,15 @@ impl App {
                         return;
                     }
                 }
-            }
         };
-        match crate::sincronizar::actualizar(w, &self.cfg, &headers, &filas, &resoluciones) {
+        self.incorporar_copia(datos, Default::default());
+    }
+
+    fn incorporar_copia(&mut self, datos: CopiaLeida, resoluciones: crate::sincronizar::Resoluciones) {
+        let Some(w) = self.work.as_mut() else { return };
+        let (headers, filas, numeros) = &datos;
+        let numeros = (numeros.len() == filas.len()).then_some(numeros.as_slice());
+        match crate::sincronizar::actualizar_numerada(w, &self.cfg, headers, filas, numeros, &resoluciones) {
             Ok(resumen) => {
                 let mut texto = format!("Copia de Excel incorporada: {} filas cambiaron.", resumen.filas_cambiadas);
                 if resumen.recalculadas > 0 {
@@ -1100,7 +1201,7 @@ impl App {
             }
             Err(crate::sincronizar::Error::Conflictos(conflictos)) => {
                 let usar_excel = vec![false; conflictos.len()];
-                self.sincronia = Some(DialogoSincronia { conflictos, usar_excel, headers, filas });
+                self.sincronia = Some(DialogoSincronia { conflictos, usar_excel, datos });
             }
             Err(e) => self.aviso(e.mensaje(), true),
         }
@@ -1140,7 +1241,7 @@ impl App {
                 .zip(&d.usar_excel)
                 .map(|(c, usar)| ((c.fila, c.campo.clone()), if *usar { c.entrante.clone() } else { c.local.clone() }))
                 .collect();
-            self.actualizar_desde_excel(Some((d.headers, d.filas)), resoluciones);
+            self.actualizar_desde_excel(Some(d.datos), resoluciones);
         }
     }
 
@@ -1150,6 +1251,10 @@ impl App {
         if self.ultimo_tema != Some(self.cfg.tema_oscuro) {
             theme::aplicar(ctx, self.cfg.tema_oscuro);
             self.ultimo_tema = Some(self.cfg.tema_oscuro);
+        }
+        let animacion = if self.cfg.reducir_movimiento { 0.0 } else { theme::ANIMACION };
+        if ctx.style().animation_time != animacion {
+            ctx.style_mut(|s| s.animation_time = animacion);
         }
         if self.actualizacion_inicial {
             self.actualizacion_inicial = false;
@@ -1163,6 +1268,7 @@ impl App {
             }
         }
         self.sondear_producto();
+        self.residencia.sondear();
         let p = self.p();
         if let Some(job_estado) = self.producto_job.as_ref().map(|(job, _)| job.estado.clone()) {
             if ctx.input(|i| i.viewport().close_requested()) {
@@ -1201,13 +1307,20 @@ impl App {
                 });
             return;
         }
-        if ctx.input(|i| i.viewport().close_requested()) && !self.guardar_pendiente() {
+        if ctx.input(|i| i.viewport().close_requested()) && (!self.residencia.solicitar_cierre() || !self.guardar_pendiente()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         let vista_anterior = self.vista;
         // Atajos
+        if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::K))) {
+            self.paleta_abierta = !self.paleta_abierta;
+            self.paleta_query.clear();
+            self.paleta_sel = 0;
+        }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            if self.confirmar_reinicio {
+            if self.paleta_abierta {
+                self.paleta_abierta = false;
+            } else if self.confirmar_reinicio {
                 self.confirmar_reinicio = false;
             } else if self.sincronia.is_some() {
                 self.sincronia = None;
@@ -1224,11 +1337,10 @@ impl App {
         if self.vista == Vista::Trabajo
             && !ctx.wants_keyboard_input()
             && ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Z)))
+            && self.work.as_mut().is_some_and(|w| w.deshacer())
         {
-            if self.work.as_mut().is_some_and(|w| w.deshacer()) {
-                self.aviso("Edición masiva deshecha.", false);
-                self.marcar_sucio();
-            }
+            self.aviso("Edición masiva deshecha.", false);
+            self.marcar_sucio();
         }
         if !ctx.wants_keyboard_input() {
             const NUM_KEYS: [Key; 9] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
@@ -1273,15 +1385,32 @@ impl App {
                 ctx.request_repaint_after(std::time::Duration::from_millis(200));
             }
         }
-        // Guardado automático de decisiones
+        // Guardado automático de decisiones (con backoff exponencial ante fallos de disco para evitar tormenta de avisos)
         if let Some(t) = self.sucio {
-            if t.elapsed().as_millis() > 800 && self.screenshot.is_none() {
+            let listo = self.sucio_proximo.map_or_else(
+                || t.elapsed().as_millis() > 800,
+                |prox| Instant::now() >= prox,
+            );
+            if listo && self.screenshot.is_none() {
                 if let Err(e) = self.guardar_sesion_actual() {
-                    self.aviso(format!("No se pudo guardar la sesión: {e}"), true);
-                    self.sucio = Some(Instant::now());
-                } else { self.sucio = None; }
-            } else {
-                ctx.request_repaint_after(std::time::Duration::from_millis(300));
+                    self.sucio_fallos = self.sucio_fallos.saturating_add(1);
+                    let mensaje = format!("No se pudo guardar la sesión: {e}");
+                    if self.sucio_fallos == 1 || self.sucio_error.as_deref() != Some(mensaje.as_str()) {
+                        self.aviso(mensaje.clone(), true);
+                    }
+                    const ESPERAS_S: [u64; 4] = [2, 10, 30, 60];
+                    let espera = ESPERAS_S[(self.sucio_fallos as usize - 1).min(ESPERAS_S.len() - 1)];
+                    self.sucio_proximo = Some(Instant::now() + std::time::Duration::from_secs(espera));
+                    self.sucio_error = Some(mensaje);
+                } else {
+                    self.sucio = None;
+                    self.sucio_fallos = 0;
+                    self.sucio_proximo = None;
+                    self.sucio_error = None;
+                }
+            } else if self.screenshot.is_none() {
+                let esperar_ms = if self.sucio_proximo.is_some() { 1000 } else { 300 };
+                ctx.request_repaint_after(std::time::Duration::from_millis(esperar_ms));
             }
         }
         self.aviso_actualizacion(ctx, &p);
@@ -1292,11 +1421,13 @@ impl App {
         }
         if self.producto_job.is_some() { return; }
         self.avisos_panel(ctx, &p);
+        self.pildora_descarga_flotante(ctx, &p);
         self.dialogo_sincronia(ctx, &p);
         self.dialogo_conciliacion(ctx, &p);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::symmetric(18, 12)))
             .show(ctx, |ui| match self.vista {
+                Vista::Inicio => self.v_inicio(ui, &p),
                 Vista::Trabajo => self.v_trabajo(ui, &p),
                 Vista::Correos => self.v_correos(ui, &p),
                 Vista::Resoluciones => self.v_resoluciones(ui, &p),
@@ -1311,12 +1442,27 @@ impl App {
                 Vista::Meta4 => {
                     egui::ScrollArea::vertical().id_salt("vista meta4").auto_shrink([false, false]).show(ui, |ui| self.meta4.mostrar(ui, &p));
                 }
+                Vista::Residencia => {
+                    egui::ScrollArea::vertical().id_salt("vista residencia").auto_shrink([false, false])
+                        .show(ui, |ui| self.residencia.mostrar(ui, &p));
+                }
                 Vista::Ajustes => self.v_ajustes(ui, &p),
             });
+        if self.paleta_abierta {
+            self.paleta_comandos(ctx, &p);
+        }
         if self.producto_job.is_some() { return; }
         if self.vista != vista_anterior && !self.guardar_pendiente() { self.vista = vista_anterior; ctx.request_repaint(); }
         if let Some(paquete) = self.descargador.paquete_para_trabajo() {
             self.abrir(paquete);
+        }
+        if let Some(paquete) = self.descargador.paquete_para_residencia() {
+            if self.guardar_pendiente() {
+                match self.residencia.agregar_paquete(paquete) {
+                    Ok(()) => self.vista = Vista::Residencia,
+                    Err(e) => self.aviso(e, true),
+                }
+            }
         }
         if self.confirmar_reinicio {
             self.dialogo_reinicio(ctx, &p);
@@ -1325,7 +1471,8 @@ impl App {
 
     /// «Hay una versión nueva»: se aplica solo con el botón, y la persona puede dejarlo para después.
     fn aviso_actualizacion(&mut self, ctx: &egui::Context, p: &Pal) {
-        let Some(nueva) = self.actualizacion.clone().filter(|_| !self.actualizacion_oculta) else { return };
+        // D12: una entrega ignorada (anterior, Debug, sin secuencia…) no se anuncia; se ve en Ajustes > Actualizaciones.
+        let Some(nueva) = self.actualizacion.clone().filter(|n| !self.actualizacion_oculta && n.ignorada.is_none()) else { return };
         let (mut aplicar, mut despues) = (false, false);
         egui::TopBottomPanel::top("actualizacion")
             .frame(egui::Frame::new().fill(p.panel).inner_margin(egui::Margin::symmetric(18, 8)).stroke(egui::Stroke::new(1.0_f32, p.border)))
@@ -1333,6 +1480,9 @@ impl App {
                 ui.horizontal_wrapped(|ui| {
                     let commit = if nueva.commit.is_empty() { String::new() } else { format!(" (commit {})", &nueva.commit[..nueva.commit.len().min(7)]) };
                     ui.label(RichText::new(format!("Hay una versión nueva de Flow{commit}.")).strong());
+                    if nueva.firma_sin_verificar {
+                        ui.label(RichText::new("Firma SHA256.txt.sig presente, sin verificación criptográfica; la integridad se comprueba con SHA-256.").color(p.muted));
+                    }
                     ui.label(RichText::new("Se guarda la sesión y Flow se reinicia; la extensión de Chrome y tus datos no cambian.").color(p.muted));
                     if theme::primary(ui, p, "Actualizar ahora").clicked() {
                         aplicar = true;
@@ -1350,65 +1500,560 @@ impl App {
         }
     }
 
-    fn nav(&mut self, ctx: &egui::Context, p: &Pal) {
-        egui::SidePanel::left("nav")
-            .exact_width(196.0)
-            .resizable(false)
-            .frame(egui::Frame::new().fill(p.nav).inner_margin(egui::Margin::symmetric(12, 16)))
+    /// Píldora flotante en vivo cuando una descarga corre en segundo plano desde cualquier otra vista.
+    fn pildora_descarga_flotante(&mut self, ctx: &egui::Context, p: &Pal) {
+        if self.vista == Vista::Descargador {
+            return;
+        }
+        let Some(estado) = self.descargador.activo_barra() else { return };
+        let mut ir = false;
+        egui::Area::new(egui::Id::new("pildora_descarga_flotante"))
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-18.0, -40.0))
+            .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::hover());
-                    ui.painter().rect_filled(rect, 8.0, p.accent);
-                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "F", egui::FontId::proportional(18.0), Color32::WHITE);
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("Flow").size(18.0).strong().color(Color32::WHITE));
-                        ui.label(RichText::new("Asistente CSMP").size(11.5).color(p.nav_text.gamma_multiply(0.7)));
-                    });
-                });
-                ui.add_space(18.0);
-                for (v, icon, label) in VISTAS {
-                    if let Some(etapa) = match v { Vista::Descargador => Some("1. Captura"), Vista::Trabajo => Some("2. Gestión CSMP"), Vista::Anonimizador => Some("3. Herramientas"), _ => None } {
-                        ui.add_space(7.0);
-                        ui.label(RichText::new(etapa).size(12.0).color(p.nav_text).strong());
-                    }
-                    let activo = self.vista == v;
-                    let fill = if activo { p.primary_bg } else { Color32::TRANSPARENT };
-                    let txt_color = if activo { Color32::WHITE } else { p.nav_text };
-                    let badge = match v {
-                        Vista::Correos if !self.borradores.is_empty() => format!("{}", self.borradores.len()),
-                        Vista::Resoluciones if !self.proyectos.is_empty() => format!("{}", self.proyectos.len()),
-                        Vista::Resultados if !self.productos.is_empty() => format!("{}", self.productos.len()),
-                        _ => String::new(),
-                    };
-                    let r = egui::Frame::new().fill(fill).corner_radius(8).inner_margin(egui::Margin::symmetric(10, 7)).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
+                egui::Frame::new()
+                    .fill(p.panel)
+                    .stroke(egui::Stroke::new(1.2_f32, p.accent))
+                    .corner_radius(16)
+                    .inner_margin(egui::Margin::symmetric(12, 7))
+                    .shadow(egui::Shadow {
+                        offset: [0, 4],
+                        blur: 16,
+                        spread: 0,
+                        color: Color32::from_black_alpha(if p.dark { 90 } else { 32 }),
+                    })
+                    .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(icon).size(15.0).color(txt_color));
-                            ui.label(RichText::new(label).size(14.0).color(txt_color));
-                            if !badge.is_empty() {
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.label(RichText::new(badge).size(11.5).color(if activo { Color32::WHITE } else { p.accent }).strong());
-                                });
+                            ui.spinner();
+                            ui.label(RichText::new(estado).size(12.5).strong().color(p.text));
+                            if ui.small_button("Ver →").clicked() {
+                                ir = true;
                             }
                         });
                     });
-                    let resp = ui.interact(r.response.rect, egui::Id::new(("nav", label)), egui::Sense::click());
-                    if resp.hovered() && !activo {
-                        ui.painter().rect_stroke(r.response.rect, 8.0, egui::Stroke::new(1.0_f32, p.nav_text.gamma_multiply(0.25)), egui::StrokeKind::Inside);
+            });
+        if ir && self.guardar_pendiente() {
+            self.vista = Vista::Descargador;
+        }
+    }
+
+    /// Paleta de comandos rápida (`Ctrl+K`): salta entre vistas, acciones o causas abiertas por RIT/nombre.
+    fn paleta_comandos(&mut self, ctx: &egui::Context, p: &Pal) {
+        #[derive(Clone)]
+        enum AccionPaleta {
+            IrVista(Vista),
+            AbrirArchivo,
+            GuardarExcel,
+            RevisionBitacoras,
+            CambiarTema,
+            Autodiagnostico,
+            AbrirFila(usize),
+        }
+        let mut items: Vec<(Icono, String, String, AccionPaleta)> = Vec::new();
+        for (i, (v, ico, label)) in VISTAS.iter().enumerate() {
+            let atajo = if i < 9 { format!("Ctrl+{}", i + 1) } else { "Vista".into() };
+            items.push((*ico, format!("Ir a {label}"), atajo, AccionPaleta::IrVista(*v)));
+        }
+        items.push((Icono::Abrir, "Abrir Excel o ZIP…".into(), "Ctrl+O".into(), AccionPaleta::AbrirArchivo));
+        if self.work.is_some() {
+            items.push((Icono::Guardar, "Guardar observaciones en Excel".into(), "Ctrl+S".into(), AccionPaleta::GuardarExcel));
+        }
+        if self.work.as_ref().is_some_and(|w| w.paquete.is_some()) {
+            items.push((Icono::Bitacora, "Revisión de bitácoras…".into(), "Paquete".into(), AccionPaleta::RevisionBitacoras));
+        }
+        items.push((
+            if self.cfg.tema_oscuro { Icono::Sol } else { Icono::Luna },
+            if self.cfg.tema_oscuro { "Cambiar a tema claro" } else { "Cambiar a tema oscuro" }.into(),
+            "Apariencia".into(),
+            AccionPaleta::CambiarTema,
+        ));
+        items.push((Icono::Info, "Ejecutar autodiagnóstico".into(), "Ajustes".into(), AccionPaleta::Autodiagnostico));
+
+        let q = clave(&self.paleta_query);
+        let mut filtrados: Vec<(Icono, String, String, AccionPaleta)> = items
+            .into_iter()
+            .filter(|(_, t, c, _)| q.is_empty() || clave(t).contains(&q) || clave(c).contains(&q))
+            .collect();
+        if !q.is_empty() {
+            if let Some(w) = &self.work {
+                for (idx, r) in w.registros.iter().enumerate() {
+                    let rit = w.value(r, "rit");
+                    let nombre = limpiar_nombre(&w.value(r, "nombre"));
+                    if clave(&rit).contains(&q) || clave(&nombre).contains(&q) {
+                        filtrados.push((
+                            Icono::Tribunal,
+                            format!("{rit} · {nombre}"),
+                            w.tribunal_clave(r),
+                            AccionPaleta::AbrirFila(idx),
+                        ));
+                        if filtrados.len() >= 14 {
+                            break;
+                        }
                     }
-                    if resp.clicked() && self.guardar_pendiente() { self.vista = v; }
-                    ui.add_space(2.0);
                 }
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                    ui.label(RichText::new("No envía correos ni escribe en RUS.\nSolo borradores, con CC fijo.").size(11.0).color(p.nav_text.gamma_multiply(0.55)));
-                    ui.add_space(6.0);
-                    let t = if self.cfg.tema_oscuro { "☀  Tema claro" } else { "🌙  Tema oscuro" };
-                    if ui.add(egui::Button::new(RichText::new(t).color(p.nav_text)).fill(Color32::TRANSPARENT)).clicked() {
-                        self.cfg.tema_oscuro = !self.cfg.tema_oscuro;
-                        self.guardar_cfg();
+            }
+        }
+        if self.paleta_sel >= filtrados.len() {
+            self.paleta_sel = 0;
+        }
+        if ctx.input(|i| i.key_pressed(Key::ArrowDown)) && !filtrados.is_empty() {
+            self.paleta_sel = (self.paleta_sel + 1) % filtrados.len();
+        }
+        if ctx.input(|i| i.key_pressed(Key::ArrowUp)) && !filtrados.is_empty() {
+            self.paleta_sel = (self.paleta_sel + filtrados.len() - 1) % filtrados.len();
+        }
+        let mut ejecutar: Option<AccionPaleta> = None;
+        if ctx.input(|i| i.key_pressed(Key::Enter)) {
+            if let Some((_, _, _, acc)) = filtrados.get(self.paleta_sel) {
+                ejecutar = Some(acc.clone());
+            }
+        }
+        egui::Area::new(egui::Id::new("paleta_comandos"))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 76.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(p.panel)
+                    .stroke(egui::Stroke::new(1.2_f32, p.accent))
+                    .corner_radius(12)
+                    .inner_margin(14)
+                    .shadow(egui::Shadow {
+                        offset: [0, 8],
+                        blur: 28,
+                        spread: 0,
+                        color: Color32::from_black_alpha(if p.dark { 140 } else { 55 }),
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(540.0);
+                        ui.horizontal(|ui| {
+                            crate::iconos::icono(ui, Icono::Buscar, 18.0, p.accent);
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(&mut self.paleta_query)
+                                    .id_source("paleta_buscador")
+                                    .hint_text("Ir a una vista, ejecutar acción o buscar causa por RIT / nombre…")
+                                    .desired_width(f32::INFINITY),
+                            );
+                            resp.request_focus();
+                        });
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+                        if filtrados.is_empty() {
+                            ui.label(RichText::new("Sin coincidencias.").color(p.muted).size(12.5));
+                        } else {
+                            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                                for (i, (ico, titulo, tag, acc)) in filtrados.iter().enumerate() {
+                                    let activo = i == self.paleta_sel;
+                                    let fill = if activo { p.accent_soft } else { Color32::TRANSPARENT };
+                                    let mut lbl_clicked = false;
+                                    let mut lbl_hovered = false;
+                                    let r = egui::Frame::new()
+                                        .fill(fill)
+                                        .corner_radius(7)
+                                        .inner_margin(egui::Margin::symmetric(10, 6))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.horizontal(|ui| {
+                                                crate::iconos::icono(ui, *ico, 17.0, if activo { p.accent } else { p.muted });
+                                                let lbl = ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(titulo)
+                                                            .color(if activo { p.accent } else { p.text })
+                                                            .size(13.5),
+                                                    )
+                                                    .sense(egui::Sense::click()),
+                                                );
+                                                lbl_clicked = lbl.clicked();
+                                                lbl_hovered = lbl.hovered();
+                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                    if tag.starts_with("Ctrl+") {
+                                                        theme::keycap(ui, p, tag);
+                                                    } else {
+                                                        ui.label(RichText::new(tag).color(p.muted).size(11.5));
+                                                    }
+                                                });
+                                            });
+                                        });
+                                    let click = ui.interact(r.response.rect, egui::Id::new(("paleta_item", i)), egui::Sense::click());
+                                    if click.hovered() || lbl_hovered {
+                                        self.paleta_sel = i;
+                                    }
+                                    if click.clicked() || lbl_clicked {
+                                        ejecutar = Some(acc.clone());
+                                    }
+                                }
+                            });
+                        }
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("↑↓ navegar · Enter ejecutar · Esc cerrar").size(11.0).color(p.muted));
+                    });
+            });
+        if let Some(acc) = ejecutar {
+            self.paleta_abierta = false;
+            match acc {
+                AccionPaleta::IrVista(v) => {
+                    if self.guardar_pendiente() {
+                        self.vista = v;
                     }
+                }
+                AccionPaleta::AbrirArchivo => self.abrir_dialogo(),
+                AccionPaleta::GuardarExcel => self.iniciar_excel(ctx),
+                AccionPaleta::RevisionBitacoras => {
+                    if let Some(w) = self.work.as_ref() {
+                        self.vista = Vista::Trabajo;
+                        self.revision_bitacoras = Some(crate::revision_ui::Dialogo::nuevo(w, self.corte()));
+                    }
+                }
+                AccionPaleta::CambiarTema => {
+                    self.cfg.tema_oscuro = !self.cfg.tema_oscuro;
+                    self.guardar_cfg();
+                }
+                AccionPaleta::Autodiagnostico => {
+                    if self.guardar_pendiente() {
+                        self.vista = Vista::Ajustes;
+                        self.ajustes_tab = 3;
+                        self.autodiagnostico = Some(crate::autodiagnostico::ejecutar());
+                    }
+                }
+                AccionPaleta::AbrirFila(idx) => {
+                    if self.guardar_pendiente() {
+                        self.vista = Vista::Trabajo;
+                        self.sel = Some(idx);
+                        self.desplazar_sel = true;
+                        self.filtro.clear();
+                        self.filtro_estado = None;
+                        self.filtro_trib.clear();
+                        self.solo_marcadas = false;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Lo que el riel necesita de la sesión (conteos en caché por revisión).
+    fn hechos(&mut self) -> crate::riel::Hechos {
+        if let Some(w) = self.work.as_ref() {
+            if self.view_cache.rev_conteos != self.revision {
+                self.view_cache.conteos = w.conteos();
+                self.view_cache.rev_conteos = self.revision;
+            }
+        }
+        let hay = self.work.is_some();
+        let c = &self.view_cache.conteos;
+        let n = |e: Estado| if hay { c.get(e.label()).copied().unwrap_or(0) } else { 0 };
+        crate::riel::Hechos {
+            descarga_activa: self.descargador.activo_barra().is_some(),
+            hay_trabajo: hay,
+            por_revisar: n(Estado::Propuesta) + n(Estado::Atencion),
+            revisadas: n(Estado::Revisada),
+            borradores: self.borradores.len(),
+            borradores_guardados: self.borradores.iter().filter(|b| b.guardado.is_some()).count(),
+            proyectos: self.proyectos.len(),
+            productos: self.productos.len(),
+        }
+    }
+
+    /// Riel de jornada: marca DP2, «Ir rápido», las cinco estaciones cosidas por el hilo, informes del mes,
+    /// resguardo y preferencias. Reemplaza el menú lateral de 10 ítems.
+    fn nav(&mut self, ctx: &egui::Context, p: &Pal) {
+        let mut abrir_paleta = false;
+        let mut ir: Option<Vista> = None;
+        let hechos = self.hechos();
+        let est = crate::riel::estaciones(&hechos, self.vista);
+        let hasta = crate::riel::hilo_hasta(&est);
+        egui::SidePanel::left("nav")
+            .exact_width(252.0)
+            .resizable(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(p.nav)
+                    .stroke(egui::Stroke::new(1.0_f32, p.border))
+                    .inner_margin(egui::Margin::symmetric(14, 14)),
+            )
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("riel")
+                    .auto_shrink([false, false])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+                    .show(ui, |ui| {
+                let marca = ui
+                    .horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::hover());
+                        pintar_dp2(ui.painter(), rect);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.label(RichText::new("Flow").font(theme::display(ui, 20.0)).color(p.text));
+                            ui.label(RichText::new("Cuaderno de jornada · CSMP").size(11.0).color(p.muted));
+                        });
+                    })
+                    .response;
+                if ui.interact(marca.rect, egui::Id::new("marca_inicio"), egui::Sense::click()).on_hover_text("Inicio").clicked() {
+                    ir = Some(Vista::Inicio);
+                }
+                ui.add_space(10.0);
+                if theme::boton_tam(ui, p, Icono::Buscar, "Ir rápido…   Ctrl+K", theme::Estilo::Secundario, Some(ui.available_width()))
+                    .on_hover_text("Vistas, acciones y causas por RIT o nombre")
+                    .clicked()
+                {
+                    abrir_paleta = true;
+                }
+                ui.add_space(12.0);
+                seccion_riel(ui, p, "TU JORNADA");
+                ui.add_space(2.0);
+                // El hilo va bajo los nodos: se dibuja antes, con las posiciones que tendrán las filas.
+                const ALTO: f32 = 50.0;
+                let gap = ui.spacing().item_spacing.y;
+                let x_nodo = ui.min_rect().left() + 22.0;
+                let y0 = ui.cursor().top() + ALTO / 2.0;
+                let centro = |i: usize| egui::pos2(x_nodo, y0 + i as f32 * (ALTO + gap));
+                for i in 0..4 {
+                    let (a, b) = (centro(i), centro(i + 1));
+                    if i < hasta {
+                        ui.painter().line_segment([a, b], egui::Stroke::new(2.2_f32, p.hilo));
+                    } else {
+                        ui.painter().extend(egui::Shape::dashed_line(&[a, b], egui::Stroke::new(1.4_f32, p.border.gamma_multiply(1.6)), 3.0, 3.0));
+                    }
+                }
+                for (i, e) in est.iter().enumerate() {
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ALTO), egui::Sense::click());
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, e.verbo));
+                    let actual = e.estado == crate::riel::EstadoEstacion::Actual;
+                    let pintor = ui.painter();
+                    if actual {
+                        pintor.rect(rect, 10.0, p.nav_active_bg, egui::Stroke::new(1.0_f32, p.border), egui::StrokeKind::Inside);
+                    } else if resp.hovered() {
+                        pintor.rect_filled(rect, 10.0, if p.dark { Color32::from_white_alpha(10) } else { Color32::from_black_alpha(9) });
+                    }
+                    let c = egui::pos2(x_nodo, rect.center().y);
+                    debug_assert!((c.y - centro(i).y).abs() < 0.5);
+                    match e.estado {
+                        crate::riel::EstadoEstacion::Hecha => {
+                            pintor.circle_filled(c, 13.0, p.accent);
+                            crate::iconos::pintar(pintor, egui::Rect::from_center_size(c, egui::vec2(15.0, 15.0)), Icono::Visto, if p.dark { p.nav } else { Color32::WHITE }, 2.2);
+                        }
+                        crate::riel::EstadoEstacion::Actual => {
+                            pintor.circle_filled(c, 13.0, p.hilo);
+                            pintor.text(c, egui::Align2::CENTER_CENTER, e.n.to_string(), egui::FontId::monospace(12.0), if p.dark { Color32::from_rgb(26, 19, 6) } else { Color32::WHITE });
+                        }
+                        crate::riel::EstadoEstacion::Pendiente => {
+                            pintor.circle_filled(c, 13.0, p.nav);
+                            pintor.circle_stroke(c, 12.5, egui::Stroke::new(1.4_f32, p.border.gamma_multiply(1.6)));
+                            pintor.text(c, egui::Align2::CENTER_CENTER, e.n.to_string(), egui::FontId::monospace(11.5), p.muted);
+                        }
+                    }
+                    let x = rect.left() + 44.0;
+                    let tinta = if actual { p.text } else { p.nav_text };
+                    pintor.text(egui::pos2(x, rect.top() + 9.0), egui::Align2::LEFT_TOP, e.verbo, theme::fuerte(ui, 13.8), tinta);
+                    pintor.text(egui::pos2(x, rect.top() + 28.0), egui::Align2::LEFT_TOP, e.sub, egui::FontId::proportional(11.3), p.muted);
+                    if !e.pendiente.is_empty() {
+                        let color = if actual { if p.dark { p.hilo } else { p.amber } } else { p.muted };
+                        pintor.text(egui::pos2(rect.right() - 8.0, rect.top() + 11.0), egui::Align2::RIGHT_TOP, &e.pendiente, egui::FontId::monospace(10.5), color);
+                    }
+                    if resp.on_hover_text(format!("{} · Ctrl+{}", e.sub, e.n)).clicked() {
+                        ir = Some(e.vista);
+                    }
+                }
+                ui.add_space(12.0);
+                seccion_riel(ui, p, "INFORMES DEL MES");
+                for (v, ico, label, atajo) in [(Vista::Meta4, Icono::Meta4, "Meta 4", "Ctrl+6"), (Vista::Residencia, Icono::Residencia, "Residencia", "Ctrl+7")] {
+                    if item_riel(ui, p, ico, label, atajo, self.vista == v).clicked() {
+                        ir = Some(v);
+                    }
+                }
+                ui.add_space(8.0);
+                seccion_riel(ui, p, "RESGUARDO");
+                if item_riel(ui, p, Icono::Anonimizador, "Anonimizador", "Ctrl+K", self.vista == Vista::Anonimizador).clicked() {
+                    ir = Some(Vista::Anonimizador);
+                }
+                // El pie va al fondo solo con el espacio que sobra; en una ventana baja el riel se desplaza en vez de
+                // dibujar el pie encima de las secciones (antes `bottom_up` los superponía).
+                let id_pie = egui::Id::new("riel_alto_pie");
+                let alto_pie = ui.data(|d| d.get_temp::<f32>(id_pie)).unwrap_or(150.0);
+                let libre = ui.available_height() - alto_pie;
+                ui.add_space(libre.max(8.0));
+                let inicio_pie = ui.cursor().top();
+                for (v, ico, label, atajo) in [(Vista::Contactos, Icono::Contactos, "Contactos", "Ctrl+8"), (Vista::Ajustes, Icono::Ajustes, "Ajustes", "Ctrl+9")] {
+                    if item_riel(ui, p, ico, label, atajo, self.vista == v).clicked() {
+                        ir = Some(v);
+                    }
+                }
+                ui.add_space(4.0);
+                let (ico, t) = if self.cfg.tema_oscuro { (Icono::Sol, "Tema claro") } else { (Icono::Luna, "Tema oscuro") };
+                if theme::boton_tam(ui, p, ico, t, theme::Estilo::Secundario, Some(ui.available_width())).clicked() {
+                    self.cfg.tema_oscuro = !self.cfg.tema_oscuro;
+                    self.guardar_cfg();
+                }
+                ui.add_space(6.0);
+                theme::shield_badge(ui, p.green, Icono::Escudo, "Modo seguro · Solo lectura · CC fijo", p.dark);
+                let medido = ui.min_rect().bottom() - inicio_pie;
+                if (medido - alto_pie).abs() > 0.5 {
+                    ui.data_mut(|d| d.insert_temp(id_pie, medido));
+                    ui.ctx().request_repaint();
+                }
                 });
             });
+        if let Some(v) = ir {
+            if self.guardar_pendiente() {
+                self.vista = v;
+            }
+        }
+        if abrir_paleta {
+            self.paleta_abierta = true;
+            self.paleta_query.clear();
+            self.paleta_sel = 0;
+        }
+    }
+
+    /// Inicio: en tres segundos, qué hay pendiente hoy y por dónde seguir.
+    fn v_inicio(&mut self, ui: &mut egui::Ui, p: &Pal) {
+        use chrono::{Datelike, Timelike};
+        let h = self.hechos();
+        let est = crate::riel::estaciones(&h, Vista::Inicio);
+        let ahora = chrono::Local::now();
+        let saludo = match ahora.hour() {
+            5..=11 => "Buenos días",
+            12..=19 => "Buenas tardes",
+            _ => "Buenas noches",
+        };
+        const DIAS: [&str; 7] = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"];
+        const MESES: [&str; 12] = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+        let fecha = format!("{} {} de {}", DIAS[ahora.weekday().num_days_from_monday() as usize], ahora.day(), MESES[ahora.month0() as usize]);
+        let mut ir: Option<Vista> = None;
+        egui::ScrollArea::vertical().id_salt("inicio").auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_max_width(ui.available_width().min(1180.0));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let ancho_texto = (ui.available_width() - 330.0).max(420.0);
+                ui.vertical(|ui| {
+                    ui.set_width(ancho_texto);
+                    ui.label(RichText::new(fecha.to_uppercase()).monospace().size(11.0).color(if p.dark { p.hilo } else { p.amber }));
+                    ui.label(RichText::new(saludo).font(theme::display(ui, 34.0)).color(p.text));
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(crate::riel::resumen(&h)).size(15.0).color(p.muted));
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if !h.hay_trabajo {
+                            if theme::boton(ui, p, Icono::Abrir, "Abrir Excel o ZIP…", theme::Estilo::Primario).clicked() {
+                                self.abrir_dialogo();
+                            }
+                            if theme::boton(ui, p, Icono::Descargar, "Descargar un paquete", theme::Estilo::Secundario).clicked() {
+                                ir = Some(Vista::Descargador);
+                            }
+                        } else {
+                            let sig = est.iter().find(|e| e.estado == crate::riel::EstadoEstacion::Actual).map(|e| (e.vista, e.verbo)).unwrap_or((Vista::Trabajo, "Revisar"));
+                            if theme::boton(ui, p, Icono::Siguiente, &format!("Seguir: {}", sig.1), theme::Estilo::Primario).clicked() {
+                                ir = Some(sig.0);
+                            }
+                            if theme::boton(ui, p, Icono::Abrir, "Abrir otro archivo…", theme::Estilo::Secundario).clicked() {
+                                self.abrir_dialogo();
+                            }
+                        }
+                    });
+                });
+                crate::arte::mostrar(ui, p, crate::arte::Arte::Portada, 300.0);
+            });
+            ui.add_space(18.0);
+            theme::seccion(ui, p, "Tu jornada");
+            ui.add_space(4.0);
+            ui.columns(5, |cols| {
+                for (i, e) in est.iter().enumerate() {
+                    let ui = &mut cols[i];
+                    let actual = e.estado == crate::riel::EstadoEstacion::Actual;
+                    let hecha = e.estado == crate::riel::EstadoEstacion::Hecha;
+                    let marco = theme::card(p).stroke(egui::Stroke::new(if actual { 1.6_f32 } else { 1.0_f32 }, if actual { p.hilo } else { p.border }));
+                    let r = marco
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.set_min_height(112.0);
+                            ui.horizontal(|ui| {
+                                crate::iconos::icono(ui, e.icono, 24.0, if hecha { p.accent } else if actual { if p.dark { p.hilo } else { p.amber } } else { p.muted });
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if hecha {
+                                        crate::iconos::icono(ui, Icono::Visto, 16.0, p.accent);
+                                    } else {
+                                        theme::keycap(ui, p, &format!("Ctrl+{}", e.n));
+                                    }
+                                });
+                            });
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(format!("{} · {}", e.n, e.verbo)).font(theme::fuerte(ui, 15.0)).color(p.text));
+                            ui.label(RichText::new(e.sub).size(12.0).color(p.muted));
+                            ui.add_space(4.0);
+                            let pend = if e.pendiente.is_empty() { if hecha { "hecho".to_string() } else { "sin pendientes".into() } } else { e.pendiente.clone() };
+                            ui.label(RichText::new(pend).monospace().size(11.5).color(if actual { if p.dark { p.hilo } else { p.amber } } else { p.muted }));
+                        })
+                        .response;
+                    let r = ui.interact(r.rect, egui::Id::new(("inicio_estacion", i)), egui::Sense::click());
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Ir a {}", e.verbo)));
+                    if r.clicked() {
+                        ir = Some(e.vista);
+                    }
+                }
+            });
+            ui.add_space(18.0);
+            ui.columns(2, |cols| {
+                {
+                    let ui = &mut cols[0];
+                    theme::seccion(ui, p, "Informes del mes y resguardo");
+                    ui.add_space(4.0);
+                    for (v, ico, t, d) in [
+                        (Vista::Meta4, Icono::Meta4, "Meta 4", "Informe mensual de metas desde los paquetes del Descargador."),
+                        (Vista::Residencia, Icono::Residencia, "Residencia", "Control mensual en tres pasos: importar, revisar y exportar."),
+                        (Vista::Anonimizador, Icono::Anonimizador, "Anonimizador", "Copias ficticias verificables, con el original intacto."),
+                    ] {
+                        let r = theme::card_subtle(p)
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    crate::iconos::icono(ui, ico, 22.0, p.accent);
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 1.0;
+                                        ui.label(RichText::new(t).font(theme::fuerte(ui, 14.0)).color(p.text));
+                                        ui.label(RichText::new(d).size(12.0).color(p.muted));
+                                    });
+                                });
+                            })
+                            .response;
+                        if ui.interact(r.rect, egui::Id::new(("inicio_informe", t)), egui::Sense::click()).clicked() {
+                            ir = Some(v);
+                        }
+                        ui.add_space(4.0);
+                    }
+                }
+                {
+                    let ui = &mut cols[1];
+                    theme::seccion(ui, p, "Modo seguro");
+                    ui.add_space(4.0);
+                    theme::card(p).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        for (ico, t) in [
+                            (Icono::Candado, "RUS y SATURNO quedan en solo lectura: Flow no escribe en ellos."),
+                            (Icono::Comunicar, "Outlook solo guarda borradores, con CC fijo ucc_concepcion@pjud.cl."),
+                            (Icono::Escudo, "Los datos no salen del equipo; las sesiones duran 60 días."),
+                            (Icono::Ojo, "Flow propone y explica; tú revisas y decides."),
+                        ] {
+                            theme::etiqueta(ui, ico, t, p.text, 13.0);
+                        }
+                    });
+                    ui.add_space(10.0);
+                    if !h.hay_trabajo {
+                        ui.label(RichText::new("¿Solo quieres probar? Usa un libro de ejemplo con datos ficticios:").color(p.muted).size(12.5));
+                        ui.horizontal_wrapped(|ui| {
+                            for m in Mode::ALL {
+                                if ui.button(format!("Ejemplo {}", m.label())).clicked() {
+                                    self.cargar_ejemplo(m);
+                                }
+                            }
+                        });
+                    }
+                }
+            });
+        });
+        if let Some(v) = ir {
+            if self.guardar_pendiente() {
+                self.vista = v;
+            }
+        }
     }
 
     fn barra(&mut self, ctx: &egui::Context, p: &Pal) {
@@ -1416,10 +2061,10 @@ impl App {
             .frame(egui::Frame::new().fill(p.panel).inner_margin(egui::Margin::symmetric(18, 10)).stroke(egui::Stroke::new(1.0_f32, p.border)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if theme::primary(ui, p, "📂  Abrir Excel o ZIP…").on_hover_text("Ctrl+O · Excel de RUS o paquete CSMP · también puedes arrastrar el archivo").clicked() {
+                    if theme::boton(ui, p, Icono::Abrir, "Abrir Excel o ZIP…", theme::Estilo::Primario).on_hover_text("Ctrl+O · Excel de RUS o paquete CSMP · también puedes arrastrar el archivo").clicked() {
                         self.abrir_dialogo();
                     }
-                    if ui.button("💾  Guardar observaciones").on_hover_text("Ctrl+S · copia del Excel original con la observación de cada fila (requiere Excel)").clicked() {
+                    if theme::boton(ui, p, Icono::Excel, "Guardar observaciones", theme::Estilo::Secundario).on_hover_text("Ctrl+S · copia del Excel original con la observación de cada fila (requiere Excel)").clicked() {
                         self.iniciar_excel(ctx);
                     }
                     ui.separator();
@@ -1450,7 +2095,7 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if let Some(w) = &self.work {
                             ui.label(RichText::new(format!("{} · {} filas", w.nombre, w.registros.len())).color(p.muted).size(12.5));
-                            ui.label(RichText::new("📄").color(p.muted));
+                            crate::iconos::icono(ui, Icono::Excel, 16.0, p.muted);
                         } else {
                             ui.label(RichText::new("Sin archivo abierto").color(p.muted).size(12.5));
                         }
@@ -1466,23 +2111,30 @@ impl App {
         let job_activo = self.producto_job.as_ref().map(|(j, _)| j.estado.clone());
         let buscando_act = self.actualizacion_rx.is_some();
         let sin_guardar = self.sucio.is_some() || self.cfg_sucia;
+        let error_guardar = self.sucio_error.clone();
+        let mut reintentar_guardar = false;
         let mut ir_ayuda = false;
         egui::TopBottomPanel::bottom("estado_global")
-            .exact_height(28.0)
+            .exact_height(36.0)
             .frame(
                 egui::Frame::new()
                     .fill(p.panel)
-                    .inner_margin(egui::Margin::symmetric(14, 3))
+                    .inner_margin(egui::Margin::symmetric(14, 4))
                     .stroke(egui::Stroke::new(1.0_f32, p.border)),
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     theme::status_pill(ui, if chrome_ok { p.green } else { p.gray }, chrome_lbl, p, dark);
                     ui.separator();
-                    if sin_guardar {
+                    if let Some(err) = error_guardar.as_deref() {
+                        theme::etiqueta(ui, Icono::Alerta, "Error al guardar", p.red, 12.0).on_hover_text(err);
+                        if ui.small_button("Reintentar").clicked() {
+                            reintentar_guardar = true;
+                        }
+                    } else if sin_guardar {
                         ui.label(RichText::new("● Cambios sin guardar").size(12.0).color(p.amber));
                     } else {
-                        ui.label(RichText::new("✓ Guardado").size(12.0).color(p.green));
+                        theme::etiqueta(ui, Icono::Visto, "Guardado", p.green, 12.0);
                     }
                     if let Some(estado) = job_activo.as_deref().or(descarga_activa) {
                         ui.separator();
@@ -1500,6 +2152,11 @@ impl App {
                     });
                 });
             });
+        if reintentar_guardar {
+            self.sucio_proximo = Some(Instant::now());
+            self.sucio = Some(Instant::now());
+            ctx.request_repaint();
+        }
         if ir_ayuda && self.producto_job.is_none() && self.guardar_pendiente() {
             self.vista = Vista::Ajustes;
             self.ajustes_tab = 3;
@@ -1527,9 +2184,9 @@ impl App {
                         .show(ui, |ui| {
                             ui.set_max_width(420.0);
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new(if *e { "⚠" } else { "ℹ" }).color(c));
+                                crate::iconos::icono(ui, if *e { Icono::Alerta } else { Icono::Info }, 17.0, c);
                                 ui.label(RichText::new(t).color(p.text).size(13.0));
-                                if ui.small_button("✕").clicked() {
+                                if theme::boton_icono(ui, p, Icono::Quitar, "Cerrar aviso").clicked() {
                                     cerrar = Some(i);
                                 }
                             });
@@ -1597,38 +2254,53 @@ impl App {
     /// Edición masiva de las filas marcadas (también las que el filtro oculta) y su «Deshacer».
     fn barra_masiva(&mut self, ui: &mut egui::Ui, p: &Pal) {
         use crate::trabajo::AccionMasiva;
-        let visibles: std::collections::BTreeSet<usize> = self.filtrados().into_iter().collect();
-        let Some(w) = self.work.as_ref() else { return };
-        let marcadas: Vec<usize> = w.registros.iter().enumerate().filter(|(_, r)| r.seleccionada).map(|(i, _)| i).collect();
-        if marcadas.is_empty() && w.historial.is_empty() {
+        let (marcadas, puede_deshacer) = match self.work.as_ref() {
+            Some(w) => {
+                let m: Vec<usize> = w.registros.iter().enumerate().filter(|(_, r)| r.seleccionada).map(|(i, _)| i).collect();
+                (m, !w.historial.is_empty())
+            }
+            None => return,
+        };
+        if marcadas.is_empty() && !puede_deshacer {
             return;
         }
+        let visibles: std::collections::BTreeSet<usize> = self.filtrados().into_iter().collect();
         let ocultas = marcadas.iter().filter(|i| !visibles.contains(i)).count();
-        let puede_deshacer = !w.historial.is_empty();
         let mut accion: Option<AccionMasiva> = None;
         let mut deshacer = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("{} marcadas", marcadas.len())).strong());
-            if ocultas > 0 {
-                ui.label(RichText::new(format!("({ocultas} ocultas por el filtro: también se editan)")).color(p.amber).size(12.5));
-            }
-            ui.add_enabled_ui(!marcadas.is_empty(), |ui| {
-                if ui.button("Revisar marcadas").clicked() {
-                    accion = Some(AccionMasiva::Revisada(true));
-                }
-                egui::ComboBox::from_id_salt("res masivo").selected_text("RES de las marcadas…").show_ui(ui, |ui| {
-                    if ui.selectable_label(false, "Automático").clicked() {
-                        accion = Some(AccionMasiva::Res(String::new()));
+        egui::Frame::new()
+            .fill(p.accent_soft)
+            .stroke(egui::Stroke::new(1.0_f32, p.accent.gamma_multiply(0.45)))
+            .corner_radius(8)
+            .inner_margin(egui::Margin::symmetric(12, 6))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(format!("✓ {} marcadas", marcadas.len())).strong().color(p.accent));
+                    if ocultas > 0 {
+                        ui.label(RichText::new(format!("({ocultas} ocultas por el filtro: también se editan)")).color(p.amber).size(12.0));
                     }
-                    for (k, l) in TIPOS {
-                        if ui.selectable_label(false, l).clicked() {
-                            accion = Some(AccionMasiva::Res(k.into()));
+                    ui.separator();
+                    ui.add_enabled_ui(!marcadas.is_empty(), |ui| {
+                        if theme::success_button(ui, p, "Revisar marcadas").clicked() {
+                            accion = Some(AccionMasiva::Revisada(true));
                         }
-                    }
+                        egui::ComboBox::from_id_salt("res masivo").selected_text("RES de las marcadas…").show_ui(ui, |ui| {
+                            if ui.selectable_label(false, "Automático").clicked() {
+                                accion = Some(AccionMasiva::Res(String::new()));
+                            }
+                            for (k, l) in TIPOS {
+                                if ui.selectable_label(false, l).clicked() {
+                                    accion = Some(AccionMasiva::Res(k.into()));
+                                }
+                            }
+                        });
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        deshacer = ui.add_enabled_ui(puede_deshacer, |ui| theme::boton(ui, p, Icono::Deshacer, "Deshacer", theme::Estilo::Secundario)).inner.on_hover_text("Ctrl+Z · vuelve atrás la última edición masiva").clicked();
+                    });
                 });
             });
-            deshacer = ui.add_enabled(puede_deshacer, egui::Button::new("↶ Deshacer")).on_hover_text("Vuelve atrás la última edición masiva").clicked();
-        });
         let mensaje = if let Some(a) = accion {
             self.work.as_mut().map(|w| w.aplicar_masivo(&marcadas, &a).map(|n| format!("{n} filas cambiadas. Puedes deshacerlo.")))
         } else if deshacer {
@@ -1652,11 +2324,11 @@ impl App {
             theme::card(p).show(ui, |ui| {
                 ui.set_max_width(620.0);
                 ui.vertical_centered(|ui| {
-                    ui.label(RichText::new("🗂").size(42.0).color(p.accent));
+                    crate::iconos::icono(ui, Icono::Revisar, 44.0, p.accent);
                     ui.label(RichText::new("Abre un Excel de RUS o un paquete CSMP").size(22.0).strong());
                     ui.label(RichText::new("Puedes abrir los .xls de SITFA (también HTML o XML), .xlsx, .xlsm y paquetes ZIP del Descargador. Flow propone observaciones con las reglas de Laja, Mulchén y Tomé.").color(p.muted));
                     ui.add_space(12.0);
-                    if theme::primary(ui, p, "📂  Abrir Excel o ZIP…").clicked() {
+                    if theme::boton(ui, p, Icono::Abrir, "Abrir Excel o ZIP…", theme::Estilo::Primario).clicked() {
                         self.abrir_dialogo();
                     }
                     ui.add_space(14.0);
@@ -1725,63 +2397,122 @@ impl App {
         let n_revisada = *self.view_cache.conteos.get("Revisada").unwrap_or(&0);
         let n_excluido = *self.view_cache.conteos.get("Excluido").unwrap_or(&0);
         let n_sin_obs = *self.view_cache.conteos.get("Sin observación").unwrap_or(&0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("Trabajo · {}", modo.label())).size(20.0).strong());
-            ui.label(RichText::new(format!("análisis en {ms} ms{}", cruce.map(|c| format!(" · cruce con «{c}»")).unwrap_or_default())).color(p.muted).size(12.5));
-        });
         let estado = self.work.as_ref().unwrap().paquete.as_ref()
             .map(|p| p.fuente.estado("registros").to_owned());
-        if let Some(estado) = estado {
-            let abrir = ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(format!(
-                    "Paquete CSMP · registros {estado} · análisis tabular"
-                )).color(p.muted).size(12.5));
-                ui.button("Revisión de bitácoras…").clicked()
-            }).inner;
-            if abrir {
-                let w = self.work.as_ref().unwrap();
-                self.revision_bitacoras = Some(crate::revision_ui::Dialogo::nuevo(w, self.corte()));
+        let copia_vinculada = self.work.as_ref().and_then(|w| w.copia.as_ref()).and_then(|c| c.file_name()).map(|n| n.to_string_lossy().to_string());
+        let tiene_cambios = self.work.as_ref().is_some_and(|w| w.cambios.is_some());
+        let n_grupos_avisos = usize::from(tiene_cambios)
+            + usize::from(!self.ordenes.is_empty())
+            + usize::from(!self.view_cache.avisos_paquete.is_empty());
+        let mut abrir_revision = false;
+        let mut actualizar_excel = false;
+        let mut otro_excel = false;
+        theme::cabecera(ui, p, Some((2, "Revisar")), &format!("Trabajo · {}", modo.label()), "");
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("{total} filas · análisis en {ms} ms{}", cruce.map(|c| format!(" · cruce «{c}»")).unwrap_or_default())).color(p.muted).size(12.0));
+            if let Some(ref est) = estado {
+                theme::shield_badge(ui, p.accent, Icono::Paquete, &format!("Paquete CSMP · {est}"), dark);
+                if ui.button("Revisión de bitácoras…").clicked() {
+                    abrir_revision = true;
+                }
             }
+            // H03: siempre visible con trabajo abierto; muestra qué archivo se usará y permite elegir otro.
+            let ayuda = match &copia_vinculada {
+                Some(n) => format!("Trae a Trabajo la revisión hecha en «{n}»: observación, FECHA_OBS, TT, CC y RES"),
+                None => "Elige la copia de Excel revisada y trae a Trabajo su observación, FECHA_OBS, TT, CC y RES".to_string(),
+            };
+            if ui.button("Actualizar desde Excel…").on_hover_text(ayuda).clicked() {
+                actualizar_excel = true;
+            }
+            if let Some(n) = &copia_vinculada {
+                ui.label(RichText::new(format!("Copia: {n}")).color(p.muted).size(12.0));
+                if ui.small_button("Elegir otro archivo…").clicked() {
+                    otro_excel = true;
+                }
+            }
+            if n_grupos_avisos > 0 {
+                let lbl = format!("{n_grupos_avisos} panel(es) de avisos");
+                let btn = egui::Button::new(RichText::new(lbl).color(p.amber).strong().size(12.0))
+                    .fill(if self.avisos_trabajo_abiertos { p.amber.gamma_multiply(0.18) } else { p.card })
+                    .stroke(egui::Stroke::new(1.0_f32, p.amber.gamma_multiply(0.5)))
+                    .corner_radius(12);
+                if ui.add(btn).clicked() {
+                    self.avisos_trabajo_abiertos = !self.avisos_trabajo_abiertos;
+                }
+            }
+        });
+        if abrir_revision {
+            let w = self.work.as_ref().unwrap();
+            self.revision_bitacoras = Some(crate::revision_ui::Dialogo::nuevo(w, self.corte()));
         }
-        if self.work.as_ref().is_some_and(|w| w.copia.is_some()) && ui.button("Actualizar desde Excel").on_hover_text("Trae a Trabajo la revisión hecha en la última copia de Excel guardada: observación, FECHA_OBS, TT, CC y RES").clicked() {
+        if actualizar_excel {
             self.actualizar_desde_excel(None, Default::default());
         }
-        if let Some(c) = self.work.as_ref().and_then(|w| w.cambios.as_ref()) {
-            let m = c.resumen();
-            let egresados: Vec<String> = c.egresados.iter().map(|e| format!("{} · {} · {}", e.rit, e.nombre, e.programa)).collect();
-            egui::CollapsingHeader::new(format!(
-                "Frente a la captura anterior · {} nuevas · {} con fuente cambiada · {} con reglas cambiadas · {} egresadas",
-                m["Nuevas"], m["Fuente"], m["Reglas"], m["Egresados"]
-            ))
-            .id_salt("cambios de captura")
-            .show(ui, |ui| {
-                for e in &egresados {
-                    ui.label(RichText::new(e).color(p.muted).size(12.5));
-                }
-            });
+        if otro_excel {
+            self.actualizar_desde_otro_excel();
         }
-        let ordenes = self.ordenes.clone();
-        if !ordenes.is_empty() {
-            egui::CollapsingHeader::new(format!("Órdenes de búsqueda con avisos · {}", ordenes.len())).id_salt("ordenes de busqueda").show(ui, |ui| {
-                for o in &ordenes {
-                    ui.label(RichText::new(format!("{} · {}", o.rit, o.nombre)).strong());
-                    for a in &o.avisos {
-                        ui.label(RichText::new(a).color(p.muted).size(12.5));
-                    }
-                }
-            });
-        }
-        if !self.view_cache.avisos_paquete.is_empty() {
-            let total_inc: usize = self.view_cache.avisos_paquete.iter().map(|a| a.incidencias).sum();
-            egui::CollapsingHeader::new(format!("Avisos del paquete · {} tipos · {total_inc} incidencias", self.view_cache.avisos_paquete.len()))
-                .id_salt("avisos del paquete")
-                .show(ui, |ui| {
-                    for a in &self.view_cache.avisos_paquete {
-                        let donde = if a.consultas == 1 { "1 consulta".to_string() } else { format!("{} consultas", a.consultas) };
-                        ui.label(RichText::new(format!("{} · {} · {} en {donde}", a.codigo, a.severidad, a.incidencias)).strong());
-                        ui.label(RichText::new(&a.mensaje).color(p.muted).size(12.5));
+        // D04: varias sesiones del mismo archivo con otros cortes: la persona elige cuál retomar.
+        let otras = self.work.as_ref().map(|w| w.sesiones_otros_cortes.clone()).unwrap_or_default();
+        if !otras.is_empty() {
+            let mut elegido = None;
+            theme::card_subtle(p).show(ui, |ui| {
+                ui.label(RichText::new("Hay trabajo guardado de este archivo con otros cortes. Elige cuál retomar (se abrirá con ese corte):").color(p.amber));
+                ui.horizontal_wrapped(|ui| {
+                    for (corte, guardada) in &otras {
+                        let cuando = chrono::DateTime::parse_from_rfc3339(guardada).map(|d| d.format("%d/%m/%Y %H:%M").to_string()).unwrap_or_default();
+                        if ui.button(format!("Corte {} · guardado {cuando}", corte.format("%d/%m/%Y"))).clicked() {
+                            elegido = Some(*corte);
+                        }
                     }
                 });
+            });
+            if let Some(corte) = elegido {
+                let cfg = self.cfg.clone();
+                if let Some(w) = self.work.as_mut() { w.retomar_corte(corte, &cfg); }
+                self.activar_trabajo();
+            }
+        }
+        if self.avisos_trabajo_abiertos && n_grupos_avisos > 0 {
+            ui.add_space(4.0);
+            theme::card_subtle(p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if let Some(c) = self.work.as_ref().and_then(|w| w.cambios.as_ref()) {
+                    let m = c.resumen();
+                    let egresados: Vec<String> = c.egresados.iter().map(|e| format!("{} · {} · {}", e.rit, e.nombre, e.programa)).collect();
+                    egui::CollapsingHeader::new(format!(
+                        "Frente a la captura anterior · {} nuevas · {} con fuente cambiada · {} con reglas cambiadas · {} egresadas",
+                        m["Nuevas"], m["Fuente"], m["Reglas"], m["Egresados"]
+                    ))
+                    .id_salt("cambios de captura")
+                    .show(ui, |ui| {
+                        for e in &egresados {
+                            ui.label(RichText::new(e).color(p.muted).size(12.5));
+                        }
+                    });
+                }
+                if !self.ordenes.is_empty() {
+                    egui::CollapsingHeader::new(format!("Órdenes de búsqueda con avisos · {}", self.ordenes.len())).id_salt("ordenes de busqueda").show(ui, |ui| {
+                        for o in &self.ordenes {
+                            ui.label(RichText::new(format!("{} · {}", o.rit, o.nombre)).strong());
+                            for a in &o.avisos {
+                                ui.label(RichText::new(a).color(p.muted).size(12.5));
+                            }
+                        }
+                    });
+                }
+                if !self.view_cache.avisos_paquete.is_empty() {
+                    let total_inc: usize = self.view_cache.avisos_paquete.iter().map(|a| a.incidencias).sum();
+                    egui::CollapsingHeader::new(format!("Avisos del paquete · {} tipos · {total_inc} incidencias", self.view_cache.avisos_paquete.len()))
+                        .id_salt("avisos del paquete")
+                        .show(ui, |ui| {
+                            for a in &self.view_cache.avisos_paquete {
+                                let donde = if a.consultas == 1 { "1 consulta".to_string() } else { format!("{} consultas", a.consultas) };
+                                ui.label(RichText::new(format!("{} · {} · {} en {donde}", a.codigo, a.severidad, a.incidencias)).strong());
+                                ui.label(RichText::new(&a.mensaje).color(p.muted).size(12.5));
+                            }
+                        });
+                }
+            });
         }
         if let (Some(dialogo), Some(w)) = (&mut self.revision_bitacoras, &self.work) {
             let (abierto, accion, productos) = dialogo.mostrar(ui.ctx(), p, w);
@@ -1804,39 +2535,71 @@ impl App {
                 self.registrar(json, "Revisión de bitácoras · JSON");
             }
         }
-        ui.add_space(2.0);
-        let mut nuevo_filtro: Option<Option<Estado>> = None;
-        ui.horizontal_wrapped(|ui| {
-            let filtro_actual = self.filtro_estado;
-            let mut tarjeta = |ui: &mut egui::Ui, label: &str, n: usize, color: Color32, estado: Option<Estado>| {
-                let activo = filtro_actual == estado;
-                let mut fr = theme::card(p).inner_margin(egui::Margin::symmetric(10, 6));
-                if activo && estado.is_some() {
-                    fr = fr.stroke(egui::Stroke::new(1.5_f32, color));
-                }
-                let r = fr.show(ui, |ui| {
-                    ui.set_min_width(94.0);
-                    ui.label(RichText::new(n.to_string()).size(19.0).strong().color(color));
-                    ui.label(RichText::new(label).size(12.0).color(p.muted));
-                });
-                if ui.interact(r.response.rect, egui::Id::new(("card", label)), egui::Sense::click()).clicked() {
-                    nuevo_filtro = Some(if activo { None } else { estado });
-                }
-            };
-            tarjeta(ui, "Registros", total, p.text, None);
-            tarjeta(ui, "Propuestas", n_propuesta, p.accent, Some(Estado::Propuesta));
-            tarjeta(ui, "Para revisar", n_revisar, p.amber, Some(Estado::Atencion));
-            tarjeta(ui, "Revisadas", n_revisada, p.green, Some(Estado::Revisada));
-            tarjeta(ui, "Excluidos", n_excluido, p.gray, Some(Estado::Excluido));
-            tarjeta(ui, "Sin observación", n_sin_obs, p.muted, Some(Estado::SinObservacion));
-        });
+        ui.add_space(4.0);
         let revisables = total.saturating_sub(n_excluido);
-        let fraccion = if revisables == 0 { 0.0 } else { n_revisada as f32 / revisables as f32 };
-        ui.add(egui::ProgressBar::new(fraccion).desired_height(16.0).text(format!("Revisión: {n_revisada}/{revisables} (sin excluidas)")));
+        let mut nuevo_filtro: Option<Option<Estado>> = None;
+        let filtro_actual = self.filtro_estado;
+        let estados = [
+            (Estado::Revisada, n_revisada, p.green),
+            (Estado::Propuesta, n_propuesta, p.accent),
+            (Estado::Atencion, n_revisar, p.amber),
+            (Estado::SinObservacion, n_sin_obs, p.muted),
+            (Estado::Excluido, n_excluido, p.gray),
+        ];
+        let tramos: Vec<(&str, usize, egui::Color32, bool)> = estados.iter().map(|(e, n, c)| (e.rotulo(), *n, *c, filtro_actual == Some(*e))).collect();
+        if let Some(i) = theme::barra_estados(ui, p, &tramos) {
+            let e = estados[i].0;
+            nuevo_filtro = Some(if filtro_actual == Some(e) { None } else { Some(e) });
+        }
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            if theme::leyenda_estado(ui, p, "Todos", total, p.text, filtro_actual.is_none()).clicked() {
+                nuevo_filtro = Some(None);
+            }
+            for (e, n, c) in estados {
+                let activo = filtro_actual == Some(e);
+                if theme::leyenda_estado(ui, p, e.rotulo(), n, c, activo).clicked() {
+                    nuevo_filtro = Some(if activo { None } else { Some(e) });
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new(format!("Visadas {n_revisada} de {revisables}")).font(theme::fuerte(ui, 12.5)).color(if n_revisada == revisables && revisables > 0 { p.green } else { p.muted }));
+            });
+        });
+        ui.add_space(4.0);
+        let siguiente: Option<(&str, String, &str, Option<Estado>)> = if n_revisar > 0 {
+            Some(("decide las filas que piden tu criterio", format!("{n_revisar} filas sin observación automática segura: Flow explica por qué en cada una."), "Ver la primera", Some(Estado::Atencion)))
+        } else if n_propuesta > 0 {
+            Some(("visa las propuestas", format!("{n_propuesta} observaciones propuestas por las reglas esperan tu lectura."), "Ver la primera", Some(Estado::Propuesta)))
+        } else if revisables > 0 {
+            Some(("pasa a Comunicar", "Toda la revisión está visada: revisa los borradores de correo.".to_string(), "Ir a Correos", None))
+        } else {
+            None
+        };
+        if let Some((que, detalle, accion, filtro)) = siguiente {
+            if theme::siguiente_paso(ui, p, Icono::Siguiente, que, &detalle, accion) {
+                match filtro {
+                    Some(e) => {
+                        nuevo_filtro = Some(Some(e));
+                        let primera = self.work.as_ref().and_then(|w| w.registros.iter().position(|r| r.estado() == e));
+                        if let Some(i) = primera {
+                            self.sel = Some(i);
+                            self.desplazar_sel = true;
+                        }
+                    }
+                    None => {
+                        if self.guardar_pendiente() {
+                            self.vista = Vista::Correos;
+                        }
+                    }
+                }
+            }
+        }
         if let Some(f) = nuevo_filtro {
             self.filtro_estado = f;
         }
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         if self.trib_cache.0 != self.revision {
             let w = self.work.as_ref().unwrap();
             let mut t: Vec<String> = w.registros.iter().map(|r| w.tribunal_clave(r)).collect();
@@ -1847,9 +2610,9 @@ impl App {
         let tribunales = self.trib_cache.1.clone();
         let mut marcar_visibles = false;
         let mut marcar_seleccion: Option<bool> = None;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let foco = ui.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::F)));
-            let r = ui.add(egui::TextEdit::singleline(&mut self.filtro).id_source("filtro_trabajo").hint_text("Buscar RIT, nombre, RUT, programa u observación").desired_width((ui.available_width() * 0.45).clamp(150.0, 380.0)));
+            let r = ui.add(egui::TextEdit::singleline(&mut self.filtro).id_source("filtro_trabajo").hint_text("Buscar RIT, nombre, RUT, programa u observación (Ctrl+F)").desired_width((ui.available_width() * 0.34).clamp(170.0, 340.0)));
             if foco { r.request_focus(); }
             egui::ComboBox::from_id_salt("ftrib")
                 .selected_text(if self.filtro_trib.is_empty() { "Todos los tribunales".to_string() } else { self.filtro_trib.clone() })
@@ -1860,22 +2623,19 @@ impl App {
                     }
                 });
             ui.checkbox(&mut self.solo_marcadas, "Solo filas marcadas");
-        });
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("☑ Marcar visibles").on_hover_text("Marca todas las filas que muestra el filtro actual").clicked() {
+            ui.separator();
+            if theme::boton(ui, p, Icono::Visto, "Marcar visibles", theme::Estilo::Secundario).on_hover_text("Marca todas las filas que muestra el filtro actual").clicked() {
                 marcar_seleccion = Some(true);
             }
-            if ui.button("☐ Desmarcar todas").clicked() {
+            if theme::boton(ui, p, Icono::Quitar, "Desmarcar todas", theme::Estilo::Secundario).clicked() {
                 marcar_seleccion = Some(false);
             }
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("↻  Volver a analizar…").on_hover_text("Descarta ediciones y marcas y aplica las reglas desde cero").clicked() {
-                    self.confirmar_reinicio = true;
-                }
-                if ui.button("✔  Marcar visibles como revisadas").clicked() {
-                    marcar_visibles = true;
-                }
-            });
+            if theme::boton(ui, p, Icono::Sello, "Marcar visibles como revisadas", theme::Estilo::Secundario).clicked() {
+                marcar_visibles = true;
+            }
+            if theme::boton(ui, p, Icono::Recargar, "Volver a analizar…", theme::Estilo::Secundario).on_hover_text("Descarta ediciones y marcas y aplica las reglas desde cero").clicked() {
+                self.confirmar_reinicio = true;
+            }
         });
         if let Some(marcar) = marcar_seleccion {
             let visibles = if marcar { self.filtrados() } else { Vec::new() };
@@ -1924,11 +2684,11 @@ impl App {
                 self.marcar_sucio();
             }
         }
-        let ancho_det = (ui.available_width() * 0.34).clamp(330.0, 520.0);
+        let ancho_det = (ui.available_width() * 0.35).clamp(395.0, 520.0);
         egui::SidePanel::right("panel_detalle")
             .resizable(true)
             .default_width(ancho_det)
-            .min_width(320.0)
+            .min_width(340.0)
             .max_width(640.0)
             .show_separator_line(false)
             .frame(egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 0, top: 0, bottom: 0 }))
@@ -2043,30 +2803,30 @@ impl App {
                             cambio = true;
                         }
                     });
-                    row.col(|ui| theme::chip(ui, estado.label(), App::color_estado(p, estado), dark));
+                    row.col(|ui| theme::chip(ui, estado.rotulo(), App::color_estado(p, estado), dark));
                     row.col(|ui| {
                         ui.label(RichText::new(rit).monospace().size(12.5));
                     });
                     row.col(|ui| {
-                        ui.label(nombre);
+                        ui.label(RichText::new(nombre).font(theme::denso(ui, 13.5)));
                     });
                     row.col(|ui| {
-                        ui.label(RichText::new(prog).color(p.muted));
+                        ui.label(RichText::new(prog).font(theme::denso(ui, 13.0)).color(p.muted));
                     });
                     row.col(|ui| {
-                        ui.label(RichText::new(tribunal).size(12.5));
+                        ui.label(RichText::new(tribunal).font(theme::denso(ui, 12.5)));
                     });
                     row.col(|ui| {
                         ui.label(metric);
                     });
                     row.col(|ui| {
                         if editada {
-                            ui.label(RichText::new("✎").color(p.amber)).on_hover_text("Editada por ti");
+                            crate::iconos::icono(ui, Icono::Editar, 14.0, p.amber).on_hover_text("Editada por ti");
                         }
                         if n_acc > 0 {
-                            ui.label(RichText::new(format!("✉{n_acc}")).color(p.accent).size(12.0)).on_hover_text("Genera correos o proyectos");
+                            theme::etiqueta(ui, Icono::Comunicar, &n_acc.to_string(), p.accent, 12.0).on_hover_text("Genera correos o proyectos");
                         }
-                        let lbl = ui.label(RichText::new(obs).size(12.5));
+                        let lbl = ui.label(RichText::new(obs).font(theme::denso(ui, 12.5)));
                         if !obs_full.is_empty() {
                             lbl.on_hover_text(obs_full);
                         }
@@ -2114,9 +2874,10 @@ impl App {
         let mostrar_cronologia = self.screenshot.is_some();
         ui.horizontal_wrapped(|ui| {
             for (j, titulo) in ["Observación", "Contexto SITFA", "Datos RUS", "Bitácora"].into_iter().enumerate() {
-                ui.selectable_value(&mut self.inspector_tab, j, titulo);
+                theme::segmented_tab(ui, &mut self.inspector_tab, j, titulo, p);
             }
         });
+        ui.add_space(4.0);
         let tab = self.inspector_tab;
         let mut cambio = false;
         let mut consignacion: Option<(String, bool)> = None;
@@ -2137,22 +2898,30 @@ impl App {
             let rut = w.value(&w.registros[i], "rut");
             let headers = w.headers.clone();
             let consignados = w.consignados(&w.registros[i]);
+            // D07: en modo automático se muestran los tipos que genera la fila («Auto · PC_IE + NOMENCL»).
+            let rotulo_auto = {
+                let (modo, tipos) = crate::productos::res_efectiva(w, &w.registros[i]);
+                if modo == "auto" && !tipos.is_empty() { format!("Auto · {}", tipos.join(" + ")) } else { "Automático".to_string() }
+            };
             if tab == 0 { theme::card(p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     let e = w.registros[i].estado();
-                    theme::chip(ui, e.label(), App::color_estado(p, e), dark);
-                    ui.label(RichText::new(format!("Fila {}", w.registros[i].fila_excel)).color(p.muted).size(12.0));
+                    theme::chip(ui, e.rotulo(), App::color_estado(p, e), dark);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(format!("Fila {}", w.registros[i].fila_excel)).color(p.muted).size(11.5));
+                    });
                 });
-                ui.label(RichText::new(if nombre.is_empty() { "(sin nombre)".to_string() } else { nombre }).size(18.0).strong());
-                ui.label(RichText::new(format!("{rit}  ·  {rut}")).monospace().color(p.muted));
+                ui.add_space(2.0);
+                ui.label(RichText::new(if nombre.is_empty() { "(sin nombre)".to_string() } else { nombre }).size(17.5).strong().color(p.text));
+                ui.label(RichText::new(format!("{rit}  ·  {rut}")).monospace().size(12.5).color(p.accent));
                 if let Some(c) = w.cambios.as_ref().zip(w.id_registro(&w.registros[i])).and_then(|(c, id)| c.filas.get(&id)) {
                     if c.tipo != crate::conciliar::Tipo::SinCambio {
                         let campos = if c.campos.is_empty() { String::new() } else { format!(" · {}", c.campos.join(", ")) };
-                        ui.label(RichText::new(format!("Frente a la captura anterior: {}{campos}", c.tipo.etiqueta())).color(p.amber).size(12.5));
+                        ui.label(RichText::new(format!("Frente a la captura anterior: {}{campos}", c.tipo.etiqueta())).color(p.amber).size(12.0));
                     }
                 }
-                ui.label(RichText::new(format!("{prog}  ·  {trib}")).color(p.muted));
+                ui.label(RichText::new(format!("{prog}  ·  {trib}")).color(p.muted).size(12.5));
                 ui.add_space(8.0);
                 theme::seccion(ui, p, "Observación");
                 let r = &mut w.registros[i];
@@ -2162,38 +2931,45 @@ impl App {
                     r.editada = if texto == r.propuesta { None } else { Some(texto) };
                     cambio = true;
                 }
+                ui.add_space(4.0);
                 let atajo = ui.input_mut(|inp| inp.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Enter)));
-                ui.horizontal(|ui| {
-                    let label = if r.revisada { "✔ Revisada" } else { "Marcar revisada" };
+                ui.horizontal_wrapped(|ui| {
+                    let label = if r.revisada { "Revisada" } else { "Marcar revisada" };
                     let b = if r.revisada {
-                        ui.add(egui::Button::new(RichText::new(label).color(Color32::WHITE).strong()).fill(p.reviewed_bg))
+                        theme::boton(ui, p, Icono::Sello, label, theme::Estilo::Exito)
                     } else {
-                        theme::primary(ui, p, label)
+                        theme::boton(ui, p, Icono::Visto, label, theme::Estilo::Primario)
                     };
                     if b.on_hover_text("Ctrl+Enter (o Espacio en la tabla)").clicked() || atajo {
                         r.revisada = !r.revisada;
                         cambio = true;
                     }
-                    if r.editada.is_some() && ui.button("↺ Restaurar propuesta").clicked() {
+                    if r.editada.is_some() && theme::boton(ui, p, Icono::Deshacer, "Restaurar propuesta", theme::Estilo::Secundario).clicked() {
                         r.editada = None;
                         cambio = true;
                     }
-                    if ui.button("📋 Copiar").on_hover_text("Copia la observación para pegarla en la bitácora de RUS").clicked() {
+                    if theme::boton(ui, p, Icono::Copiar, "Copiar", theme::Estilo::Secundario).on_hover_text("Copia la observación para pegarla en la bitácora de RUS").clicked() {
                         ui.ctx().copy_text(r.observacion().to_string());
                     }
                 });
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("RES").color(p.muted));
+                    ui.label(RichText::new("RES").color(p.muted).size(12.5));
                     egui::ComboBox::from_id_salt("res")
-                        .selected_text(if r.res.is_empty() { "Automático".to_string() } else { r.res.clone() })
+                        .selected_text(if r.res.is_empty() { rotulo_auto.clone() } else { r.res.clone() })
                         .show_ui(ui, |ui| {
-                            if ui.selectable_label(r.res.is_empty(), "Automático").clicked() {
+                            // D07: la elección escribe la decisión estructurada y la celda juntas.
+                            if ui.selectable_label(r.res.is_empty(), rotulo_auto.as_str()).clicked() {
                                 r.res.clear();
+                                r.resolucion = "auto".into();
+                                r.res_sis_automatica = false;
                                 cambio = true;
                             }
                             for (k, l) in TIPOS {
                                 if ui.selectable_label(r.res == k, l).clicked() {
                                     r.res = k.into();
+                                    r.resolucion = k.into();
+                                    r.res_sis_automatica = false;
                                     cambio = true;
                                 }
                             }
@@ -2205,61 +2981,71 @@ impl App {
                     }
                 });
                 if !r.acciones.is_empty() {
-                    ui.add_space(4.0);
+                    ui.add_space(6.0);
                     theme::seccion(ui, p, "Genera");
                     ui.horizontal_wrapped(|ui| {
                         for a in &r.acciones {
-                            let t = match *a {
-                                "programa_espera" => "✉ Lista de espera",
-                                "programa_vencido" => "✉ Informe pendiente",
-                                "programa_por_vencer" => "✉ Informe por vencer",
-                                "medidas" => "✉ Nómina de medidas",
-                                "PC_IE" => "⚖ PC_IE",
-                                "PC_INFO" => "⚖ PC_INFO",
-                                _ => "⚖ NOMENCL",
+                            let (ico, t) = match *a {
+                                "programa_espera" => (Icono::Comunicar, "Lista de espera"),
+                                "programa_vencido" => (Icono::Comunicar, "Informe pendiente"),
+                                "programa_por_vencer" => (Icono::Comunicar, "Informe por vencer"),
+                                "medidas" => (Icono::Comunicar, "Nómina de medidas"),
+                                "PC_IE" => (Icono::Resolver, "PC_IE"),
+                                "PC_INFO" => (Icono::Resolver, "PC_INFO"),
+                                _ => (Icono::Resolver, "NOMENCL"),
                             };
-                            theme::chip(ui, t, p.accent, dark);
+                            theme::chip_icono(ui, ico, t, p.accent, dark);
                         }
                     });
                 }
                 if !r.excluido {
-                    ui.add_space(4.0);
-                    theme::seccion(ui, p, "Gestión de correo de esta fila");
-                    for (tipo, etiqueta) in [
-                        ("programa_espera", "Lista de espera"),
-                        ("programa_vencido", "Informe pendiente"),
-                        ("programa_por_vencer", "Informe por vencer"),
-                        ("medidas", "Nómina de medidas"),
-                    ] {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(etiqueta).color(p.muted));
-                            let actual = match r.gestiones_correo.get(tipo).map(String::as_str) {
-                                Some("include") => "Incluir siempre",
-                                Some("omit") => "Omitir",
-                                _ => "Automático",
-                            };
-                            egui::ComboBox::from_id_salt(("gestion correo", tipo)).selected_text(actual).show_ui(ui, |ui| {
-                                if ui.selectable_label(actual == "Automático", "Automático").clicked() {
-                                    r.gestiones_correo.remove(tipo);
-                                    cambio = true;
-                                }
-                                if ui.selectable_label(actual == "Incluir siempre", "Incluir siempre").clicked() {
-                                    r.gestiones_correo.insert(tipo.into(), "include".into());
-                                    cambio = true;
-                                }
-                                if ui.selectable_label(actual == "Omitir", "Omitir").clicked() {
-                                    r.gestiones_correo.insert(tipo.into(), "omit".into());
-                                    cambio = true;
-                                }
-                            });
+                    ui.add_space(6.0);
+                    let n_pers = r.gestiones_correo.len();
+                    let titulo_g = if n_pers == 0 {
+                        "Gestión de correo de esta fila (Automático)".to_string()
+                    } else {
+                        format!("Gestión de correo de esta fila ({n_pers} personalizada/s)")
+                    };
+                    egui::CollapsingHeader::new(RichText::new(titulo_g).size(12.5).color(p.muted))
+                        .id_salt(("gestion_correo_fila", i))
+                        .default_open(n_pers > 0)
+                        .show(ui, |ui| {
+                            for (tipo, etiqueta) in [
+                                ("programa_espera", "Lista de espera"),
+                                ("programa_vencido", "Informe pendiente"),
+                                ("programa_por_vencer", "Informe por vencer"),
+                                ("medidas", "Nómina de medidas"),
+                            ] {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(etiqueta).color(p.muted).size(12.5));
+                                    let actual = match r.gestiones_correo.get(tipo).map(String::as_str) {
+                                        Some("include") => "Incluir siempre",
+                                        Some("omit") => "Omitir",
+                                        _ => "Automático",
+                                    };
+                                    egui::ComboBox::from_id_salt(("gestion correo", tipo)).selected_text(actual).show_ui(ui, |ui| {
+                                        if ui.selectable_label(actual == "Automático", "Automático").clicked() {
+                                            r.gestiones_correo.remove(tipo);
+                                            cambio = true;
+                                        }
+                                        if ui.selectable_label(actual == "Incluir siempre", "Incluir siempre").clicked() {
+                                            r.gestiones_correo.insert(tipo.into(), "include".into());
+                                            cambio = true;
+                                        }
+                                        if ui.selectable_label(actual == "Omitir", "Omitir").clicked() {
+                                            r.gestiones_correo.insert(tipo.into(), "omit".into());
+                                            cambio = true;
+                                        }
+                                    });
+                                });
+                            }
                         });
-                    }
                 }
                 if !r.avisos.is_empty() || !r.marcas.is_empty() {
                     ui.add_space(4.0);
                     theme::seccion(ui, p, "Avisos");
                     for a in &r.avisos {
-                        ui.label(RichText::new(format!("⚠ {a}")).color(p.amber).size(12.5));
+                        theme::etiqueta(ui, Icono::Alerta, a, p.amber, 12.5);
                     }
                     for m in &r.marcas {
                         ui.label(RichText::new(format!("● Nivel {}: {}", m.nivel, m.texto)).color(if m.nivel >= 3 { p.red } else { p.amber }).size(12.5));
@@ -2406,7 +3192,8 @@ impl App {
                                         .default_open(nombre == "Última del centro")
                                         .show(ui, |ui| {
                                             for evento in entradas {
-                                                ui.label(format!("{} · {}", evento.fecha.format("%d/%m/%Y"), evento.texto));
+                                                let origen = if evento.al_tribunal { "Gestión del Centro con cargo al tribunal · " } else { "" };
+                                                ui.label(format!("{} · {origen}{}", evento.fecha.format("%d/%m/%Y"), evento.texto));
                                             }
                                         });
                                 }
@@ -2570,9 +3357,16 @@ impl App {
     fn v_correos(&mut self, ui: &mut egui::Ui, p: &Pal) {
         self.actualizar_obsoletos();
         let obsoletos_b = self.obsoletos.1.clone();
-        theme::titulo(ui, p, "Correos", "Borradores listos para revisar: en Borradores de Outlook o como .eml sin enviar. Nunca se envían. Todos llevan CC a ucc_concepcion@pjud.cl.");
-        ui.label(RichText::new("Solo borradores · CC fijo ucc_concepcion@pjud.cl").strong().color(p.green));
+        theme::cabecera(ui, p, Some((3, "Comunicar")), "Correos", "Borradores listos para revisar: en Borradores de Outlook o como .eml sin enviar. Nunca se envían.");
+        ui.horizontal_wrapped(|ui| {
+            theme::shield_badge(ui, p.green, Icono::Candado, "Solo borradores · CC fijo ucc_concepcion@pjud.cl", p.dark);
+        });
+        ui.add_space(4.0);
+        if self.work.is_none() && self.borradores.is_empty() && theme::siguiente_paso(ui, p, Icono::Abrir, "abre el archivo del día", "Los borradores por lote salen de las filas de Trabajo. Un correo suelto o desde plantilla no necesita archivo.", "Abrir un archivo…") {
+            self.abrir_dialogo();
+        }
         self.correo_manual(ui, p);
+        self.correo_desde_plantilla(ui, p);
         let mut accion: Option<&'static str> = None;
         let mut guardar_destino = false;
         let mut particular = false;
@@ -2619,10 +3413,22 @@ impl App {
                     guardar_destino = true;
                 }
             });
+            // U07 (D16): saludo por lote; se recuerda la última elección.
+            let saludo_antes = self.cfg.saludo;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Saludo").color(p.muted));
+                for s in crate::config::Saludo::TODOS {
+                    ui.radio_value(&mut self.cfg.saludo, s, s.etiqueta());
+                }
+            });
+            if self.cfg.saludo != saludo_antes {
+                self.cambiar_saludo(saludo_antes);
+                guardar_destino = true;
+            }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let hay = self.work.is_some();
-                if ui.add_enabled_ui(hay, |ui| theme::primary(ui, p, "✉  Preparar borradores")).inner.clicked() {
+                if ui.add_enabled_ui(hay, |ui| theme::boton(ui, p, Icono::Comunicar, "Preparar borradores", theme::Estilo::Primario)).inner.clicked() {
                     accion = Some("preparar");
                 }
                 let particulares: Vec<(String, String)> = self
@@ -2652,14 +3458,19 @@ impl App {
                 }
                 if !self.borradores.is_empty() {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::primary(ui, p, "💾  Guardar borradores marcados").clicked() {
+                        if theme::boton(ui, p, Icono::Guardar, "Guardar borradores marcados", theme::Estilo::Primario).clicked() {
                             accion = Some("guardar");
                         }
                     });
                 }
             });
             if !self.modalidades.iter().any(|x| *x) {
-                ui.label(RichText::new("Marca al menos una modalidad para preparar borradores.").color(p.amber));
+                ui.horizontal_wrapped(|ui| {
+                    theme::etiqueta(ui, Icono::Alerta, "Marca al menos una modalidad para preparar borradores.", p.amber, 12.5);
+                    if theme::boton(ui, p, Icono::Visto, "Marcar todas las modalidades", theme::Estilo::Secundario).clicked() {
+                        self.modalidades.iter_mut().for_each(|m| *m = true);
+                    }
+                });
             }
         });
         if guardar_destino {
@@ -2692,6 +3503,16 @@ impl App {
         let mut conciliar_incierto: Option<String> = None;
         let mut usar_sugerencia: Option<(usize, String, String)> = None;
         let mut correo_editado = false;
+        let mut eliminar = None;
+        ui.horizontal(|ui| {
+            let hay_no_marcados = self.borradores.iter().any(|b| !b.incluir);
+            if ui.add_enabled(hay_no_marcados, egui::Button::new("Eliminar no marcados")).clicked() {
+                self.eliminar_borradores(|_, b| !b.incluir);
+            }
+            if ui.add_enabled_ui(!self.borradores_eliminados.is_empty(), |ui| theme::boton(ui, p, Icono::Deshacer, "Deshacer eliminación", theme::Estilo::Secundario)).inner.clicked() {
+                self.deshacer_eliminacion_borradores();
+            }
+        });
         egui::SidePanel::left("correos_lista")
             .resizable(true)
             .default_width(320.0)
@@ -2712,20 +3533,32 @@ impl App {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 correo_editado |= ui.checkbox(&mut b.incluir, "").changed();
-                                ui.add(egui::Label::new(RichText::new(&b.titulo).strong().size(13.0)).truncate()).on_hover_text(&b.titulo);
+                                // El «×» se ubica primero desde la derecha: un título largo se trunca en el espacio que
+                                // queda y no ensancha la tarjeta por sobre el panel de detalle.
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.small_button("×").on_hover_text("Eliminar borrador").clicked() {
+                                        eliminar = Some(j);
+                                    }
+                                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                        ui.add(egui::Label::new(RichText::new(&b.titulo).strong().size(13.0)).truncate()).on_hover_text(&b.titulo);
+                                    });
+                                });
                             });
                             let falta = b.para.trim().is_empty();
-                            let para = if falta { "⚠ Falta destinatario".to_string() } else { b.para.clone() };
-                            ui.add(egui::Label::new(RichText::new(para).size(12.0).color(if falta { p.amber } else { p.muted })).truncate());
+                            if falta {
+                                theme::etiqueta(ui, Icono::Alerta, "Falta destinatario", p.amber, 12.0);
+                            } else {
+                                ui.add(egui::Label::new(RichText::new(b.para.clone()).size(12.0).color(p.muted)).truncate());
+                            }
                             ui.horizontal(|ui| {
                                 if let Some(n) = &b.nomina {
-                                    ui.label(RichText::new(format!("📎 {} filas", n.incluir.iter().filter(|x| **x).count())).size(12.0).color(p.muted));
+                                    theme::etiqueta(ui, Icono::Adjunto, &format!("{} filas", n.incluir.iter().filter(|x| **x).count()), p.muted, 12.0);
                                 }
                                 if b.guardado.is_some() {
-                                    ui.label(RichText::new("✔ guardado").size(12.0).color(p.green));
+                                    theme::etiqueta(ui, Icono::Visto, "guardado", p.green, 12.0);
                                 }
                                 if obsoletos_b.get(j).copied().unwrap_or(false) {
-                                    ui.label(RichText::new("⚠ desactualizado").size(12.0).color(p.amber)).on_hover_text(crate::preparados::OBSOLETO);
+                                    theme::etiqueta(ui, Icono::Alerta, "desactualizado", p.amber, 12.0).on_hover_text(crate::preparados::OBSOLETO);
                                 }
                             });
                         }));
@@ -2750,7 +3583,7 @@ impl App {
                             ui.label(RichText::new("Para").color(p.muted));
                             if ui.add(egui::TextEdit::singleline(&mut b.para).id_source(("para", j)).desired_width(f32::INFINITY).hint_text("correo@example.invalid; otro@example.invalid")).changed() { b.para_automatico = None; correo_editado = true; }
                             ui.end_row();
-                            ui.label(RichText::new("CC").color(p.muted));
+                            theme::etiqueta(ui, Icono::Candado, "CC", p.muted, 12.5).on_hover_text(format!("{CC_OBLIGATORIO} va siempre en copia: Flow lo agrega al guardar y no se puede quitar."));
                             correo_editado |= ui.add(egui::TextEdit::singleline(&mut b.cc).id_source(("cc", j)).desired_width(f32::INFINITY)).changed();
                             ui.end_row();
                             ui.label(RichText::new("Asunto").color(p.muted));
@@ -2781,10 +3614,13 @@ impl App {
                         }
                         correo_editado |= ui.add(egui::TextEdit::multiline(&mut b.cuerpo).id_source(("cuerpo", j)).desired_rows(9).desired_width(f32::INFINITY)).changed();
                         ui.horizontal(|ui| {
-                            if theme::primary(ui, p, "💾  Guardar este borrador").clicked() {
+                            if theme::boton(ui, p, Icono::Guardar, "Guardar este borrador", theme::Estilo::Primario).clicked() {
                                 guardar_uno = Some(j);
                             }
-                            if b.nomina.is_some() && ui.button("📎 Guardar solo la nómina").clicked() {
+                            if theme::boton(ui, p, Icono::Basura, "Eliminar borrador", theme::Estilo::Peligro).clicked() {
+                                eliminar = Some(j);
+                            }
+                            if b.nomina.is_some() && theme::boton(ui, p, Icono::Adjunto, "Guardar solo la nómina", theme::Estilo::Secundario).clicked() {
                                 guardar_nomina = Some(j);
                             }
                             if incierto && ui.button("Ya lo revisé en Outlook").on_hover_text("Outlook no confirmó el guardado: revisa Borradores y, si no está, permite guardarlo de nuevo").clicked() {
@@ -2822,7 +3658,7 @@ impl App {
                                             let ancho = col_widths.get(c).copied().unwrap_or(135.0);
                                             correo_editado |= ui.add(egui::TextEdit::singleline(v).id_source(("nomina", j, k, c)).desired_width(ancho).font(egui::TextStyle::Small)).changed();
                                         }
-                                        if ui.small_button("✕").on_hover_text("Quitar fila de la nómina").clicked() {
+                                        if ui.small_button("×").on_hover_text("Quitar fila de la nómina").clicked() {
                                             quitar = Some(k);
                                         }
                                         ui.end_row();
@@ -2834,7 +3670,7 @@ impl App {
                                 n.rows.remove(k);
                                 n.incluir.remove(k);
                             }
-                            if ui.small_button("＋ Agregar fila").clicked() {
+                            if ui.small_button("+ Agregar fila").clicked() {
                                 correo_editado = true;
                                 n.rows.push(vec![String::new(); n.headers.len()]);
                                 n.incluir.push(true);
@@ -2843,6 +3679,10 @@ impl App {
                     }
             });
         });
+        if let Some(idx) = eliminar {
+            self.eliminar_borradores(|i, _| i == idx);
+            return;
+        }
         if correo_editado { self.marcar_sucio(); }
         if let Some((idx, nombre_contacto, correo)) = usar_sugerencia {
             self.aplicar_sugerencia_alias(idx, &nombre_contacto, &correo);
@@ -2911,6 +3751,34 @@ impl App {
         MODALIDADES.iter().zip(self.modalidades).filter(|(_, on)| *on).map(|((k, _), _)| *k).collect()
     }
 
+    /// U07: re-renderiza los borradores no guardados con el saludo nuevo. Uno sin editar se vuelve a redactar desde
+    /// su plantilla; uno editado solo cambia su primera línea de saludo. Los ya guardados en Outlook no se tocan.
+    fn cambiar_saludo(&mut self, anterior: crate::config::Saludo) {
+        let Some(w) = &self.work else { return };
+        let mods = self.opciones_modalidades();
+        let tribs: Vec<String> = self.tribunales_sel.iter().cloned().collect();
+        let o = productos::OpcionesCorreo { modalidades: &mods, tribunales: &tribs, solo_seleccionadas: self.solo_sel_correo };
+        let cfg_antes = Config { saludo: anterior, ..self.cfg.clone() };
+        let antes = productos::preparar_borradores(w, &cfg_antes, &o);
+        let ahora = productos::preparar_borradores(w, &self.cfg, &o);
+        let mut cambiados = 0;
+        for b in self.borradores.iter_mut().filter(|b| b.guardado.is_none()) {
+            let par = |lista: &[crate::productos::Borrador]| lista.iter().find(|x| x.kind == b.kind && x.titulo == b.titulo).map(|x| x.cuerpo.clone());
+            let nuevo = match (par(&antes), par(&ahora)) {
+                (Some(previo), Some(nuevo)) if previo == b.cuerpo => nuevo,
+                _ => productos::aplicar_saludo(&b.cuerpo, self.cfg.saludo),
+            };
+            if nuevo != b.cuerpo {
+                b.cuerpo = nuevo;
+                cambiados += 1;
+            }
+        }
+        if cambiados > 0 {
+            self.marcar_sucio();
+            self.aviso(format!("Saludo «{}» aplicado a {cambiados} borrador(es) sin guardar.", self.cfg.saludo.etiqueta()), false);
+        }
+    }
+
     fn preparar_correos(&mut self) {
         let Some(w) = &self.work else { return };
         let mods = self.opciones_modalidades();
@@ -2924,7 +3792,7 @@ impl App {
         // Volver a preparar conserva lo editado en cada borrador (mismo tipo y título).
         let mut out = Vec::new();
         for mut b in nuevos {
-            if let Some(v) = self.borradores.iter().find(|v| v.kind == b.kind && v.titulo == b.titulo && v.guardado.is_none()) {
+            if let Some(v) = self.borradores.iter().find(|v| !v.personalizado() && v.kind == b.kind && v.titulo == b.titulo && v.guardado.is_none()) {
                 if v.para_automatico.as_deref() != Some(v.para.as_str()) {
                     b.para = v.para.clone();
                     b.para_automatico = None;
@@ -2935,6 +3803,8 @@ impl App {
             }
             out.push(b);
         }
+        out.extend(self.borradores.iter().filter(|b| b.personalizado()).cloned());
+        self.borradores_eliminados.clear();
         let n = out.len();
         let sin = out.iter().filter(|b| b.para.trim().is_empty()).count();
         self.borradores = out;
@@ -2947,6 +3817,113 @@ impl App {
             let extra = if sin > 0 { format!("; {sin} sin destinatario (complétalos o agrega el contacto)") } else { String::new() };
             self.aviso(format!("{n} borradores preparados{extra}."), false);
         }
+    }
+
+    fn eliminar_borradores(&mut self, quitar: impl Fn(usize, &Borrador) -> bool) {
+        let mut eliminados = Vec::new();
+        let mut restantes = Vec::with_capacity(self.borradores.len());
+        let mut seleccion = None;
+        for (i, b) in self.borradores.drain(..).enumerate() {
+            if quitar(i, &b) {
+                eliminados.push((i, b));
+            } else {
+                if Some(i) == self.bsel {
+                    seleccion = Some(restantes.len());
+                }
+                restantes.push(b);
+            }
+        }
+        self.borradores = restantes;
+        if !eliminados.is_empty() {
+            self.bsel = seleccion.or_else(|| (!self.borradores.is_empty()).then_some(0));
+            self.borradores_eliminados = eliminados;
+            self.marcar_sucio();
+        }
+    }
+
+    fn deshacer_eliminacion_borradores(&mut self) {
+        if let Some(&(i, _)) = self.borradores_eliminados.first() {
+            for (i, b) in self.borradores_eliminados.drain(..) {
+                self.borradores.insert(i.min(self.borradores.len()), b);
+            }
+            self.bsel = Some(i.min(self.borradores.len() - 1));
+            self.marcar_sucio();
+        }
+    }
+
+    fn correo_desde_plantilla(&mut self, ui: &mut egui::Ui, p: &Pal) {
+        egui::CollapsingHeader::new("+ Nuevo borrador desde plantilla").show(ui, |ui| {
+            let plantillas = &self.cfg.plantillas;
+            let titulo = plantillas.get(&self.plantilla_nueva).filter(|t| !t.archivada)
+                .map_or("Elige una plantilla", |t| t.nombre.as_str()).to_owned();
+            ui.horizontal_wrapped(|ui| {
+                egui::ComboBox::from_id_salt("plantilla de borrador nuevo").selected_text(titulo).show_ui(ui, |ui| {
+                    for (clave, plantilla) in plantillas.iter().filter(|(_, t)| !t.archivada) {
+                        if ui.selectable_value(&mut self.plantilla_nueva, clave.clone(), &plantilla.nombre).changed() {
+                            self.vista_previa_correo = None;
+                        }
+                    }
+                });
+                let filas: Vec<_> = self.work.iter().flat_map(|w| w.registros.iter())
+                    .enumerate().filter(|(_, r)| r.seleccionada && !r.excluido).map(|(i, _)| i).collect();
+                ui.add_enabled(!filas.is_empty(), egui::Checkbox::new(&mut self.plantilla_con_nomina, "Adjuntar nómina de filas marcadas"));
+                let activa = plantillas.get(&self.plantilla_nueva).is_some_and(|t| !t.archivada);
+                if ui.add_enabled(activa, egui::Button::new("Preparar vista previa")).clicked() {
+                    let filas = if self.plantilla_con_nomina { filas.as_slice() } else { &[] };
+                    self.vista_previa_correo = productos::borrador_plantilla(self.work.as_ref(), &self.cfg, &self.plantilla_nueva, filas);
+                    if let Some(b) = &mut self.vista_previa_correo {
+                        b.adjunto_obligatorio = false;
+                    }
+                }
+            });
+            let Some(b) = &mut self.vista_previa_correo else { return };
+            egui::Grid::new("vista previa plantilla de correo").num_columns(2).show(ui, |ui| {
+                for (etiqueta, campo) in [("Para", &mut b.para), ("CC", &mut b.cc), ("Asunto", &mut b.asunto)] {
+                    ui.label(etiqueta);
+                    if ui.add(egui::TextEdit::singleline(campo).desired_width(f32::INFINITY)).changed() && etiqueta == "Para" {
+                        b.para_automatico = None;
+                    }
+                    ui.end_row();
+                }
+            });
+            ui.label(format!("CC obligatorio: {CC_OBLIGATORIO}"));
+            ui.add(egui::TextEdit::multiline(&mut b.cuerpo).desired_rows(6).desired_width(f32::INFINITY));
+            let mut error = None;
+            if ui.button("Adjuntar archivos…").clicked() {
+                if let Some(archivos) = rfd::FileDialog::new().pick_files() {
+                    for archivo in archivos {
+                        let ruta = archivo.to_string_lossy().into_owned();
+                        if !b.adjuntos.iter().any(|(a, _)| *a == ruta) {
+                            match crate::manual::huella_archivo(&archivo) {
+                                Ok(huella) => b.adjuntos.push((ruta, huella)),
+                                Err(e) => error = Some(e),
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(nomina) = &b.nomina {
+                ui.label(format!("Nómina adjunta · {} filas", nomina.rows.len()));
+            }
+            b.adjuntos.retain(|(ruta, _)| ui.horizontal(|ui| {
+                let nombre = std::path::Path::new(ruta).file_name().and_then(|n| n.to_str()).unwrap_or(ruta);
+                ui.label(nombre);
+                !ui.small_button("Quitar").clicked()
+            }).inner);
+            if theme::primary(ui, p, "+ Agregar al lote de borradores").clicked() {
+                b.cc = config::cc_obligatorio(&b.cc);
+                let mut borrador = self.vista_previa_correo.take().unwrap();
+                if let Some(w) = &self.work {
+                    crate::preparados::sellar_borrador(w, &self.cfg, &mut borrador);
+                }
+                self.borradores.push(borrador);
+                self.bsel = Some(self.borradores.len() - 1);
+                self.marcar_sucio();
+            }
+            if let Some(error) = error {
+                self.aviso(error, true);
+            }
+        });
     }
 
     fn preparar_tipo(&mut self, kind: &str) {
@@ -3007,7 +3984,10 @@ impl App {
     fn v_resoluciones(&mut self, ui: &mut egui::Ui, p: &Pal) {
         self.actualizar_obsoletos();
         let obsoletos_p = self.obsoletos.2.clone();
-        theme::titulo(ui, p, "Resoluciones", "Un proyecto por tribunal, RIT y tipo con todas las personas de la causa. Lo que falte queda como [COMPLETAR …] en el documento.");
+        theme::cabecera(ui, p, Some((4, "Resolver")), "Resoluciones", "Un proyecto por tribunal, RIT y tipo con todas las personas de la causa. Lo que falte queda como [COMPLETAR …] en el documento.");
+        if self.work.is_none() && self.proyectos.is_empty() && theme::siguiente_paso(ui, p, Icono::Abrir, "abre el archivo del día", "Los proyectos salen de las filas de Trabajo. Un documento suelto se arma abajo sin archivo.", "Abrir un archivo…") {
+            self.abrir_dialogo();
+        }
         self.word_manual(ui, p);
         if self.producto_job.is_some() { return; }
         let mut preparar = false;
@@ -3016,13 +3996,13 @@ impl App {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let hay = self.work.is_some();
-                if ui.add_enabled_ui(hay, |ui| theme::primary(ui, p, "⚖  Preparar proyectos")).inner.clicked() {
+                if ui.add_enabled_ui(hay, |ui| theme::boton(ui, p, Icono::Resolver, "Preparar proyectos", theme::Estilo::Primario)).inner.clicked() {
                     preparar = true;
                 }
                 ui.checkbox(&mut self.solo_sel_res, "Solo filas marcadas");
                 if !self.proyectos.is_empty() {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::primary(ui, p, "📝  Generar Word").clicked() {
+                        if theme::boton(ui, p, Icono::Documento, "Generar Word", theme::Estilo::Primario).clicked() {
                             generar = true;
                         }
                         ui.label(RichText::new(format!("{} de {} marcados", self.proyectos.iter().filter(|x| x.incluir).count(), self.proyectos.len())).color(p.muted));
@@ -3034,6 +4014,33 @@ impl App {
                 ui.radio_value(&mut self.formato_word, FormatoWord::PorProyecto, "Un .docx por proyecto");
                 ui.radio_value(&mut self.formato_word, FormatoWord::PorTribunal, "Un .docx por tribunal");
             });
+            // U02: una fecha para todos los proyectos incluidos; la edición individual sigue disponible.
+            if self.fecha_res_txt.is_empty() {
+                if let Some(d) = self.work.as_ref().and_then(|w| w.preparados.fecha_resoluciones) {
+                    self.fecha_res_txt = d.format("%d/%m/%Y").to_string();
+                }
+            }
+            let mut aplicar_fecha = None;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Fecha de los proyectos:").color(p.muted));
+                ui.add(egui::TextEdit::singleline(&mut self.fecha_res_txt).desired_width(88.0).hint_text("dd/mm/aaaa"));
+                let fecha = parse_date_text(&self.fecha_res_txt);
+                let n = self.proyectos.iter().filter(|x| x.incluir).count();
+                if ui.add_enabled(fecha.is_some() && n > 0, egui::Button::new(format!("Aplicar a los proyectos incluidos ({n})"))).clicked() {
+                    aplicar_fecha = fecha;
+                }
+            });
+            if let Some(d) = aplicar_fecha {
+                if let Some(w) = self.work.as_mut() {
+                    w.preparados.fecha_resoluciones = Some(d);
+                }
+                let (n, laja) = productos::aplicar_fecha_masiva(&mut self.proyectos, d);
+                self.marcar_sucio();
+                self.aviso(format!("Fecha {} aplicada a {n} proyecto(s).", d.format("%d/%m/%Y")), false);
+                if laja > 0 {
+                    self.aviso(format!("{laja} proyecto(s) de Laja no usan {{{{FECHA}}}}: su fecha va en el pie de firma."), false);
+                }
+            }
             ui.label(
                 RichText::new("Plantillas propias: deja TRIBUNAL_TIPO.docx (por ejemplo TOME_PC_IE.docx) en la carpeta de plantillas (Ajustes), con {{RIT}}, {{NOMBRE}}, {{RUT}}, {{PROGRAMA}}, {{FECHA}}, {{FECHA_RESOLUCION}}, {{DURACION}} y {{NOMENCLATURA}}.")
                     .size(12.0)
@@ -3093,7 +4100,7 @@ impl App {
                             ui.add(egui::Label::new(RichText::new(&pr.vars["NOMBRE"]).size(12.5)).truncate());
                             ui.label(RichText::new(&pr.tribunal).size(12.0).color(p.muted));
                             if obsoletos_p.get(j).copied().unwrap_or(false) {
-                                ui.label(RichText::new("⚠ desactualizado").size(12.0).color(p.amber)).on_hover_text(crate::preparados::OBSOLETO);
+                                theme::etiqueta(ui, Icono::Alerta, "desactualizado", p.amber, 12.0).on_hover_text(crate::preparados::OBSOLETO);
                             }
                             let faltan: Vec<&str> = pr
                                 .vars
@@ -3124,6 +4131,7 @@ impl App {
             theme::card(p).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     let pr = &mut self.proyectos[j];
+                    let tipo_anterior = pr.tipo.clone();
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Tipo").color(p.muted));
                         egui::ComboBox::from_id_salt("ptipo").selected_text(pr.tipo.clone()).show_ui(ui, |ui| {
@@ -3133,6 +4141,29 @@ impl App {
                         });
                         ui.label(RichText::new(&pr.tribunal).color(p.muted));
                     });
+                    // B3: otro tipo recalcula sus variables (p. ej., la NOMENCLATURA) y conserva lo que la persona editó.
+                    if pr.tipo != tipo_anterior {
+                        if let Some(w) = self.work.as_ref() {
+                            crate::productos::recalcular_por_tipo(w, pr, &tipo_anterior);
+                        }
+                    }
+                    // 17-dic-2026: la observación de cada fila del proyecto (la que se registraría), para elegir la nomenclatura.
+                    if let Some(w) = self.work.as_ref() {
+                        let filas: Vec<(String, String)> = pr.registros.iter().filter_map(|&i| w.registros.get(i)).map(|r| {
+                            (format!("Fila {} · {}", r.fila_excel, w.value(r, "nombre")), r.observacion().to_string())
+                        }).collect();
+                        if !filas.is_empty() {
+                            egui::CollapsingHeader::new(RichText::new(format!("Observación de las filas ({})", filas.len())).color(p.muted).size(12.5))
+                                .id_salt(("pobs", j)).default_open(true).show(ui, |ui| {
+                                    for (titulo, obs) in filas {
+                                        ui.label(RichText::new(titulo).size(12.0).color(p.muted));
+                                        let texto = if obs.trim().is_empty() { "(sin observación)".to_string() } else { obs };
+                                        ui.add(egui::Label::new(RichText::new(texto).size(12.5)).wrap());
+                                        ui.add_space(4.0);
+                                    }
+                                });
+                        }
+                    }
                     egui::Grid::new("pvars").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                         let (tc, tp) = (pr.tribunal_clave.clone(), pr.tipo.clone());
                         for (k, v) in pr.vars.iter_mut() {
@@ -3140,21 +4171,48 @@ impl App {
                                 continue;
                             }
                             ui.label(RichText::new(k).color(p.muted).size(12.5));
-                            proyecto_editado |= ui.add(egui::TextEdit::singleline(v).id_source(("pvar", j, k)).desired_width(f32::INFINITY).hint_text(format!("[COMPLETAR {k}]"))).changed();
+                            if k == "NOMENCLATURA" {
+                                // 17-dic-2026: se elige de la lista o se escribe otra.
+                                ui.horizontal(|ui| {
+                                    let elegida = if v.trim().is_empty() { "Elegir…".to_string() } else { v.clone() };
+                                    egui::ComboBox::from_id_salt(("pnom", j)).selected_text(elegida).width(320.0).show_ui(ui, |ui| {
+                                        for n in crate::productos::NOMENCLATURAS {
+                                            if ui.selectable_label(v.as_str() == n, n).clicked() {
+                                                *v = n.to_string();
+                                                proyecto_editado = true;
+                                            }
+                                        }
+                                    });
+                                    proyecto_editado |= ui.add(egui::TextEdit::singleline(v).id_source(("pvar", j, k)).desired_width(f32::INFINITY).hint_text("u otra nomenclatura")).changed();
+                                });
+                            } else {
+                                proyecto_editado |= ui.add(egui::TextEdit::singleline(v).id_source(("pvar", j, k)).desired_width(f32::INFINITY).hint_text(format!("[COMPLETAR {k}]"))).changed();
+                            }
                             ui.end_row();
                         }
                     });
                     ui.add_space(6.0);
-                    theme::seccion(ui, p, "Vista previa");
-                    let alto_prev = (ui.available_height() - 10.0).max(120.0);
+                    theme::seccion(ui, p, "Vista previa del documento");
+                    let alto_prev = (ui.available_height() - 10.0).max(140.0);
                     egui::ScrollArea::vertical().id_salt("prev").max_height(alto_prev).show(ui, |ui| {
-                        egui::Frame::new().fill(Color32::from_rgb(252, 252, 250)).stroke(egui::Stroke::new(1.0_f32, p.border)).corner_radius(6).inner_margin(18).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            for t in productos::texto_proyecto(pr) {
-                                ui.label(RichText::new(t).color(Color32::from_rgb(30, 30, 30)).size(13.5));
-                                ui.add_space(4.0);
-                            }
-                        });
+                        egui::Frame::new()
+                            .fill(Color32::from_rgb(254, 254, 252))
+                            .stroke(egui::Stroke::new(1.0_f32, p.border))
+                            .corner_radius(8)
+                            .inner_margin(22)
+                            .shadow(egui::Shadow {
+                                offset: [0, 2],
+                                blur: 10,
+                                spread: 0,
+                                color: Color32::from_black_alpha(if p.dark { 70 } else { 18 }),
+                            })
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                for t in productos::texto_proyecto(pr) {
+                                    ui.label(RichText::new(t).color(Color32::from_rgb(28, 32, 42)).size(13.5));
+                                    ui.add_space(5.0);
+                                }
+                            });
                     });
             });
         });
@@ -3164,14 +4222,32 @@ impl App {
     // ── Resultados ───────────────────────────────────────────────────────────
 
     fn v_resultados(&mut self, ui: &mut egui::Ui, p: &Pal) {
-        theme::titulo(ui, p, "Resultados", "Lo creado en esta sesión. Nada se envía ni se registra en RUS: tú revisas y actúas.");
+        crate::arte::con_ilustracion(ui, p, crate::arte::Arte::Cierre, 190.0, |ui| {
+            theme::cabecera(ui, p, Some((5, "Cerrar")), "Resultados", "Lo creado en esta sesión. Nada se envía ni se registra en RUS: tú revisas y actúas.");
+            ui.add_space(4.0);
+            theme::card_subtle(p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("Lo que Flow no hizo hoy").font(theme::fuerte(ui, 13.5)).color(p.text));
+                ui.horizontal_wrapped(|ui| {
+                    for (ico, t) in [
+                        (Icono::Comunicar, "No envió correos: solo borradores"),
+                        (Icono::Candado, "No escribió en RUS ni en SATURNO"),
+                        (Icono::Escudo, "No sacó datos del equipo"),
+                    ] {
+                        theme::etiqueta(ui, ico, t, p.green, 12.5);
+                        ui.add_space(8.0);
+                    }
+                });
+            });
+        });
+        ui.add_space(4.0);
         let mut cambiar = false;
         theme::card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Carpeta de productos:").color(p.muted));
                 ui.label(if self.cfg.carpeta_productos.is_empty() { "(se pide la primera vez que guardas)".to_string() } else { self.cfg.carpeta_productos.clone() });
-                if !self.cfg.carpeta_productos.is_empty() && ui.button("📁 Abrir carpeta").clicked() {
+                if !self.cfg.carpeta_productos.is_empty() && theme::boton(ui, p, Icono::Carpeta, "Abrir carpeta", theme::Estilo::Secundario).clicked() {
                     abrir_en_sistema(&PathBuf::from(&self.cfg.carpeta_productos));
                 }
                 if ui.button("Cambiar…").clicked() {
@@ -3192,16 +4268,37 @@ impl App {
             let r = crate::estadisticas::resumir(&filas, &w.preparados.recibos.values().cloned().collect::<Vec<_>>());
             theme::card(p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                theme::seccion(ui, p, "Estadísticas de constancias");
+                ui.horizontal(|ui| {
+                    theme::seccion(ui, p, "Estadísticas de constancias");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if theme::boton(ui, p, Icono::Grafico, "Exportar resumen (Excel)", theme::Estilo::Primario).clicked() {
+                            exportar_resumen = true;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    for (titulo_m, valor_m, color_m) in [
+                        ("Constancias", r["constancias"].to_string(), p.green),
+                        ("Con carga", r["con_carga"].to_string(), p.accent),
+                        ("Borradores", r["borradores_creados"].to_string(), p.accent),
+                        ("Proyectos Word", r["proyectos_generados"].to_string(), p.text),
+                        ("Incompletas", r["datos_incompletos"].to_string(), p.amber),
+                    ] {
+                        theme::card_subtle(p).show(ui, |ui| {
+                            ui.set_min_width(118.0);
+                            ui.label(RichText::new(valor_m).size(22.0).strong().color(color_m));
+                            ui.label(RichText::new(titulo_m).size(12.0).color(p.muted));
+                        });
+                    }
+                });
+                ui.add_space(6.0);
                 ui.label(format!(
                     "• {} constancias completas ({} con carga y {} sin carga) · {} filas con datos incompletos · {} propuestas ({} excluidas).",
                     r["constancias"], r["con_carga"], r["sin_carga"], r["datos_incompletos"], r["propuestas"], r["excluidos"]
                 ));
                 ui.label(format!("• {} correos guardados · {} proyectos Word en {} archivos.", r["borradores_creados"], r["proyectos_generados"], r["word_generados"]));
                 ui.label(RichText::new("Una propuesta o un borrador no es una gestión: solo cuenta la fila con fecha, TT = 1 y CC 0 o 1.").size(12.0).color(p.muted));
-                if ui.button("Exportar resumen (Excel)").clicked() {
-                    exportar_resumen = true;
-                }
             });
             ui.add_space(8.0);
         }
@@ -3322,14 +4419,14 @@ impl App {
                         {
                             reimportar = true;
                         }
-                        ui.add(egui::TextEdit::singleline(&mut self.filtro_contactos).hint_text("🔍 Buscar").desired_width(180.0));
+                        ui.add(egui::TextEdit::singleline(&mut self.filtro_contactos).hint_text("Buscar").desired_width(180.0));
                     });
                 });
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut self.nuevo_prog).hint_text("Nombre del programa (como en DERIVACION)").desired_width(260.0));
                     ui.add(egui::TextEdit::singleline(&mut self.nuevo_mail).hint_text("correo@example.invalid").desired_width(220.0));
                     ui.add(egui::TextEdit::singleline(&mut self.nuevo_alias).hint_text("Alias (separados por coma)").desired_width(180.0));
-                    if ui.button("➕ Agregar").clicked() && !self.nuevo_prog.trim().is_empty() {
+                    if theme::boton(ui, p, Icono::Mas, "Agregar", theme::Estilo::Secundario).clicked() && !self.nuevo_prog.trim().is_empty() {
                         let alias: Vec<String> = self.nuevo_alias.split(',').map(str::to_string).collect();
                         match crate::personalizar::guardar_contacto(&self.cfg, &self.nuevo_prog, &self.nuevo_mail, &alias, None) {
                             Ok(c) => {
@@ -3375,7 +4472,7 @@ impl App {
                         if (a.lost_focus() || b.lost_focus()) && self.contactos_pendientes.contains(&k) {
                             cambio = Some((k.clone(), buf.0.clone(), buf.1.clone()));
                         }
-                        if ui.small_button("🗑").clicked() {
+                        if theme::boton_icono(ui, p, Icono::Basura, "Eliminar contacto").clicked() {
                             borrar = Some(k.clone());
                         }
                         ui.end_row();
@@ -3652,7 +4749,7 @@ impl App {
             guardar_p = theme::primary(ui, p, "Guardar plantilla").clicked();
             duplicar = ui.button("Duplicar").clicked();
             archivar = ui.button(if edicion.archivada { "Desarchivar" } else { "Archivar" }).clicked();
-            restaurar = ui.button("↺ Restaurar versión anterior").clicked();
+            restaurar = theme::boton(ui, p, Icono::Deshacer, "Restaurar versión anterior", theme::Estilo::Secundario).clicked();
         });
         ui.label(RichText::new("Variables: solo las del selector, sin formatos. Una copia sirve para «Gestión particular».").size(12.0).color(p.muted));
         let (clave, edicion) = (clave.clone(), edicion.clone());
@@ -3723,28 +4820,34 @@ impl App {
     // ── Anonimizador ─────────────────────────────────────────────────────────
 
     fn v_anon(&mut self, ui: &mut egui::Ui, p: &Pal) {
-        theme::titulo(ui, p, "Anonimizador", "Copias con identidades ficticias de los archivos del Descargador o del Asistente. El original no se toca; nada sale del equipo.");
+        crate::arte::con_ilustracion(ui, p, crate::arte::Arte::Sello, 160.0, |ui| {
+            theme::cabecera(ui, p, None, "Anonimizador", "Copias con identidades ficticias de los archivos del Descargador o del Asistente.");
+            ui.horizontal_wrapped(|ui| {
+                theme::shield_badge(ui, p.green, Icono::Escudo, "100% local · Original intacto · Nada sale del equipo", p.dark);
+            });
+        });
+        ui.add_space(6.0);
         let mut ejecutar = false;
         let mut agregar = false;
         let mut elegir_salida = false;
         egui::ScrollArea::vertical().id_salt("anon").show(ui, |ui| {
             theme::card(p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    if theme::primary(ui, p, "➕  Agregar archivos…").clicked() {
+                ui.horizontal_wrapped(|ui| {
+                    if theme::boton(ui, p, Icono::Mas, "Agregar archivos…", theme::Estilo::Primario).clicked() {
                         agregar = true;
                     }
                     if !self.anon_files.is_empty() && ui.button("Quitar todos").clicked() {
                         self.anon_files.clear();
                     }
-                    ui.label(RichText::new("o arrastra archivos a la ventana · Excel, CSV, HTML/XML de SITFA, TXT, JSON").color(p.muted).size(12.5));
+                    ui.label(RichText::new("o arrastra archivos a la ventana · Excel, CSV, HTML/XML de SITFA, TXT, JSON, DOCX, ZIP").color(p.muted).size(12.5));
                 });
                 let mut quitar = None;
                 for (i, f) in self.anon_files.iter().enumerate() {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("📄").color(p.muted));
+                        crate::iconos::icono(ui, Icono::Documento, 16.0, p.muted);
                         ui.label(f.display().to_string());
-                        if ui.small_button("✕").clicked() {
+                        if theme::boton_icono(ui, p, Icono::Quitar, "Quitar archivo").clicked() {
                             quitar = Some(i);
                         }
                     });
@@ -3783,7 +4886,7 @@ impl App {
                     ui.end_row();
                 });
                 ui.add_space(6.0);
-                if ui.add_enabled_ui(!self.anon_files.is_empty(), |ui| theme::primary(ui, p, "🛡  Crear copias anonimizadas")).inner.clicked() {
+                if ui.add_enabled_ui(!self.anon_files.is_empty(), |ui| theme::boton(ui, p, Icono::Anonimizador, "Crear copias anonimizadas", theme::Estilo::Primario)).inner.clicked() {
                     ejecutar = true;
                 }
             });
@@ -3794,7 +4897,7 @@ impl App {
                     theme::seccion(ui, p, "Resultado");
                     for c in &inf.creados {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("✔").color(p.green));
+                            crate::iconos::icono(ui, Icono::Visto, 16.0, p.green);
                             ui.label(c.display().to_string());
                             if ui.small_button("Abrir carpeta").clicked() {
                                 if let Some(d) = c.parent() {
@@ -3804,10 +4907,10 @@ impl App {
                         });
                     }
                     for e in &inf.errores {
-                        ui.label(RichText::new(format!("✕ {e}")).color(p.red));
+                        theme::etiqueta(ui, Icono::Quitar, e, p.red, 13.0);
                     }
                     for a in &inf.advertencias {
-                        ui.label(RichText::new(format!("⚠ {a}")).color(p.amber));
+                        theme::etiqueta(ui, Icono::Alerta, a, p.amber, 13.0);
                     }
                 });
             }
@@ -3851,11 +4954,25 @@ impl App {
         let mut reanalizar = false;
         ui.horizontal_wrapped(|ui| {
             for (i, titulo) in ["Reglas y Umbrales", "Textos y Plantillas", "Outlook y Carpetas", "Actualizaciones y Diagnóstico"].iter().enumerate() {
-                ui.selectable_value(&mut self.ajustes_tab, i, *titulo);
+                theme::segmented_tab(ui, &mut self.ajustes_tab, i, titulo, p);
             }
         });
+        ui.add_space(6.0);
         egui::ScrollArea::vertical().id_salt(("aj", self.ajustes_tab)).show(ui, |ui| {
             if self.ajustes_tab == 0 {
+                theme::card(p).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    theme::seccion(ui, p, "Apariencia");
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.checkbox(&mut self.cfg.tema_oscuro, "Tema oscuro").changed() {
+                            guardar = true;
+                        }
+                        if ui.checkbox(&mut self.cfg.reducir_movimiento, "Reducir movimiento").on_hover_text("Sin transiciones al abrir paneles, desplegables y resaltados").changed() {
+                            guardar = true;
+                        }
+                    });
+                });
+                ui.add_space(8.0);
                 theme::card(p).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     theme::seccion(ui, p, "Redacción");
@@ -3896,7 +5013,7 @@ impl App {
                                 guardar = true;
                             }
                             if *v != base {
-                                if ui.small_button(format!("↺ {base}")).on_hover_text("Volver al valor base").clicked() {
+                                if theme::boton(ui, p, Icono::Deshacer, &base.to_string(), theme::Estilo::Secundario).on_hover_text("Volver al valor base").clicked() {
                                     *v = base;
                                     guardar = true;
                                 }
@@ -3920,8 +5037,8 @@ impl App {
                     ui.set_width(ui.available_width());
                     theme::seccion(ui, p, "Textos de las observaciones");
                     egui::ComboBox::from_id_salt("txt").width(380.0).selected_text(self.texto_sel.clone()).show_ui(ui, |ui| {
-                        for (k, _) in config::TEXTOS.into_iter().chain(config::TEXTOS_REGISTRO) {
-                            let marca = if self.cfg.textos.contains_key(k) { " ✎" } else { "" };
+                        for &(k, _) in config::TEXTOS.iter().chain(&config::TEXTOS_CORREO).chain(&config::TEXTOS_REGISTRO) {
+                            let marca = if self.cfg.textos.contains_key(k) { " (editado)" } else { "" };
                             ui.selectable_value(&mut self.texto_sel, k.to_string(), format!("{k}{marca}"));
                         }
                     });
@@ -3945,7 +5062,7 @@ impl App {
                             }
                             guardar = true;
                         }
-                        if self.cfg.textos.contains_key(&k) && ui.button("↺ Texto base").clicked() {
+                        if self.cfg.textos.contains_key(&k) && theme::boton(ui, p, Icono::Deshacer, "Texto base", theme::Estilo::Secundario).clicked() {
                             self.cfg.textos.remove(&k);
                             guardar = true;
                         }
@@ -3959,6 +5076,50 @@ impl App {
                 });
             }
             if self.ajustes_tab == 2 {
+                // U12 (D14): las carpetas donde Flow deja lo que produce, visibles y persistentes en un solo lugar.
+                theme::card(p).show(ui, |ui| {
+                    theme::seccion(ui, p, "Carpetas");
+                    let destino = self.descargador.destino();
+                    let productos = self.cfg.carpeta_productos.clone();
+                    let mut cambiar_destino = false;
+                    let mut cambiar_productos = false;
+                    egui::Grid::new("carpetas").num_columns(4).spacing([10.0, 6.0]).show(ui, |ui| {
+                        for (etiqueta, ruta, cambiar) in [
+                            ("Descargador (descargas y paquetes)", &destino, &mut cambiar_destino),
+                            ("Productos (Excel, Word, correos)", &productos, &mut cambiar_productos),
+                        ] {
+                            ui.label(RichText::new(etiqueta).color(p.muted));
+                            ui.label(RichText::new(if ruta.trim().is_empty() { "(sin elegir)" } else { ruta.as_str() }).monospace());
+                            if ui.add_enabled(!ruta.trim().is_empty(), egui::Button::new("Abrir")).clicked() {
+                                abrir_en_sistema(std::path::Path::new(ruta.trim()));
+                            }
+                            *cambiar = ui.button("Cambiar…").clicked();
+                            ui.end_row();
+                        }
+                    });
+                    ui.label(RichText::new("Se guardan al elegirlas. No se mueven archivos: un lote anterior se retoma en su propia carpeta.").color(p.muted).size(12.0));
+                    if cambiar_destino {
+                        if let Some(d) = rfd::FileDialog::new().set_title("Carpeta de destino de descargas y paquetes").pick_folder() {
+                            match self.descargador.cambiar_destino(d.display().to_string()) {
+                                Some(e) => self.aviso(e, true),
+                                None => self.aviso(format!("Carpeta del Descargador: {}", d.display()), false),
+                            }
+                        }
+                    }
+                    if cambiar_productos {
+                        if let Some(d) = rfd::FileDialog::new().set_title("Carpeta donde dejar los productos").pick_folder() {
+                            match flow_rust::descargador::preferencias::comprobar_escritura(&d) {
+                                Ok(()) => {
+                                    self.cfg.carpeta_productos = d.display().to_string();
+                                    self.guardar_cfg();
+                                    self.aviso(format!("Carpeta de productos: {}", d.display()), false);
+                                }
+                                Err(e) => self.aviso(e, true),
+                            }
+                        }
+                    }
+                });
+                ui.add_space(8.0);
                 theme::card(p).show(ui, |ui| {
                     theme::seccion(ui, p, "Correos");
                     ui.horizontal(|ui| {
@@ -3990,11 +5151,11 @@ impl App {
                             }
                             Err(crate::outlook::ErrorOutlook::Incierto(msg)) => {
                                 ui.label(RichText::new(format!(
-                                    "⚠ Estado incierto: {msg}. El borrador pudo haberse guardado sin confirmación suficiente; revisa en Borradores de Outlook antes de intentar de nuevo.",
+                                    "Estado incierto: {msg}. El borrador pudo haberse guardado sin confirmación suficiente; revisa en Borradores de Outlook antes de intentar de nuevo.",
                                 )).color(p.amber).size(12.5));
                             }
                             Err(e) => {
-                                ui.label(RichText::new(format!("✗ Error al guardar el borrador de prueba: {}", e.mensaje())).color(p.red).size(12.5));
+                                theme::etiqueta(ui, Icono::Quitar, &format!("Error al guardar el borrador de prueba: {}", e.mensaje()), p.red, 12.5);
                             }
                         }
                     }
@@ -4042,6 +5203,35 @@ impl App {
                     }
                     if let Some(huella) = &self.huella_programa {
                         ui.label(RichText::new(format!("Programa en uso: huella {}", &huella[..huella.len().min(16)])).color(p.muted).size(12.5));
+                    }
+                    // D12: identidad ordenable del programa en uso y entregas que no se anuncian.
+                    let propia = crate::actualizacion::identidad_propia();
+                    ui.label(RichText::new(if propia.secuencia > 0 {
+                        format!("Compilación {} · canal {} · commit {}{}", propia.secuencia, propia.canal, &propia.commit[..propia.commit.len().min(7)], if propia.release { "" } else { " · Debug" })
+                    } else {
+                        "Compilación local (sin secuencia): no ordena entregas.".to_string()
+                    }).color(p.muted).size(12.5));
+                    let mut aplicar_ignorada = false;
+                    if let Some(ign) = self.actualizacion.as_ref().and_then(|n| n.ignorada.clone().map(|m| (m, n.commit.clone(), n.firma_sin_verificar))) {
+                        ui.label(RichText::new(format!(
+                            "En la carpeta hay una entrega que no se ofrece: {}{}{}",
+                            ign.0,
+                            if ign.1.is_empty() { String::new() } else { format!(" Commit {}.", &ign.1[..ign.1.len().min(7)]) },
+                            if ign.2 { " Firma presente, sin verificación criptográfica." } else { "" }
+                        )).color(p.amber).size(12.5));
+                        aplicar_ignorada = ui.button("Aplicar esta entrega de todos modos…").on_hover_text("Reemplaza el programa por esa entrega (se conserva el anterior para volver atrás).").clicked();
+                    }
+                    let mut desarrollo = self.cfg.actualizaciones_desarrollo;
+                    if ui.checkbox(&mut desarrollo, "Ofrecer también entregas de desarrollo (Debug, sin secuencia o de otro canal)").changed() {
+                        self.cfg.actualizaciones_desarrollo = desarrollo;
+                        self.guardar_cfg();
+                        self.revisar_actualizacion(ui.ctx());
+                    }
+                    if aplicar_ignorada {
+                        if let Some(n) = self.actualizacion.as_mut() {
+                            n.ignorada = None;
+                        }
+                        self.actualizacion_oculta = false;
                     }
                     ui.label(RichText::new(format!(
                         "Extensiones incluidas: integral {} · lite {}.",
@@ -4112,12 +5302,12 @@ impl App {
                                 }
                             }
                         }
-                        if ui.button("📁 Plantillas Word propias").clicked() {
+                        if theme::boton(ui, p, Icono::Carpeta, "Plantillas Word propias", theme::Estilo::Secundario).clicked() {
                             let d = config::data_dir().join("plantillas");
                             let _ = std::fs::create_dir_all(&d);
                             abrir_en_sistema(&d);
                         }
-                        if ui.button("📁 Datos de Flow").on_hover_text("Configuración y sesiones (60 días, hasta 10 anteriores)").clicked() {
+                        if theme::boton(ui, p, Icono::Carpeta, "Datos de Flow", theme::Estilo::Secundario).on_hover_text("Configuración y sesiones (60 días, hasta 10 anteriores)").clicked() {
                             let d = config::data_dir();
                             let _ = std::fs::create_dir_all(&d);
                             abrir_en_sistema(&d);
@@ -4135,14 +5325,41 @@ impl App {
     }
 }
 
-fn plantilla_usa(trib: &str, tipo: &str, var: &str) -> bool {
-    match var {
-        "NOMENCLATURA" => tipo == "NOMENCL",
-        "DURACION" | "FECHA_RESOLUCION" => tipo == "PC_IE" && trib != "LAJA",
-        "FECHA" => trib != "LAJA",
-        "NOMBRE" | "RUT" | "PROGRAMA" => tipo != "NOMENCL",
-        _ => true,
+use crate::productos::plantilla_usa;
+
+/// Marca DP2: cuadrado verde redondeado con la «F» y la onda blanca (mismo dibujo que el ícono del .exe).
+fn pintar_dp2(pintor: &egui::Painter, rect: egui::Rect) {
+    let k = rect.width() / 128.0;
+    let a = |x: f32, y: f32| egui::pos2(rect.left() + x * k, rect.top() + y * k);
+    let r = |x0: f32, y0: f32, x1: f32, y1: f32| egui::Rect::from_min_max(a(x0, y0), a(x1, y1));
+    pintor.rect_filled(r(4.0, 4.0, 124.0, 124.0), 26.0 * k, Color32::from_rgb(0x00, 0x6B, 0x4F));
+    for b in [r(38.0, 28.0, 56.0, 100.0), r(38.0, 28.0, 88.0, 44.0), r(56.0, 58.0, 84.0, 73.0)] {
+        pintor.rect_filled(b, 0.0, Color32::WHITE);
     }
+    let onda = [a(70.0, 92.0), a(76.0, 83.0), a(81.0, 83.0), a(86.0, 89.0), a(91.0, 95.0), a(96.0, 95.0), a(101.0, 86.0)];
+    pintor.add(egui::Shape::line(onda.to_vec(), egui::Stroke::new(7.0 * k, Color32::WHITE)));
+}
+
+fn seccion_riel(ui: &mut egui::Ui, p: &Pal, t: &str) {
+    ui.label(RichText::new(t).monospace().size(10.5).color(p.muted));
+}
+
+/// Ítem secundario del riel (informes, resguardo, preferencias) con su atajo.
+fn item_riel(ui: &mut egui::Ui, p: &Pal, ico: Icono, label: &str, atajo: &str, activo: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    let pintor = ui.painter();
+    if activo {
+        pintor.rect(rect, 8.0, p.nav_active_bg, egui::Stroke::new(1.0_f32, p.border), egui::StrokeKind::Inside);
+        pintor.rect_filled(egui::Rect::from_min_max(rect.left_top() + egui::vec2(1.5, 7.0), rect.left_bottom() + egui::vec2(4.0, -7.0)), 2.0, p.accent);
+    } else if resp.hovered() {
+        pintor.rect_filled(rect, 8.0, if p.dark { Color32::from_white_alpha(10) } else { Color32::from_black_alpha(9) });
+    }
+    let tinta = if activo { p.nav_active_text } else { p.nav_text };
+    crate::iconos::pintar(pintor, egui::Rect::from_center_size(egui::pos2(rect.left() + 22.0, rect.center().y), egui::vec2(18.0, 18.0)), ico, tinta, 1.6);
+    pintor.text(egui::pos2(rect.left() + 44.0, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.5), tinta);
+    pintor.text(egui::pos2(rect.right() - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, atajo, egui::FontId::monospace(10.0), p.muted);
+    resp.on_hover_text(atajo)
 }
 
 fn texto_json(v: &serde_json::Value) -> String {
@@ -4354,6 +5571,142 @@ mod pruebas_sincronia {
         w.copia = Some(truncada);
         app.actualizar_desde_excel(None, Default::default());
         assert!(app.avisos.iter().any(|(t, error, _)| *error && t.contains("Faltan registros en la copia")), "{:?}", app.avisos);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Paquete sintético `listados_dos_pestanas` en `base`, con o sin consolidado.
+    fn paquete_sintetico(base: &std::path::Path, consolidado: bool) -> PathBuf {
+        let oraculo: Value = serde_json::from_str(include_str!("../tests/datos/paquete.json")).unwrap();
+        let e = oraculo["escenarios"].as_array().unwrap().iter().find(|e| e["escenario"] == "listados_dos_pestanas").unwrap();
+        let lote = base.join("lote").join(e["lote"]["carpeta"].as_str().unwrap());
+        for (ruta, b64) in e["lote"]["archivos"].as_object().unwrap() {
+            let ruta = lote.join(ruta);
+            std::fs::create_dir_all(ruta.parent().unwrap()).unwrap();
+            std::fs::write(ruta, base64::engine::general_purpose::STANDARD.decode(b64.as_str().unwrap()).unwrap()).unwrap();
+        }
+        let zip = base.join("Captura.zip");
+        paquete::exportar_con(&[lote], &zip, &Opciones { consolidado, ..Opciones::default() }).unwrap();
+        zip
+    }
+
+    /// T05 (H03): «Actualizar desde Excel…» usa el archivo elegido; sin elección, la copia vinculada si existe.
+    #[test]
+    fn t05_la_copia_elegida_prevalece_sobre_la_vinculada() {
+        let (_candado, perfil) = crate::prueba_entorno::perfil_aislado();
+        let vinculada = perfil.join("vinculada.xlsx");
+        std::fs::write(&vinculada, b"x").unwrap();
+        let otra = perfil.join("otra.xlsx");
+        assert_eq!(ruta_copia(Some(&vinculada), Some(otra.clone())), Some(otra.clone()));
+        assert_eq!(ruta_copia(Some(&vinculada), None), Some(vinculada.clone()));
+        assert_eq!(ruta_copia(Some(&perfil.join("borrada.xlsx")), None), None, "una copia que ya no existe obliga a elegir");
+        assert_eq!(ruta_copia(None, None), None);
+    }
+
+    /// T01 (R13, U14): la copia guardada por Flow se vuelve a cargar sin cambios en la misma sesión y otro día, sin
+    /// sesión guardada (identidad y base recalculadas desde la propia copia). Tabla nueva: corre sin Excel.
+    #[test]
+    fn t01_la_copia_del_paquete_vuelve_a_cargarse_otro_dia() {
+        reimportar_otro_dia("t01", false);
+    }
+
+    /// T02 (H05, CA2): la copia preservada por Excel COM sobre el consolidado del paquete vuelve a cargarse sin cambios el
+    /// mismo día y otro día. Requiere Windows con Excel de escritorio: `cargo test -- --ignored t02_`.
+    #[test]
+    #[ignore = "requiere Excel de escritorio (COM)"]
+    #[cfg(windows)]
+    fn t02_la_copia_com_sobre_el_consolidado_vuelve_a_cargarse() {
+        reimportar_otro_dia("t02", true);
+    }
+
+    /// Agrega al paquete un `consolidado/consolidado.xlsx` sintético con las filas de la etapa y su procedencia SITFA
+    /// (estructura mínima que exige la copia preservada; el escenario sintético sale «No apto para CSMP» sin él).
+    fn agregar_consolidado(zip: &std::path::Path) {
+        use sha2::Digest;
+        let w = Trabajo::abrir_archivo(zip.to_path_buf(), None, NaiveDate::from_ymd_opt(2026, 11, 20).unwrap(), &Config::default()).unwrap();
+        let mut libro = rust_xlsxwriter::Workbook::new();
+        let hoja = libro.add_worksheet();
+        hoja.set_name(w.mode().label().to_uppercase()).unwrap();
+        for (c, h) in w.headers.iter().enumerate() {
+            hoja.write_string(0, c as u16, h).unwrap();
+        }
+        for (i, r) in w.registros.iter().enumerate() {
+            for (c, v) in r.values.iter().enumerate() {
+                match v {
+                    Cell::Number(n) => { hoja.write_number(1 + i as u32, c as u16, *n).unwrap(); }
+                    Cell::Empty => {}
+                    otro => { hoja.write_string(1 + i as u32, c as u16, otro.display()).unwrap(); }
+                }
+            }
+        }
+        let xlsx = libro.save_to_buffer().unwrap();
+        let original = std::fs::read(zip).unwrap();
+        let mut lector = zip::ZipArchive::new(std::io::Cursor::new(original)).unwrap();
+        let mut salida = Vec::new();
+        {
+            let mut escritor = zip::ZipWriter::new(std::io::Cursor::new(&mut salida));
+            let mut manifiesto = String::new();
+            std::io::Read::read_to_string(&mut lector.by_name("manifest.json").unwrap(), &mut manifiesto).unwrap();
+            let mut manifiesto: Value = serde_json::from_str(&manifiesto).unwrap();
+            let huella: String = sha2::Sha256::digest(&xlsx).iter().map(|b| format!("{b:02x}")).collect();
+            if manifiesto["schema_version"] == flow_rust::descargador::paquete::VERSION {
+                manifiesto["schema_version"] = serde_json::json!(flow_rust::descargador::paquete::VERSION_CONSOLIDADA);
+            }
+            manifiesto["files"].as_array_mut().unwrap().push(serde_json::json!({"path": "consolidado/consolidado.xlsx", "type": "consolidated_workbook", "bytes": xlsx.len(), "sha256": huella}));
+            for i in 0..lector.len() {
+                let entrada = lector.by_index(i).unwrap();
+                if entrada.name() != "manifest.json" {
+                    escritor.raw_copy_file(entrada).unwrap();
+                }
+            }
+            escritor.start_file("manifest.json", zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut escritor, serde_json::to_string(&manifiesto).unwrap().as_bytes()).unwrap();
+            escritor.start_file("consolidado/consolidado.xlsx", zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut escritor, &xlsx).unwrap();
+            escritor.finish().unwrap();
+        }
+        std::fs::write(zip, salida).unwrap();
+    }
+
+    fn reimportar_otro_dia(nombre: &str, consolidado: bool) {
+        let (_candado, perfil) = crate::prueba_entorno::perfil_aislado();
+        let base = perfil.join(nombre);
+        let _ = std::fs::remove_dir_all(&base);
+        let zip = paquete_sintetico(&base, consolidado);
+        if consolidado {
+            agregar_consolidado(&zip);
+        }
+        let mut app = App::new(None);
+        app.cfg = Config::default();
+        app.cfg.carpeta_productos = base.join("productos").display().to_string();
+        app.corte_txt = "20/11/2026".into();
+        app.abrir(zip.clone());
+        assert!(app.work.is_some(), "{:?}", app.avisos);
+        if consolidado {
+            let b = crate::copia_excel::base(app.work.as_ref().unwrap());
+            assert!(b.is_ok(), "el escenario debe ser apto para la copia preservada: {:?}", b.err());
+        }
+        app.guardar_excel();
+        assert!(!app.avisos.iter().any(|(_, e, _)| *e), "{:?}", app.avisos);
+        let copia = app.work.as_ref().unwrap().copia.clone().expect("copia vinculada");
+        let n = app.work.as_ref().unwrap().registros.len();
+        assert!(n > 0);
+        // A) Misma sesión.
+        app.avisos.clear();
+        app.actualizar_desde_excel(None, Default::default());
+        assert!(app.avisos.iter().any(|(t, e, _)| !*e && t.contains("0 filas cambiaron")), "A: {:?}", app.avisos);
+        // B) Otro día, sin sesión guardada: se reabre el paquete con otro corte y se elige la copia.
+        let mut otro = App::new(None);
+        otro.cfg = Config::default();
+        otro.corte_txt = "21/11/2026".into();
+        otro.abrir(zip.clone());
+        otro.avisos.clear();
+        let datos = crate::sincronizar::leer_copia_numerada(otro.work.as_ref().unwrap(), &std::fs::read(&copia).unwrap()).unwrap();
+        otro.actualizar_desde_excel(Some(datos), Default::default());
+        assert!(otro.sincronia.is_none(), "B: no debe abrir conflictos");
+        assert!(otro.avisos.iter().any(|(t, e, _)| !*e && t.contains("0 filas cambiaron")), "B: {:?}", otro.avisos);
+        let w = otro.work.as_ref().unwrap();
+        assert_eq!(w.registros.iter().filter(|r| !r.id_excel.is_empty() && r.sync_base.is_some()).count(), n);
+        assert!(w.registros.iter().all(|r| r.editada.is_none() && !r.revisada && r.campos.is_empty()));
         let _ = std::fs::remove_dir_all(&base);
     }
 }
@@ -4719,6 +6072,148 @@ mod pruebas_interfaz {
     }
 
     #[test]
+    fn t17_residencia_va_junto_a_meta4() {
+        let orden: Vec<Vista> = VISTAS.iter().map(|v| v.0).collect();
+        let meta4 = orden.iter().position(|v| *v == Vista::Meta4).unwrap();
+        assert_eq!(orden[meta4 + 1], Vista::Residencia);
+        assert_eq!(orden.iter().filter(|v| **v == Vista::Residencia).count(), 1);
+        assert_eq!(orden.len(), 10, "todas las vistas siguen en la barra");
+    }
+
+    #[test]
+    fn ui_paleta_comandos_abre_filtra_y_navega() {
+        let (_candado, _perfil) = crate::prueba_entorno::perfil_aislado();
+        let mut app = App::new(None);
+        app.cargar_ejemplo(Mode::Espera);
+        app.paleta_abierta = true;
+        app.paleta_query = "Descargador".into();
+        let mut harness = interfaz(app);
+        harness.run();
+        assert!(harness.query_by_label("Ir a Descargador").is_some(), "la paleta debe ofrecer el salto a Descargador");
+        harness.get_by_label("Ir a Descargador").click();
+        harness.run();
+        assert_eq!(harness.state().vista, Vista::Descargador);
+        assert!(!harness.state().paleta_abierta);
+    }
+
+    #[test]
+    fn ui_riel_cuenta_pendientes_y_navega() {
+        let (_candado, _perfil) = crate::prueba_entorno::perfil_aislado();
+        let mut app = App::new(None);
+        assert_eq!(app.vista, Vista::Inicio, "Flow abre en Inicio");
+        app.cargar_ejemplo(Mode::Cumplimiento);
+        let h = app.hechos();
+        assert!(h.hay_trabajo && h.por_revisar > 0, "el ejemplo deja casos por revisar: {}", h.por_revisar);
+        app.vista = Vista::Inicio;
+        let mut harness = interfaz(app);
+        harness.run();
+        let pendiente = format!("{} por revisar", h.por_revisar);
+        assert!(harness.query_all_by_label(&pendiente).count() >= 1, "Inicio muestra «{pendiente}»");
+        assert_eq!(harness.query_all_by_label_contains("Ir a ").filter(|n| ["Descargar", "Revisar", "Comunicar", "Resolver", "Cerrar"].iter().any(|v| n.label().as_deref() == Some(&format!("Ir a {v}")))).count(), 5);
+        harness.get_by_label("Comunicar").click();
+        harness.run();
+        assert_eq!(harness.state().vista, Vista::Correos);
+        harness.state_mut().vista = Vista::Inicio;
+        harness.run();
+        harness.get_by_label("Ir a Resolver").click();
+        harness.run();
+        assert_eq!(harness.state().vista, Vista::Resoluciones);
+        harness.press_key_modifiers(egui::Modifiers::COMMAND, egui::Key::Num1);
+        harness.run();
+        assert_eq!(harness.state().vista, Vista::Descargador, "Ctrl+1 sigue el orden del riel");
+    }
+
+    #[test]
+    fn ui_trabajo_leyenda_filtra_y_siguiente_paso_lleva_a_la_primera() {
+        let (_candado, _perfil) = crate::prueba_entorno::perfil_aislado();
+        let mut app = App::new(None);
+        app.cargar_ejemplo(Mode::Cumplimiento);
+        let conteos = app.work.as_ref().unwrap().conteos();
+        let n_criterio = *conteos.get(Estado::Atencion.label()).unwrap_or(&0);
+        assert!(n_criterio > 0, "el ejemplo trae filas que piden criterio");
+        let primera = app.work.as_ref().unwrap().registros.iter().position(|r| r.estado() == Estado::Atencion);
+        let mut harness = interfaz(app);
+        harness.run();
+        assert_eq!(harness.query_all_by_label("PASO 2 DE 5 · REVISAR").count(), 1);
+        harness.get_by_role_and_label(egui::accesskit::Role::Button, Estado::Atencion.rotulo()).click();
+        harness.run();
+        assert_eq!(harness.state().filtro_estado, Some(Estado::Atencion));
+        assert_eq!(harness.state_mut().filtrados().len(), n_criterio, "la leyenda deja solo las filas de su estado");
+        harness.get_by_role_and_label(egui::accesskit::Role::Button, "Todos").click();
+        harness.run();
+        assert_eq!(harness.state().filtro_estado, None);
+        harness.get_by_label("Ver la primera").click();
+        harness.run();
+        assert_eq!(harness.state().filtro_estado, Some(Estado::Atencion));
+        assert_eq!(harness.state().sel, primera);
+    }
+
+    #[test]
+    fn ui_correos_sin_modalidades_ofrece_salida() {
+        let (_candado, _perfil) = crate::prueba_entorno::perfil_aislado();
+        let mut app = App::new(None);
+        app.cargar_ejemplo(Mode::Espera);
+        app.modalidades.iter_mut().for_each(|m| *m = false);
+        app.vista = Vista::Correos;
+        let mut harness = interfaz(app);
+        harness.run();
+        assert_eq!(harness.query_all_by_label("PASO 3 DE 5 · COMUNICAR").count(), 1);
+        harness.get_by_label("Marcar todas las modalidades").click();
+        harness.run();
+        assert_eq!(harness.state().modalidades.iter().filter(|m| **m).count(), MODALIDADES.len());
+        assert!(harness.query_by_label("Marcar todas las modalidades").is_none(), "el aviso desaparece al salir del bloqueo");
+    }
+
+    /// En una ventana baja (1357×713, la del reporte del 18-dic) el pie del riel no se dibuja encima de sus secciones,
+    /// y un título de borrador largo se trunca sin empujar su «×» sobre el panel de detalle.
+    #[test]
+    fn ui_ventana_baja_no_superpone_riel_ni_tarjetas_de_correo() {
+        let (_candado, _perfil) = crate::prueba_entorno::perfil_aislado();
+        let mut app = App::new(None);
+        app.cargar_ejemplo(Mode::Informes);
+        app.preparar_correos();
+        assert!(!app.borradores.is_empty(), "el ejemplo de Informes prepara borradores");
+        app.borradores[0].titulo = "AFT - PROGRAMA FICTICIO DE NOMBRE MUY LARGO - SEDE FICTICIA · Juzgado de Letras y Garantía Ficticio".into();
+        app.bsel = Some(0);
+        app.vista = Vista::Correos;
+        let mut harness = Harness::builder()
+            .with_size(egui::Vec2::new(1357.0, 713.0))
+            .build_state(|ctx, app: &mut App| app.frame(ctx), app);
+        harness.run();
+        let caja = |label: &str| {
+            harness
+                .get_all_by_role_and_label(egui::accesskit::Role::Button, label)
+                .filter_map(|n| n.bounding_box())
+                .find(|b| b.x0 < 252.0)
+                .unwrap_or_else(|| panic!("«{label}» en el riel"))
+        };
+        let (anon, contactos, ajustes) = (caja("Anonimizador"), caja("Contactos"), caja("Ajustes"));
+        assert!(contactos.y0 >= anon.y1 && ajustes.y0 >= contactos.y1, "riel superpuesto: {anon:?} {contactos:?} {ajustes:?}");
+        let quitar = harness.get_all_by_label("×").filter_map(|n| n.bounding_box()).min_by(|a, b| a.y0.total_cmp(&b.y0)).expect("«×» del primer borrador");
+        let para = harness.get_all_by_label("Para").filter_map(|n| n.bounding_box()).find(|b| b.x0 > 252.0).expect("«Para» del detalle");
+        assert!(quitar.x1 <= para.x0, "la tarjeta invade el detalle: «×» {quitar:?}, «Para» {para:?}");
+        // Sin la corrección, el título truncado ocupaba todo el ancho y el «×» ensanchaba la lista hasta su máximo
+        // (480): la tarjeta quedaba recortada y el detalle desplazado. La lista conserva su ancho inicial (320).
+        let lista = harness.get_by_label("Eliminar no marcados").bounding_box().expect("botón de la lista").x0;
+        assert!(quitar.x1 - lista <= 320.0, "la lista se ensanchó: «×» en {} desde {lista}", quitar.x1);
+    }
+
+    #[test]
+    fn ui_reducir_movimiento_apaga_las_transiciones() {
+        let (_candado, _perfil) = crate::prueba_entorno::perfil_aislado();
+        let mut app = App::new(None);
+        app.vista = Vista::Ajustes;
+        let mut harness = interfaz(app);
+        harness.run();
+        assert_eq!(harness.ctx.style().animation_time, theme::ANIMACION);
+        harness.get_by_label("Reducir movimiento").click();
+        // El guardado de la configuración espera 400 ms y repinta mientras tanto: se avanzan pasos fijos.
+        harness.run_steps(3);
+        assert!(harness.state().cfg.reducir_movimiento);
+        assert_eq!(harness.ctx.style().animation_time, 0.0);
+    }
+
+    #[test]
     #[ignore = "requiere FLOW_E3_PAQUETE"]
     fn ui_trabajo_consigna_otro_programa_y_conserva() {
         let ruta = PathBuf::from(crate::prueba_entorno::requerida("FLOW_E3_PAQUETE"));
@@ -4801,6 +6296,49 @@ mod pruebas_worker_a2 {
 
 #[cfg(test)]
 mod pruebas_correos_d2a {
+    #[test]
+    fn plantilla_sin_trabajo_y_borradores_eliminados_se_pueden_recuperar() {
+        use super::*;
+        use egui_kittest::{kittest::Queryable, Harness};
+
+        let (_candado, _) = crate::prueba_entorno::perfil_aislado();
+        let mut app = App::new(None);
+        app.cfg = Config::default();
+        app.plantilla_nueva = "programa_espera".into();
+        app.work = None;
+        let pal = app.p();
+        let mut h = Harness::builder().with_size(egui::vec2(1200.0, 750.0))
+            .build_ui_state(move |ui, app: &mut App| app.correo_desde_plantilla(ui, &pal), app);
+        h.run();
+        h.get_by_label("+ Nuevo borrador desde plantilla").click();
+        h.run();
+        assert!(h.get_by_label("Adjuntar nómina de filas marcadas").is_disabled());
+        h.get_by_label("Preparar vista previa").click();
+        h.run();
+        h.state_mut().vista_previa_correo.as_mut().unwrap().cc = "copia@example.test".into();
+        h.get_by_label("+ Agregar al lote de borradores").click();
+        h.run();
+        let app = h.state_mut();
+        assert!(app.work.is_none());
+        assert_eq!(app.borradores.len(), 1);
+        assert!(app.borradores[0].origen_personalizado);
+        assert!(app.borradores[0].nomina.is_none());
+        assert!(app.borradores[0].cc.contains(CC_OBLIGATORIO));
+        app.work = Some(Trabajo::default());
+        app.preparar_correos();
+        assert_eq!(app.borradores.len(), 1);
+        app.borradores[0].incluir = false;
+        app.huellas_cache = vec![Some("huella anterior".into())];
+        app.eliminar_borradores(|_, b| !b.incluir);
+        assert!(app.borradores.is_empty());
+        assert!(app.huellas_cache.is_empty());
+        app.deshacer_eliminacion_borradores();
+        assert_eq!(app.borradores.len(), 1);
+        assert!(!app.borradores[0].incluir);
+        assert_eq!(app.bsel, Some(0));
+        assert!(app.borradores[0].cc.contains("copia@example.test"));
+    }
+
     use super::*;
 
     fn crear_trabajo_prueba(programa: &str, tribunal: &str) -> Trabajo {

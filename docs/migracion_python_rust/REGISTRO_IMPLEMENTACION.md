@@ -16,6 +16,65 @@ Una entrada por encargo, de diez líneas como máximo, la más reciente arriba:
 
 No se copian salidas completas ni listas de mutaciones: la prueba afirma sus conteos y la CI del commit es la evidencia.
 
+## 2026-12-04 (tarde) · Pestañas que parecen caídas, pesos de tramos y extensión 2.13.2
+
+- Corrida real (17 tribunales, Espera + Cumplimiento, 4 pestañas, rápido 100 ms/4): bitácoras en 1171 s (antes 1344 s), las 4 pestañas ocupadas 1118–1169 s. La pestaña 3 marcó `PESTANA_CAIDA` a los 0,0 s de la parte 18; la página de conexión seguía «Conectado» y SITFA mostraba «Descargando el lote…».
+- Causa: una historia de 75 s dejó a la extensión (tope 1) sin consultar `/next` más de 20 s (`VIGENCIA_CONEXION`) y vencido el `PLAZO`, así que `Puente::conectado()` dio falso y la primera orden de la parte siguiente falló al instante con `LOCAL_SIN_CONEXION`. La pestaña seguía viva; el hilo salía sin soltar SITFA ni avisar.
+- A · `flujo_paquete`: `codigo_caida` deja el código anónimo en `telemetria_reparto.json` (`codigo`); `segunda_oportunidad` sondea `capabilities` cada 3 s durante 30 s (una vez por pestaña) mientras otra pestaña viva retoma la parte; si vuelve, desenlace `PESTANA_RECUPERADA` y sigue tomando partes. Si no, `unlock` y `Conexion::avisar_pestana_liberada`: el puente entrega `notice: TAB_RELEASED` en la próxima respuesta `idle` de `/next` (una vez; `/connect` lo descarta) y la extensión 2.13.2 suelta SITFA y lo muestra. La 2.13.1 ignora el campo.
+- B · `planificar_unidades`: los tramos pesan 100 filas por página de SITFA (`FILAS_POR_PAGINA_SITFA`) y el resto en la última (133 filas: 100 + 33, antes 67 + 66); si el conteo no calza con 100, reparte por igual.
+- C · en Flow, bitácoras e historia ya tenían cada una su `PausaAdaptativa`, pero el puente (`Despacho::resultado`) y la extensión (`degradado`) contaban las fallas de `history_open` y bajaban toda la pestaña a una lectura. `puente::cuenta_para_degradar` y la extensión 2.13.2 ya no las cuentan. Los umbrales de 4 s y 8 s de la historia no cambiaron.
+- Límite conocido: con solo 2 pestañas vivas que caen en la misma ventana de 30 s, su parte puede terminar «no terminó» en vez de `INCOMPLETA` con su carpeta parcial.
+- Pruebas: `tramos_pesan_las_filas_reales_de_cada_pagina`, `pestana_que_vuelve_en_su_segunda_oportunidad_sigue_en_el_reparto`, `pestana_liberada_avisa_una_vez_en_la_consulta_inactiva`, `historia_fallida_no_degrada_la_pestana` y asertos de código y aviso en `cola_lpt_completa_el_lote_aunque_caiga_una_pestana`; `probar_app.sh todo` 167 + 174 + 4. CI con `entrega=true` verde: [47383286818](https://github.com/MatiGaete2023/waffle/actions/runs/47383286818) (commit `da7bc6b`, `flow_rust.exe` SHA-256 `e5e8d77b9844d1fc304e7f9598fdbb009a73295b74e9c12f6bf15f3bd1ab24f2`; la corrida 47381677975 de `1d139cc` queda descartada). Pendiente: corrida real.
+
+## 2026-12-04 · Bitácoras solo de la consulta inicial, pesos CSMP y R9
+
+- Pedido del usuario tras una corrida CSMP de 2 pestañas: 966 bitácoras leídas y 280 conservadas; todas las partes pesaban 25.
+- `flujo_paquete::ingresos_consulta_inicial` y `bitacoras::Opciones::solo_ingresos`: la Fase 2 solo lee filas de ingresos verificados de la Fase 1; `historia` filtra por causa. Telemetría `filas_fuera_de_seleccion`.
+- `planificar_unidades`: con otro filtro de medidas suma registros y omite las partes sin resultados.
+- R9: `config::TEXTOS_CORREO` (claves `…_CORREO`, editables) solo para los `record_id` de consultas de Cumplimiento con reporte 4 o 5 (`PaqueteTrabajo::correo_medidas` → `Prepaso::correo_medidas`); el evento sigue siendo el de Python y `cronologia` no los reitera. La primera versión (global) se revirtió el mismo día.
+- Pruebas: `solo_se_leen_los_ingresos_de_la_consulta_inicial`, `r9_solo_las_filas_de_la_descarga_de_medidas_dicen_el_correo_al_tribunal`, `solo_las_consultas_de_medidas_4_y_5_marcan_el_correo`, pesos en `planificador_lpt_reparte_17_tribunales…`; corpus y oráculos de Python sin excepciones nuevas.
+- CI con `entrega=true` verde: [47371251010](https://github.com/MatiGaete2023/waffle/actions/runs/47371251010) (commit `39fa31f`, que además corrige la etiqueta de Chrome de la extensión a 2.13.1, `flow_rust.exe` SHA-256 `81e2399e30b563d2a43f78e801799b742a02fbd4e0c0ed5d3c21003b22f5c456`). Pendiente: nueva corrida real del usuario.
+
+## 2026-12-03 · Historia compartida entre pestañas
+
+- Cambió: `historia.rs` (`AyudaHistoria`: oferta por página, la dueña toma del frente y las otras del final; recoge las ajenas y vuelve a pedir las fallidas), `bitacoras.rs` (opción `ayuda_historia` y pares de la página), `flujo_paquete.rs` (pestañas libres repiten la búsqueda y piden `history_open`; telemetría `historia_ayuda`) y `telemetria.rs`.
+- Acredita: `pestanas_libres_leen_historias_enteras_de_la_parte_lenta` (12 historias, cada una pedida una vez, ninguna pestaña con las 10 de la parte grande; falla si se desactiva la ayuda) e `historia_que_otra_pestana_no_abre_la_lee_su_duena` (11 leídas con fallas ajenas y con un RIT visible distinto). El SITFA paginado exige `lock` y lecturas habilitadas, como la extensión y el puente. `probar_app.sh todo`, clippy y verificadores en verde.
+- CI: [run #31](https://github.com/MatiGaete2023/waffle/actions/runs/47203711828) con `entrega=true` en verde sobre `fcc38ae` (Linux y Windows).
+- Pendiente: corrida real.
+
+## 2026-12-03 · Documentación del repositorio al día
+
+- Cambió: `ESTADO.md` (secciones del 1-dic y de la Tanda 3 reunidas en «Descargador · varias pestañas», siguiente paso y pendientes nuevos, 1.B/2.C/3.A/BIT-01/MOT-01 `HECHO`), `PLAN.md` (decisiones del 3-dic), `CONTINUACION.md` reescrito, `VERIFICACION.md`, `DISENO.md` (Residencia), `README.md` y documentos de Residencia.
+- A `historico/`: Tanda 3, revisión y análisis del 24-nov, y el relevo del 26-27 de noviembre.
+- Acredita: `check_links` (0 rotos), `check_contactos --stage`, `check_real_ids` y `verificar_referencia_python` en verde.
+
+## 2026-12-03 · Corrida real multipestaña: contrato, telemetría y Modo Rápido
+
+- Cambió: `paquete.rs` (filas del calendario heredan la cobertura de su consulta 3.A), `telemetria.rs` nuevo y ganchos en `flujo_paquete.rs`, `bitacoras.rs`, `historia.rs`; `preferencias.rs`/`puente.rs`/`descargador_ui.rs` y extensión Integral 2.13.1 (tope 4, pausa mínima 100 ms); limpieza A-03 de código muerto (0 advertencias).
+- Acredita: `calendario_con_fila_apartada_y_proyecciones_validas_pasa_el_contrato`, asertos de telemetría en `bitacoras_repartidas_entre_pestanas…`, `el_error_no_lleva_la_ruta_del_paquete`, estadística de `PausaAdaptativa` y `despacho_tope_cuatro_y_degradacion`; `probar_app.sh todo`, clippy y 6 verificadores en verde.
+- CI: [run #30](https://github.com/MatiGaete2023/waffle/actions/runs/47193165678) con `entrega=true` en verde sobre `36f4949` (Linux y Windows).
+- Pendiente: nueva corrida real con la telemetría.
+
+## 2026-12-03 · Publicación de la rama de integración
+
+- Cambió: avance normal de `estudio/integracion-residencia-resiliencia-20261203` a `ec2f71a` en GitHub, autorizado por el usuario.
+- Acredita: batería local repetida sobre `ec2f71a` y verificadores estáticos en verde; sin PII en los archivos de la tanda.
+- CI: [run #29](https://github.com/MatiGaete2023/waffle/actions/runs/47173929134) con `entrega=true` en verde (Linux y Windows) sobre `83ba8d6`; artefactos de ejecutable y capturas.
+- Pendiente: promoción a la rama de migración (en espera) y prueba operativa.
+
+## 2026-12-03 · Verificación de cierre y continuidad de Residencia
+
+- Cambió: arranque del adaptador Excel, regeneración de Duplicados al reutilizar el Informe del mes anterior y conversión de bases `.xls` mediante una copia temporal.
+- Acredita: batería con el contexto E3 regenerado de Flow Python y prueba permanente de Duplicados en el Control del mes siguiente.
+- Estado de entrega y pasos pendientes en [CONTINUACION.md](CONTINUACION.md).
+
+## 2026-12-03 · Tanda de integración Flow Rust y Residencia
+
+- Cambió: reempaquetado local, plantillas y gestión de borradores, acreditación de bitácora, regla Espera SIS y vista integrada de Residencia.
+- Acredita: pruebas sintéticas de ZIP y reempaquetado, Correos, exportación RES y nomenclatura, duplicados y cobertura.
+- Diferencias declaradas: 3.A, BIT-01 y MOT-01, registradas en [ESTADO.md](ESTADO.md).
+- Pendiente: CI de integración, entrega Windows y prueba operativa.
+
 ## 2026-11-27 · Tres pestañas en el Descargador Integral
 - Cambió: Descarga con tres pestañas en el flujo habitual, incluidos listados, empaquetado, descarga conjunta y recuperación.
 - Reúne los listados en un lote estándar, valida alcance y huellas y conserva fases de respaldo, comprobantes y diagnósticos.
@@ -38,7 +97,7 @@ No se copian salidas completas ni listas de mutaciones: la prueba afirma sus con
 
 ## 2026-11-27 · Integración de la Tanda 3
 - Cambió: se integraron las ramas B (`cefcd77`), C (`b8ed66e`) y A (`358fed1`). El puente registra la búsqueda y descarga conjunta al validar la versión y los protocolos de la extensión.
-- Evidencia: [informe A](informes/AGENTE_A_20261127_correos.md), [informe B](informes/AGENTE_B_20261127_meta4_lite.md), [informe C](informes/AGENTE_C_20261127_descargador.md) y [plan técnico](PLAN_TANDA_3_20261127.md).
+- Evidencia: [informe A](informes/AGENTE_A_20261127_correos.md), [informe B](informes/AGENTE_B_20261127_meta4_lite.md), [informe C](informes/AGENTE_C_20261127_descargador.md) y [plan técnico](historico/PLAN_TANDA_3_20261127.md).
 - Diferencias declaradas: comprobante JSON para consultas vacías, extensiones Integral 2.11.0 y Lite 1.2.0, destinatarios aprendidos al guardar borradores.
 - Pendiente: CI del conjunto y prueba operativa.
 
@@ -259,7 +318,7 @@ No se copian salidas completas ni listas de mutaciones: la prueba afirma sus con
 
 ## 2026-11-24 · Revisión del plan y de la documentación · `751634b`
 
-- Cambió: [REVISION_20261124.md](REVISION_20261124.md). Sin cambios de código.
+- Cambió: [REVISION_20261124.md](historico/REVISION_20261124.md). Sin cambios de código.
 - Hallazgos: los oráculos de `app/qa` usan el Python de esta rama, que difiere de `flow-python` (`afc4d12`) en `descargador/flujo_paquete.py` y `src/nurus/personal/revision_bitacoras.py`; la matriz tenía capacidades pendientes sin encargo; la suite corre en Linux con `--features eframe/x11`, sin `.aislado`.
 
 ## 2026-11-24 · E-Q5 y E-Q6 · `61b307c` a `09448d4`
@@ -538,11 +597,43 @@ E-R3 · Meta 4: contraste ampliado (`92ab9c1`, CI Windows verde, run 45656558813
 - Pruebas locales: `probar_app.sh todo` 151 + 166 + 4; `flow-meta4` y `flow-anonimo` en verde; verificadores aplicables en verde.
 - Pendiente: confirmar la CI; A7.3 `BLOQUEADO` hasta probar la captura en Chrome; `quick-xml` 0.42 fuera; SITFA real. Informe: `informes/CIERRE_DESCARGADOR_20261201.md`.
 
-## 2026-12-18 · Reglas OBS: 64 decisiones del documento del usuario
+## 2026-12-16 · Auditoría consolidada v2: B0–B12
 
-- Encargo: aplicar «Waffle · Reglas para generar observaciones» (64 decisiones; I-B, II-B, III-A, IV-A) a la redacción del registro.
-- Cambio: interruptor `reglas_obs_dic2026` (solo con `redaccion_registro`); `TEXTOS_REGISTRO` 24 y `UMBRALES_REGISTRO` 2, separados de los bloques de paridad; `componer_registro`; proyección I-B, prórroga II-B, constancia SIS III-A, otros programas IV-A, búsqueda por ciclo, petición de cuenta por fila (UI y sesión), «Fundamentos» en Revisión.
-- Datos: «Fecha ingreso» del histórico → `ingreso_date` (extensión aditiva); el formato día/mes o mes/día se deduce y, si es ambiguo, no se consigna.
-- Pruebas: `motor::decisiones_obs` (39 decisiones contadas), `reglas_obs_dic2026_ignoran_la_fecha_sis_y_no_reducen_la_mayoria`, `la_peticion_de_cuenta_se_fija_en_informes_y_sobrevive_a_la_sesion`; `probar_app.sh todo` 152 + 177 + 1; verificadores en verde.
-- CI: push 50342016729 y entrega 50342013644 en verde (`Flow_Rust_Windows_exe`), por orden del usuario.
-- Pendiente: parcial o `BLOQUEADO`: planilla de Residencia, sedes, decisión 53 y formato SITFA real de «Fecha Ingreso».
+- Rama `estudio/integracion-auditoria-v2-20261216` desde `3478f30`, publicada; CI 49932642817 y Residencia 49932642986 en verde (`f7b5306`).
+- B1 continuidad Excel sin sesión; B2 RES única; B3 nomenclatura por fila y CA1; B4 fechas; B5 saludo.
+- B6 evidencia Centro (crate y Residencia); B7 última observación del Centro; B8 entregas ordenables.
+- B10 seis pestañas con límite global; B11 carpetas; B12 Residencia junto a Meta 4; B0 CI.
+- Pruebas: T00–T20; `probar_app.sh todo` 171 + 190 + 4; crate 10; Residencia 84; verificadores en verde.
+- D08 reabierta (gana la edición humana); diferencias declaradas en el informe.
+- B9 íconos (DP2 aprobado); Integral 2.13.3. DP5: piloto acotado autorizado (lo ejecuta el usuario).
+- Pendiente: entrega `entrega=true`, piloto DP5 y acta del usuario (U13 ya mitigado).
+
+## 2026-12-17 · Ajustes de uso real (Asistente y Descargador)
+
+- Rama `claude/upbeat-dijkstra-qgavz7` desde `6251569`; la CI no corre en esta rama (pendiente).
+- Asistente: «Estimados:», cuatro nomenclaturas elegibles, observación por fila, negrita acotada y «N meses».
+- Descargador: historias 2 simultáneas + reintento 90 s; conexión N en la extensión (Integral 2.13.4) y en Flow.
+- Piloto: motivo y pestaña origen en `flujo.json`. Meta 4: avisos agrupados. Telemetría sin «informes».
+- D1 migración única; D2 en el diagnóstico (paquete conserva PARCIAL); D3 en la telemetría (contrato Python).
+- Pruebas: `probar_app.sh todo` 174 + 190 + 1; textos/umbrales y RUT reales en verde.
+- Residencia: «Control anterior (opcional)» con explicación; mensaje claro si se elige la planilla base.
+- Pendiente: CI, orden de compilación `.exe`, recargar la extensión y acta del usuario.
+
+## 2026-12-17 · Residencia: brecha con la planilla final y pendientes
+
+- Integrado `f820f1f` (R-BF-01 a 09) con análisis, traspaso y `tools/comparar_residencia.py`.
+- Pendientes §6 corte propuesto, §12 candidatos a Migrantes, §13 Y en ESPERA (REVISAR), §14 L en femenino y sexo en L.
+- `BLOQUEADO`: §9 Q (historia residencial) y §15 orden de altas (guion de Excel). Medición: usuario.
+- Pruebas: Residencia completa en verde (`brecha_…` ampliada, nacionalidad y corte); `probar_app.sh todo` 174 + 190 + 1.
+- CI en verde sobre `f2329b5`: Flow Rust `entrega=true` 50088625270 y Residencia 50088629107; `.exe` en el artefacto `Flow_Rust_Windows_exe`.
+
+## 2026-12-18 · Reglas OBS (64 decisiones) integradas sobre Cuaderno; riel y Correos sin solaparse
+
+- Encargo: aplicar «Waffle · Reglas para generar observaciones» (64 decisiones + I-B, II-B, III-A, IV-A).
+- Error de base: la primera pasada (`e5536d4`, entrega 50342013644) salió de `estudio/paridad` del 1-dic. Se fusionó `estudio/integracion-cuaderno-20261217` (`18e59d3`) sin reescribir historia.
+- Cambio: interruptor `reglas_obs_dic2026`; `TEXTOS_REGISTRO` 24 / `UMBRALES_REGISTRO` 2; `componer_registro`; proyección, prórroga, SIS, otros programas, búsqueda, petición de cuenta y «Fundamentos».
+- SIS: `ingresos_vigentes` de Cuaderno con formato deducido (mes/día en el ejemplo SITFA); [CONFLICTO_ABIERTO] MOT-01 frente a la decisión 7, que rige solo con las reglas OBS.
+- Interfaz: el pie del riel ya no se superpone en ventanas bajas (el riel se desplaza); el «×» de Correos ya no ensancha la lista.
+- Pruebas: `ui_ventana_baja_…` (falla sin la corrección), `mot01_…` en ambos modos, `decisiones_obs`; `probar_app.sh todo` 174 + 222 + 1; verificadores en verde.
+- Pendiente: CI, orden del usuario para el `.exe`, decisión MOT-01/7; parcial o `BLOQUEADO`: Residencia/sedes, 53, 63, formato SITFA.
+

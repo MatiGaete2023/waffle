@@ -67,9 +67,75 @@ const EXTENDIDAS: [&str; 2] = ["escritos", "historico_proteccion"];
 fn extensiones(tabla: &str) -> &'static [&'static str] {
     match tabla {
         "historia_tramites" => &["folio", "stage", "annex_visible", "raw_json"],
-        // Decisión 6 (18-dic-2026): «Fecha Ingreso» de SIS; solo si alguna fila la trae (paquetes de Python no la tienen).
-        "historico_proteccion" => &["ingreso_date"],
+        // U01 (D11): última observación del Centro por ingreso, calculada antes del recorte de la ventana.
+        "consultas" => &[CENTRO_ULTIMA_OBS, CENTRO_ULTIMA_OBS_ESTADO],
         _ => &[],
+    }
+}
+
+/// D11: columnas opcionales al final de las consultas de bitácora (contrato 1.x, columnas opcionales).
+pub const CENTRO_ULTIMA_OBS: &str = "centro_ultima_obs";
+pub const CENTRO_ULTIMA_OBS_ESTADO: &str = "centro_ultima_obs_estado";
+
+/// Diferencia declarada frente a Python (D11, U01): las dos columnas opcionales de la última observación del
+/// Centro se quitan de `consultas.csv` y de `queries` antes de comparar (y se recalcula su huella en el manifiesto).
+/// Nada más se ajusta. Solo lo usan los contrastes con los oráculos de Flow Python.
+pub fn sin_ultima_observacion(obtenido: &mut std::collections::BTreeMap<String, Value>) {
+    let Some(Value::String(texto)) = obtenido.get("data/consultas.csv").cloned() else { return };
+    let mut lector = csv::Reader::from_reader(texto.as_bytes());
+    let encabezados = lector.headers().unwrap().clone();
+    if !encabezados.iter().any(|c| c == CENTRO_ULTIMA_OBS) {
+        return;
+    }
+    let filas: Vec<Fila> = lector
+        .records()
+        .map(|r| {
+            encabezados
+                .iter()
+                .zip(r.unwrap().iter())
+                .filter(|(k, _)| ![CENTRO_ULTIMA_OBS, CENTRO_ULTIMA_OBS_ESTADO].contains(k))
+                .map(|(k, v)| (k.to_string(), json!(v)))
+                .collect()
+        })
+        .collect();
+    let bytes = csv_bytes("consultas", &filas).unwrap();
+    let manifiesto = obtenido.get_mut("manifest.json").unwrap();
+    for archivo in manifiesto["files"].as_array_mut().unwrap().iter_mut().filter(|f| f["path"] == "data/consultas.csv") {
+        archivo["bytes"] = json!(bytes.len());
+        archivo["sha256"] = json!(sha256(&bytes));
+    }
+    for q in manifiesto["queries"].as_array_mut().into_iter().flatten() {
+        if let Some(q) = q.as_object_mut() {
+            q.remove(CENTRO_ULTIMA_OBS);
+            q.remove(CENTRO_ULTIMA_OBS_ESTADO);
+        }
+    }
+    obtenido.insert("data/consultas.csv".into(), json!(String::from_utf8(bytes).unwrap()));
+}
+
+/// D11: fecha (ISO) de la última entrada del Centro con autor válido en toda la lectura (antes del recorte por
+/// `desde`) y su estado: `VERIFICADA` (lectura completa sin advertencias), `PARCIAL` (lectura recortada o advertida:
+/// «última visible»), `SIN_OBSERVACIONES` (lectura completa sin entradas con autor) o `NO_CONSULTADA` (falló).
+pub fn ultima_observacion_centro(lectura: &Value) -> (String, &'static str) {
+    if lectura["coverage"] == "FALLIDA" {
+        return (String::new(), "NO_CONSULTADA");
+    }
+    let ultima = lectura["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|e| crate::captura::revision::autor_centro_valido(e["autor"].as_str().unwrap_or("")))
+        .filter_map(|e| e["fecha"].as_str().and_then(|f| f.get(..10)).filter(|f| f.parse::<chrono::NaiveDate>().is_ok()))
+        .max()
+        .map(str::to_string);
+    let completa = matches!(lectura["alcance"].as_str(), Some("COMPLETA" | "VACIA_COMPROBADA"))
+        && lectura["coverage"] != "PARCIAL"
+        && lectura["warnings"].as_array().is_none_or(Vec::is_empty);
+    match (ultima, completa) {
+        (Some(f), true) => (f, "VERIFICADA"),
+        (Some(f), false) => (f, "PARCIAL"),
+        (None, true) => (String::new(), "SIN_OBSERVACIONES"),
+        (None, false) => (String::new(), "PARCIAL"),
     }
 }
 
@@ -932,6 +998,9 @@ impl Datos {
 fn diagnostico_cobertura(d: &Datos, estados: &Map<String, Value>) -> (Value, Option<String>) {
     let mut consultas = Vec::new();
     let mut totales: BTreeMap<&str, usize> = BTreeMap::new();
+    // D2 (17-dic-2026): la bitácora leída entera dentro de su ventana (único motivo BITACORA_VENTANA_VERIFICADA) cuenta
+    // como completa en este diagnóstico. El paquete conserva su `coverage` PARCIAL tradicional (motor y paridad Python).
+    let (mut ventana_verificada, mut bitacoras_degradadas) = (0usize, 0usize);
     for (i, q) in d.filas("consultas").iter().enumerate() {
         let qid = q["query_id"].as_str().unwrap_or_default();
         let pantalla = match q["screen"].as_str().unwrap_or_default() {
@@ -962,11 +1031,19 @@ fn diagnostico_cobertura(d: &Datos, estados: &Map<String, Value>) -> (Value, Opt
             };
             codigos.insert(codigo, 1);
         }
+        let solo_ventana = codigos.len() == 1 && codigos.contains_key("BITACORA_VENTANA_VERIFICADA");
+        if pantalla == "bitacoras" && !solo_ventana && !matches!(estado, "COMPLETA" | "VACIA_COMPROBADA") {
+            bitacoras_degradadas += 1;
+        }
         if !codigos.is_empty() {
             for (&codigo, &cantidad) in &codigos {
                 *totales.entry(codigo).or_default() += cantidad;
             }
-            consultas.push(json!({"consulta": i + 1, "fuente": pantalla, "cobertura": estado, "motivos": codigos}));
+            if solo_ventana {
+                ventana_verificada += 1;
+            } else {
+                consultas.push(json!({"consulta": i + 1, "fuente": pantalla, "cobertura": estado, "motivos": codigos}));
+            }
         }
     }
     let codigos: Vec<_> = totales.iter()
@@ -987,6 +1064,12 @@ fn diagnostico_cobertura(d: &Datos, estados: &Map<String, Value>) -> (Value, Opt
         "total_consultas": d.filas("consultas").len(),
         "motivos": totales,
         "consultas": consultas,
+        "bitacoras_ventana_verificada": ventana_verificada,
+        "bitacoras_cobertura_efectiva": match estados.get("bitacoras").and_then(Value::as_str) {
+            Some("PARCIAL") if bitacoras_degradadas == 0 => "COMPLETA",
+            Some(e) => e,
+            None => "NO_SOLICITADA",
+        },
     }), aviso)
 }
 
@@ -1095,7 +1178,12 @@ fn calendario_ingreso(carpeta: &Path, r: &Value, id: &Clave) -> Value {
         }
         Ok(c) => {
             let vacio = c["proyecciones"].as_array().is_none_or(Vec::is_empty);
-            res["coverage"] = json!(if vacio { "VACIA_COMPROBADA" } else { "COMPLETA" });
+            // Decisión 3A: con una fila apartada el calendario conserva sus proyecciones válidas, pero no está completo.
+            let apartadas = c["advertencias"].as_array().is_some_and(|a| !a.is_empty());
+            res["coverage"] = json!(if apartadas { "PARCIAL" } else if vacio { "VACIA_COMPROBADA" } else { "COMPLETA" });
+            if apartadas {
+                res["advertencias"] = c["advertencias"].clone();
+            }
             res["error"] = json!("");
             res["proyecciones"] = c["proyecciones"].clone();
             res["plazo_remision_meses"] = c.get("plazo_remision_meses").cloned().unwrap_or(Value::Null);
@@ -1478,8 +1566,15 @@ fn combinar_historias(estado: &mut Value, otro: &Value) {
         }
     }
     if let (Some(a), Some(b)) = (estado["causas"].as_object_mut(), otro["causas"].as_object()) {
+        let verificada = |v: &Value| matches!(v["estado"].as_str(), Some("LEIDA" | "VACIA_COMPROBADA"));
         for (k, v) in b {
-            a.entry(k.clone()).or_insert_with(|| v.clone());
+            match a.get_mut(k) {
+                Some(actual) if verificada(v) && !verificada(actual) => *actual = v.clone(),
+                Some(_) => {}
+                None => {
+                    a.insert(k.clone(), v.clone());
+                }
+            }
         }
     }
 }
@@ -1642,10 +1737,52 @@ fn exportar_escritos(causas: &[Causa], lote: &str, d: &mut Datos, capturada: &st
 
 // ---------------------------------------------------------------- histórico de protección
 
+/// D-07: tribunales del alcance de una parte del reparto, desde su control de bitácoras (vacío si no se puede leer).
+fn tribunales_de_parte(carpeta: &Path) -> Vec<String> {
+    leer_archivo_acotado(&carpeta.join("bitacoras.json"), LOTE_MAX)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| v["seleccion"]["tribunals"].as_array().map(|t| t.iter().map(texto).collect()))
+        .unwrap_or_default()
+}
+
+/// Varias partes de un reparto pueden leer a la misma persona (consultas subdivididas): queda una entrada por
+/// tribunal y persona, la verificada primero y, entre iguales, la más reciente.
+fn unificar_historicos(entradas: &mut Vec<Value>) {
+    let rango = |e: &Value| {
+        let verificada = matches!(e["estado"].as_str(), Some("LEIDA" | "VACIA_COMPROBADA"));
+        (u8::from(verificada) * 2 + u8::from(e["ownership"] == "VERIFICADA"), texto(&e["leida"]))
+    };
+    let mut elegidas: Vec<Value> = Vec::with_capacity(entradas.len());
+    let mut posiciones: HashMap<(String, String), usize> = HashMap::new();
+    for e in entradas.drain(..) {
+        let clave = (texto(&e["tribunal"]), texto(&e["person_id"]));
+        match posiciones.get(&clave) {
+            Some(&i) if rango(&e) > rango(&elegidas[i]) => elegidas[i] = e,
+            Some(_) => {}
+            None => {
+                posiciones.insert(clave, elegidas.len());
+                elegidas.push(e);
+            }
+        }
+    }
+    *entradas = elegidas;
+}
+
+/// Intentos de histórico en los controles de bitácoras: si alguno quedó sin respaldo y cuántas filas no tenían RUT.
+#[derive(Default)]
+struct PendientesHistorico {
+    pendiente: bool,
+    /// D-03: filas con `HISTORICO_RUT` (sin RUT chileno utilizable): no hay ventana que respaldar.
+    sin_rut: usize,
+}
+
 /// `_historico_pendientes`: intentos que quedaron solo en el control de bitácoras de la carpeta del histórico.
-fn historico_pendientes(bitacoras: &[PathBuf], historico: &Path, entradas: Option<&[Value]>) -> bool {
+/// D-03: una fila sin RUT utilizable nunca abre el histórico; se cuenta aparte y no deja pendiente el respaldo.
+fn historico_pendientes(bitacoras: &[PathBuf], historico: &Path, entradas: Option<&[Value]>) -> PendientesHistorico {
+    let mut salida = PendientesHistorico::default();
     if bitacoras.is_empty() {
-        return false;
+        return salida;
     }
     let registrados: BTreeSet<(String, String)> =
         entradas.into_iter().flatten().map(|e| (texto(&e["tribunal"]), texto(&e["person_id"]))).collect();
@@ -1659,19 +1796,30 @@ fn historico_pendientes(bitacoras: &[PathBuf], historico: &Path, entradas: Optio
             .chain(control["anteriores_no_reenumeradas"].as_array().into_iter().flatten());
         for r in registros {
             let intento = &r["historico_lectura"];
+            if intento["error"] == "HISTORICO_RUT" {
+                salida.sin_rut += 1;
+                continue;
+            }
             let hay = intento.as_object().is_some_and(|o| !o.is_empty());
             if hay && !registrados.contains(&(texto(&r["tribunal_codigo"]), texto(&intento["person_id"]))) {
-                return true;
+                salida.pendiente = true;
             }
         }
     }
-    false
+    salida
 }
 
 /// `_historico`: estados del histórico, con una incidencia cuando no hay respaldo verificable.
-fn exportar_historico(entradas: Option<&[Value]>, d: &mut Datos, capturada: &str, pendientes: bool) {
+/// D-03: las filas sin RUT utilizable (`sin_rut`) van como incidencia informativa `HISTORICO_SIN_RUT`; si ninguna fila
+/// tenía RUT, el histórico queda vacío comprobado en vez de pendiente.
+fn exportar_historico(entradas: Option<&[Value]>, d: &mut Datos, capturada: &str, pendientes: bool, sin_rut: usize) {
     let vacias = entradas.is_none_or(<[Value]>::is_empty);
-    if vacias || pendientes {
+    let solo_sin_rut = vacias && entradas.is_some() && !pendientes && sin_rut > 0;
+    if solo_sin_rut {
+        d.consulta("historico-sin-rut", &json!({"tab": "HISTORICO"}), "VACIA_COMPROBADA", capturada, "0".into(), 0,
+            Some("historico_proteccion"), "");
+        d.tabla("historico_proteccion");
+    } else if vacias || pendientes {
         let codigo = if entradas.is_none() { "HISTORICO_RESPALDO_INVALIDO" } else { "HISTORICO_PENDIENTE" };
         d.consulta("historico-respaldo", &json!({"tab": "HISTORICO"}), "FALLIDA", capturada, "0".into(), 0, Some("historico_proteccion"), codigo);
         d.aviso("historico-respaldo", codigo, "Hay lecturas del histórico sin respaldo verificable.");
@@ -1705,6 +1853,11 @@ fn exportar_historico(entradas: Option<&[Value]>, d: &mut Datos, capturada: &str
                 "HISTORICO_SUSPENDIDO" => "HISTORICO_SUSPENDIDO",
                 "HISTORICO_RESPONSE" => "HISTORICO_RESPONSE",
                 "HISTORICO_IDENTITY" => "HISTORICO_IDENTITY",
+                // D-02: códigos reales de la extensión.
+                "HISTORICO_TIMEOUT" => "HISTORICO_TIMEOUT",
+                "HISTORICO_NETWORK" => "HISTORICO_NETWORK",
+                "HISTORICO_LINK" => "HISTORICO_LINK",
+                "HISTORICO_CONTEXT" => "HISTORICO_CONTEXT",
                 _ => "HISTORICO_NO_VERIFICADA",
             });
             continue;
@@ -1726,20 +1879,24 @@ fn exportar_historico(entradas: Option<&[Value]>, d: &mut Datos, capturada: &str
                 ("original_file", format!("respaldo/historico/{}", texto(&e["archivo"]))), ("original_row", s("fila")),
                 ("source_sha256", texto(&e["sha256"])), ("coverage", cobertura.into()),
             ]);
-            let crudo = json!({"Programa": f["programa"], "Fecha egreso": f["fecha_egreso"], "Causal egreso": f["causal_egreso"]});
+            let mut crudo = json!({"Programa": f["programa"], "Fecha egreso": f["fecha_egreso"], "Causal egreso": f["causal_egreso"]});
+            if let Some(fi) = f.get("fecha_ingreso").and_then(Value::as_str) {
+                crudo["Fecha ingreso"] = json!(fi);
+            }
             filas.push(con(base, &[
                 ("historico_id", format!("{qid}-{}", s("fila"))), ("program_name", s("programa")), ("egreso_date", s("fecha_egreso")),
                 ("egreso_cause", s("causal_egreso")), ("ownership", texto(&e["ownership"])), ("raw_json", json_python(&crudo, false)),
             ]));
-            if let Some(ingreso) = f["fecha_ingreso"].as_str().filter(|v| !v.trim().is_empty()) {
-                if let Some(ultima) = filas.last_mut() {
-                    ultima.insert("ingreso_date".into(), json!(ingreso.trim()));
-                }
-            }
         }
     }
     if !vacias {
         *d.tabla("historico_proteccion") = filas;
+    }
+    let primera = d.filas("consultas").iter().find(|q| q["screen"] == "historico_proteccion").map(|q| texto(&q["query_id"]));
+    if let Some(qid) = primera.filter(|_| sin_rut > 0) {
+        // Incidencia informativa: sin motivo, no degrada la cobertura del histórico ni del paquete.
+        d.aviso(&qid, "HISTORICO_SIN_RUT", &format!(
+            "{sin_rut} fila(s) sin RUT chileno utilizable (extranjero, ausente o inválido): no se consultó su Ingreso Histórico."));
     }
 }
 
@@ -1991,7 +2148,15 @@ pub fn exportar_con(carpetas: &[PathBuf], destino: &Path, op: &Opciones) -> Resu
         for extra in &op.historias_extra {
             let (otro, mas, h) = cargar_historias_con_huella(extra)?;
             combinar_historias(estado, &otro);
-            causas.extend(mas);
+            // Una causa leída en dos partes (consulta subdividida) entra una sola vez, la verificada primero.
+            for c in mas {
+                let verificada = |c: &Causa| matches!(c.causa["estado"].as_str(), Some("LEIDA" | "VACIA_COMPROBADA"));
+                match causas.iter().position(|x| x.clave == c.clave) {
+                    Some(i) if verificada(&c) && !verificada(&causas[i]) => causas[i] = c,
+                    Some(_) => {}
+                    None => causas.push(c),
+                }
+            }
             hash.push_str(&h);
         }
     }
@@ -1999,7 +2164,9 @@ pub fn exportar_con(carpetas: &[PathBuf], destino: &Path, op: &Opciones) -> Resu
         huella += &format!("HISTORIA{hash}");
     }
     let mut entradas_historico: Option<Vec<Value>> = None;
-    for h in op.historico.iter().chain(if op.historico.is_some() { op.historicos_extra.iter() } else { [].iter() }) {
+    // D-07: partes de un reparto cuyo `historico.json` no es válido, con los tribunales de su alcance.
+    let mut historicos_invalidos: Vec<(usize, Vec<String>)> = Vec::new();
+    for (parte, h) in op.historico.iter().chain(if op.historico.is_some() { op.historicos_extra.iter() } else { [].iter() }).enumerate() {
         let manifiesto = h.join(super::historico::MANIFIESTO);
         let estado = if !manifiesto.exists() {
             entradas_historico.get_or_insert_with(Vec::new);
@@ -2013,10 +2180,20 @@ pub fn exportar_con(carpetas: &[PathBuf], destino: &Path, op: &Opciones) -> Resu
                     entradas_historico.get_or_insert_with(Vec::new).extend(e);
                     s
                 }
-                Err(_) => "INVALIDO".to_string(),
+                Err(_) => {
+                    if !op.historicos_extra.is_empty() {
+                        historicos_invalidos.push((parte + 1, tribunales_de_parte(h)));
+                    }
+                    "INVALIDO".to_string()
+                }
             }
         };
         huella += &format!("HISTORICO{estado}");
+    }
+    if !op.historicos_extra.is_empty() {
+        if let Some(e) = entradas_historico.as_mut() {
+            unificar_historicos(e);
+        }
     }
     let cid = format!("captura-{}", &sha256(huella.as_bytes())[..24]);
     let personas: BTreeSet<(String, String)> = entradas_historico.iter().flatten()
@@ -2159,6 +2336,12 @@ pub fn exportar_con(carpetas: &[PathBuf], destino: &Path, op: &Opciones) -> Resu
             }
             let cobertura = texto(&s["coverage"]);
             d.consulta(&qid, &seleccion, &cobertura, &cuando, "1".into(), 1, Some("bitacoras"), "");
+            // D11: antes del recorte de eventos previos a `desde` (más abajo).
+            let (ultima, estado_ultima) = ultima_observacion_centro(s);
+            if let Some(fila) = d.tabla("consultas").last_mut() {
+                fila.insert(CENTRO_ULTIMA_OBS.into(), json!(ultima));
+                fila.insert(CENTRO_ULTIMA_OBS_ESTADO.into(), json!(estado_ultima));
+            }
             if cobertura == "FALLIDA" {
                 d.aviso(&qid, "BITACORA_FALLIDA", &texto(&s["error"]));
                 d.motivo(&qid, "BITACORA_FALLIDA");
@@ -2221,13 +2404,23 @@ pub fn exportar_con(carpetas: &[PathBuf], destino: &Path, op: &Opciones) -> Resu
                 d.motivo(&qid, codigo);
                 continue;
             }
+            for a in c["advertencias"].as_array().into_iter().flatten() {
+                if a["codigo"] == super::lecturas::CAL_FILA_ESTADO_FECHA {
+                    d.aviso(&qid, super::lecturas::CAL_FILA_ESTADO_FECHA, &format!(
+                        "Fila {} del calendario ({}) con estado y fecha de informe incoherentes en SITFA: se apartó esa fila y se conservan las demás proyecciones.",
+                        texto(&a["fila"]), texto(&a["estado"])));
+                    d.motivo(&qid, super::lecturas::CAL_FILA_ESTADO_FECHA);
+                }
+            }
             d.tabla("calendarios");
             for p in c["proyecciones"].as_array().into_iter().flatten() {
                 let base = comun(&[
                     ("capture_id", cid.clone()), ("query_id", qid.clone()), ("source_system", "RUS".into()),
                     ("court_code", texto(&c["tribunal_codigo"])), ("cause_id", texto(&c["causa_id"])), ("ingreso_id", texto(&c["ingreso_id"])),
                     ("captured_at", cuando.clone()), ("original_file", texto(&c["archivo"])), ("original_sheet", "Calendario".into()),
-                    ("original_row", texto(&p["fila"])), ("source_sha256", texto(&c["html_sha256"])), ("coverage", "COMPLETA".into()),
+                    ("original_row", texto(&p["fila"])), ("source_sha256", texto(&c["html_sha256"])),
+                    // 3A: la fila declara la cobertura de su consulta (PARCIAL si se apartó otra fila del calendario).
+                    ("coverage", cobertura.clone()),
                 ]);
                 let mut valores = p.clone();
                 if let Some(o) = valores.as_object_mut() {
@@ -2251,10 +2444,23 @@ pub fn exportar_con(carpetas: &[PathBuf], destino: &Path, op: &Opciones) -> Resu
         exportar_escritos(causas, &lote, &mut d, &capturada);
     }
     if let Some(h) = &op.historico {
-        let pendientes = std::iter::once(h)
-            .chain(&op.historicos_extra)
-            .any(|h| historico_pendientes(&op.bitacoras, h, entradas_historico.as_deref()));
-        exportar_historico(entradas_historico.as_deref(), &mut d, &capturada, pendientes);
+        let (mut pendientes, mut sin_rut) = (false, 0);
+        for h in std::iter::once(h).chain(&op.historicos_extra) {
+            let p = historico_pendientes(&op.bitacoras, h, entradas_historico.as_deref());
+            pendientes |= p.pendiente;
+            sin_rut += p.sin_rut;
+        }
+        exportar_historico(entradas_historico.as_deref(), &mut d, &capturada, pendientes, sin_rut);
+        for (parte, tribunales) in &historicos_invalidos {
+            // D-07: qué parte del reparto perdió su histórico y de qué tribunales.
+            let qid = format!("historico-parte-{parte}");
+            d.consulta(&qid, &json!({"tab": "HISTORICO"}), "FALLIDA", &capturada, "0".into(), 0, Some("historico_proteccion"),
+                "HISTORICO_RESPALDO_INVALIDO");
+            d.aviso(&qid, "HISTORICO_RESPALDO_INVALIDO", &format!(
+                "El control del histórico de la parte {parte} no es válido; quedan sin histórico verificable los tribunales {}.",
+                if tribunales.is_empty() { "(no identificados)".to_string() } else { tribunales.join(", ") }));
+            d.motivo(&qid, "HISTORICO_RESPALDO_INVALIDO");
+        }
     }
     let cobertura_de = |d: &Datos, pantallas: &[&str]| agregar(d.filas("consultas").iter()
         .filter(|q| pantallas.contains(&q["screen"].as_str().unwrap_or("")))
@@ -2285,6 +2491,15 @@ pub fn exportar_con(carpetas: &[PathBuf], destino: &Path, op: &Opciones) -> Resu
     }
     if d.tiene("escritos") {
         estados.insert("escritos".into(), json!(cobertura_de(&d, &["escritos"])));
+    }
+    // D11: con bitácoras, las columnas opcionales quedan en todas las consultas (vacías fuera de bitácoras), así el CSV
+    // y `queries` del manifiesto coinciden fila a fila.
+    if d.filas("consultas").iter().any(|q| q.contains_key(CENTRO_ULTIMA_OBS)) {
+        for q in d.tabla("consultas").iter_mut() {
+            for k in [CENTRO_ULTIMA_OBS, CENTRO_ULTIMA_OBS_ESTADO] {
+                q.entry(k).or_insert(json!(""));
+            }
+        }
     }
     let historico_incompleto = d.filas("consultas").iter()
         .any(|q| q["screen"] == "historico_proteccion" && !matches!(q["coverage"].as_str(), Some("COMPLETA" | "VACIA_COMPROBADA")));
@@ -2393,6 +2608,28 @@ mod tests {
         salida
     }
 
+    /// T13 (U01, D11): la última observación del Centro es la mayor fecha con autor válido de toda la lectura (también
+    /// las anteriores a `desde`, que se calcula antes del recorte), con su estado.
+    #[test]
+    fn t13_ultima_observacion_del_centro() {
+        let lectura = |entradas: Value, alcance: &str, cobertura: &str, avisos: Value| {
+            json!({"entries": entradas, "alcance": alcance, "coverage": cobertura, "warnings": avisos})
+        };
+        let e = |fecha: &str, autor: &str| json!({"fecha": fecha, "autor": autor});
+        let desordenadas = json!([e("2026-03-02T10:00:00", "Usuario Centro"), e("2026-09-15T00:00:00", "Otra Persona"), e("2025-12-31", "Usuario Centro")]);
+        assert_eq!(ultima_observacion_centro(&lectura(desordenadas.clone(), "COMPLETA", "COMPLETA", json!([]))), ("2026-09-15".into(), "VERIFICADA"));
+        // Sin autor o con un marcador no cuenta.
+        let sin_autor = json!([e("2026-10-01", ""), e("2026-10-02", "---"), e("2026-01-05", "Usuario Centro")]);
+        assert_eq!(ultima_observacion_centro(&lectura(sin_autor, "COMPLETA", "COMPLETA", json!([]))), ("2026-01-05".into(), "VERIFICADA"));
+        // Lectura recortada o advertida: «última visible».
+        assert_eq!(ultima_observacion_centro(&lectura(desordenadas.clone(), "PARCIAL", "PARCIAL", json!([]))).1, "PARCIAL");
+        assert_eq!(ultima_observacion_centro(&lectura(desordenadas, "COMPLETA", "COMPLETA", json!(["aviso"]))).1, "PARCIAL");
+        assert_eq!(ultima_observacion_centro(&lectura(json!([e("2026-10-02", "-")]), "COMPLETA", "COMPLETA", json!([]))), (String::new(), "SIN_OBSERVACIONES"));
+        assert_eq!(ultima_observacion_centro(&json!({"coverage": "FALLIDA"})), (String::new(), "NO_CONSULTADA"));
+        // Paquete antiguo: sin las columnas, nada que leer (no es SIN_OBSERVACIONES).
+        assert!(columnas("consultas").unwrap().iter().all(|c| *c != CENTRO_ULTIMA_OBS));
+    }
+
     #[test]
     fn advertencias_de_lectura_no_se_anuncian_como_cobertura_incompleta() {
         // Forma del lote real del 25-nov (sin datos): 84 bitácoras leídas, 81 con ventana verificada y 3 con la
@@ -2407,6 +2644,17 @@ mod tests {
         let estados = json!({"consultas": "PARCIAL", "bitacoras": "PARCIAL"});
         let (diagnostico, aviso) = diagnostico_cobertura(&d, estados.as_object().unwrap());
         assert_eq!(diagnostico["motivos"], json!({"BITACORA_ADVERTENCIA": 3, "BITACORA_VENTANA_VERIFICADA": 81}));
+        // D2: las 81 con ventana verificada no se listan como consultas con motivo y cuentan como completas.
+        assert_eq!((diagnostico["consultas"].as_array().unwrap().len(), diagnostico["bitacoras_ventana_verificada"].as_u64()), (3, Some(81)));
+        assert_eq!(diagnostico["bitacoras_cobertura_efectiva"], "PARCIAL", "las 3 advertidas siguen degradando");
+        let mut solo = Datos { cid: "c".into(), tablas: Vec::new(), n: 0, motivos: BTreeMap::new() };
+        for i in 0..81 {
+            let qid = format!("v{i}");
+            solo.consulta(&qid, &seleccion, "PARCIAL", "2099-11-25", "1".into(), 0, None, "");
+            solo.motivo(&qid, "BITACORA_VENTANA_VERIFICADA");
+        }
+        let (diag_solo, aviso_solo) = diagnostico_cobertura(&solo, estados.as_object().unwrap());
+        assert_eq!((diag_solo["bitacoras_cobertura_efectiva"].as_str(), diag_solo["consultas"].as_array().unwrap().len(), aviso_solo), (Some("COMPLETA"), 0, None));
         let aviso = aviso.unwrap();
         assert!(aviso.starts_with("Paquete completo, con advertencias de lectura · BITACORA_ADVERTENCIA (3)."), "{aviso}");
         assert!(!aviso.contains("cobertura incompleta"));
@@ -2547,6 +2795,19 @@ mod tests {
                         std::fs::copy(&destino, salida.join(format!("{nombre}.zip"))).unwrap();
                     }
                     let mut obtenido = contenido(&destino);
+                    // T13 (B7a): cada consulta de bitácora del paquete lleva el estado de la última observación del Centro.
+                    if let Some(Value::String(csv)) = obtenido.get("data/consultas.csv") {
+                        let mut lector = csv::Reader::from_reader(csv.as_bytes());
+                        let h = lector.headers().unwrap().clone();
+                        let col = |n: &str| h.iter().position(|c| c == n);
+                        for r in lector.records().map(Result::unwrap) {
+                            if r.get(col("screen").unwrap()) == Some("bitacoras") {
+                                let estado = col(CENTRO_ULTIMA_OBS_ESTADO).and_then(|c| r.get(c)).unwrap_or("");
+                                assert!(["VERIFICADA", "PARCIAL", "SIN_OBSERVACIONES", "NO_CONSULTADA"].contains(&estado), "{nombre}: {estado:?}");
+                            }
+                        }
+                    }
+                    sin_ultima_observacion(&mut obtenido);
                     let esperado: BTreeMap<String, Value> =
                         e["paquete"].as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
                     if let (Some(m_obt), Some(m_esp)) = (obtenido.get_mut("manifest.json"), esperado.get("manifest.json")) {
@@ -2575,5 +2836,48 @@ mod tests {
         }
         println!("PAQUETE: {iguales}/{}, fallos {}", escenarios.len(), fallos.len());
         assert!(fallos.is_empty(), "{} escenarios difieren de Flow Python", fallos.len());
+    }
+
+    /// MOT-01 (C5b): `Fecha Ingreso` capturada en `historico.json` viaja en `raw_json` de `historico_proteccion.csv`
+    /// dentro del ZIP sin alterar las columnas del contrato `CSMP_CAPTURE`.
+    #[test]
+    fn historico_propaga_fecha_ingreso_en_raw_json_del_zip() {
+        let base = std::env::temp_dir().join(format!("flow-mot01-hist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let carpeta_hist = base.join("hist");
+        std::fs::create_dir_all(&carpeta_hist).unwrap();
+        let html = br#"<html><body>
+            <div>RUT: 11.111.111-1</div>
+            <h3>Ingreso Historico Proteccion</h3>
+            <table>
+                <tr><th>Programa</th><th>Fecha Ingreso</th><th>Fecha Egreso</th><th>Causal Egreso</th></tr>
+                <tr><td>RESIDENCIA FICTICIA SUR</td><td>12/03/2026</td><td></td><td></td></tr>
+            </table>
+        </body></html>"#;
+        let persona = json!({
+            "tribunal": "45",
+            "tribunal_nombre": "Juzgado Ficticio",
+            "person_id": "rut-0123456789abcdef0123",
+            "rut": "11111111-1",
+            "nombre": "NNA Ficticio",
+        });
+        let entrada = crate::descargador::historico::capturar(
+            &carpeta_hist, html, &persona, "2026-12-03T10:00:00Z", "sha-ficticio",
+        ).unwrap();
+        assert_eq!(entrada["estado"], "LEIDA");
+        assert_eq!(entrada["filas"][0]["fecha_ingreso"], "12/03/2026");
+
+        let cargadas = crate::descargador::historico::cargar(&carpeta_hist, "2026-12-03T10:05:00Z").unwrap();
+        let mut d = Datos { cid: "cap-mot01".into(), tablas: Vec::new(), n: 0, motivos: BTreeMap::new() };
+        exportar_historico(Some(&cargadas), &mut d, "2026-12-03T10:05:00Z", false, 0);
+        let filas = d.filas("historico_proteccion");
+        assert_eq!(filas.len(), 1);
+        assert_eq!(filas[0]["program_name"], "RESIDENCIA FICTICIA SUR");
+        assert_eq!(filas[0]["egreso_date"], "");
+        let raw: Value = serde_json::from_str(filas[0]["raw_json"].as_str().unwrap()).unwrap();
+        assert_eq!(raw["Fecha ingreso"], "12/03/2026");
+        assert_eq!(raw["Programa"], "RESIDENCIA FICTICIA SUR");
+        assert_eq!(raw["Fecha egreso"], "");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

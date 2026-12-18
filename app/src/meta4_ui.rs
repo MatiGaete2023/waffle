@@ -2,6 +2,7 @@
 //! desde un `Registros.xlsx` revisado. Solo lee carpetas locales; cada ejecución crea una carpeta nueva y no modifica
 //! los lotes ni los libros de origen. Equivale a `META4_Bitacoras/Meta4.py`.
 
+use crate::iconos::Icono;
 use crate::theme::{self, Pal};
 use chrono::NaiveDate;
 use egui::{RichText, Ui};
@@ -333,14 +334,15 @@ impl Meta4Vista {
     pub fn mostrar(&mut self, ui: &mut Ui, p: &Pal) {
         self.recibir();
         let ctx = ui.ctx().clone();
-        ui.add_space(8.0);
-        ui.label(RichText::new("Meta 4 · registros y bitácoras").size(20.0).strong());
-        ui.label(
-            RichText::new("Lee los lotes del Descargador y arma la planilla del mes. No se conecta a SITFA ni a RUS; cada ejecución crea una carpeta nueva.")
-                .color(p.muted),
-        );
+        crate::arte::con_ilustracion(ui, p, crate::arte::Arte::Paquete, 170.0, |ui| {
+            theme::cabecera(ui, p, None, "Meta 4 · registros y bitácoras", "Lee los lotes del Descargador y arma la planilla del mes. No se conecta a SITFA ni a RUS.");
+            ui.horizontal_wrapped(|ui| {
+                theme::shield_badge(ui, p.green, Icono::Escudo, "Solo lectura local · Carpeta nueva en cada ejecución", p.dark);
+            });
+        });
         ui.add_space(10.0);
         theme::card(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
             theme::seccion(ui, p, "Lotes de registros");
             ui.label(RichText::new("Espera y Cumplimiento de FAE y Residencia, descargados con el Descargador (carpeta con resumen.json).").color(p.muted));
             egui::ScrollArea::vertical().id_salt("lotes de meta 4").max_height(120.0).show(ui, |ui| {
@@ -398,7 +400,7 @@ impl Meta4Vista {
                             }
                         });
                 }
-                if ui.add_enabled(!self.ocupado, egui::Button::new("↻")).on_hover_text("Actualizar lista de lotes recientes").clicked() {
+                if ui.add_enabled_ui(!self.ocupado, |ui| theme::boton_icono(ui, p, Icono::Recargar, "Actualizar lista de lotes recientes")).inner.clicked() {
                     refrescar_recientes = true;
                 }
                 if refrescar_recientes {
@@ -415,8 +417,18 @@ impl Meta4Vista {
         });
         ui.add_space(8.0);
         theme::card(p).show(ui, |ui| {
-            theme::seccion(ui, p, "Alcance de ingresos acreditado del lote (Descargador)");
-            ui.label("Este alcance describe los ingresos consultados; no es el período de observaciones de Meta 4.");
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                theme::seccion(ui, p, "Alcance de ingresos acreditado del lote (Descargador)");
+                if !self.lotes.is_empty() {
+                    if sin_acreditar(&self.alcance_ingresos) {
+                        theme::shield_badge(ui, p.amber, Icono::Alerta, "Sin acreditar", p.dark);
+                    } else {
+                        theme::shield_badge(ui, p.green, Icono::Visto, "Alcance acreditado", p.dark);
+                    }
+                }
+            });
+            ui.label(RichText::new("Este alcance describe los ingresos consultados; no es el período de observaciones de Meta 4.").color(p.muted).size(12.5));
             if !self.lotes.is_empty() {
                 for alcance in &self.alcance_ingresos {
                     ui.label(RichText::new(format!("{} · {}", etiqueta_alcance(alcance), alcance.carpeta.display()))
@@ -427,7 +439,7 @@ impl Meta4Vista {
                     ui.checkbox(&mut self.aceptar_sin_acreditar, "Continuar expresamente sin acreditar el alcance de ingresos");
                 }
             } else {
-                ui.label("Agrega un lote para consultar su alcance de ingresos.");
+                ui.label(RichText::new("Agrega un lote para consultar su alcance de ingresos.").color(p.muted));
             }
             ui.separator();
             theme::seccion(ui, p, "Bitácoras, período y tribunales");
@@ -515,7 +527,7 @@ impl Meta4Vista {
             });
             ui.horizontal_wrapped(|ui| {
                 let listo = !self.ocupado && !self.lotes.is_empty() && (!sin_acreditar(&self.alcance_ingresos) || self.aceptar_sin_acreditar);
-                if ui.add_enabled_ui(listo, |ui| theme::primary(ui, p, "Generar Meta 4")).inner.clicked() {
+                if ui.add_enabled_ui(listo, |ui| theme::boton(ui, p, Icono::Meta4, "Generar Meta 4", theme::Estilo::Primario)).inner.clicked() {
                     self.lanzar_generar(&ctx);
                 }
                 if ui.add_enabled(!self.ocupado, egui::Button::new("Regenerar desde Registros revisado…")).clicked() {
@@ -549,16 +561,35 @@ impl Meta4Vista {
         }
         if !self.avisos.is_empty() {
             egui::ScrollArea::vertical().id_salt("avisos de meta 4").max_height(160.0).show(ui, |ui| {
-                for a in &self.avisos {
-                    ui.label(RichText::new(format!("• {a}")).color(p.amber));
+                for (a, n) in agrupar_avisos(&self.avisos) {
+                    let texto = if n > 1 { format!("• {a} (×{n})") } else { format!("• {a}") };
+                    ui.label(RichText::new(texto).color(p.amber));
                 }
             });
         }
     }
 }
 
+/// 17-dic-2026: avisos iguales una sola vez, con su cantidad, en el orden de su primera aparición.
+fn agrupar_avisos(avisos: &[String]) -> Vec<(&str, usize)> {
+    let mut grupos: Vec<(&str, usize)> = Vec::new();
+    for a in avisos {
+        match grupos.iter_mut().find(|(t, _)| *t == a.as_str()) {
+            Some(g) => g.1 += 1,
+            None => grupos.push((a.as_str(), 1)),
+        }
+    }
+    grupos
+}
+
 #[cfg(test)]
 mod pruebas {
+    #[test]
+    fn avisos_repetidos_se_agrupan_con_su_cantidad() {
+        let avisos: Vec<String> = ["b", "a", "b", "b"].map(String::from).to_vec();
+        assert_eq!(super::agrupar_avisos(&avisos), vec![("b", 3), ("a", 1)]);
+    }
+
     use super::*;
     use serde_json::json;
 

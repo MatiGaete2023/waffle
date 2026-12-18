@@ -506,10 +506,11 @@ mod pruebas {
     use std::io::Write;
 
     fn cfg_base(contactos: &Value, aliases: &Value) -> Config {
-        let mut c = Config::default();
-        c.contactos = contactos.as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string())).collect();
-        c.aliases = aliases.as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string())).collect();
-        c
+        Config {
+            contactos: contactos.as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string())).collect(),
+            aliases: aliases.as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string())).collect(),
+            ..Config::default()
+        }
     }
 
     fn estado(c: &Config) -> Value {

@@ -1,44 +1,61 @@
-# Continuación · relevo del orquestador (26 de noviembre de 2026)
+# Continuación · relevo del orquestador
 
-Para continuar la coordinación como **Orquestador (Antigravity)** con tres agentes ChatGPT en paralelo (**A**, **B**, **C**) en modo ZIP + `.patch`. La fuente del estado es [ESTADO.md](ESTADO.md); este archivo resume el proyecto, el reparto, el procedimiento y las lecciones.
+## Punto de retomada · 4 de diciembre de 2026
 
-## Relevo del 27 de noviembre de 2026
+- Repositorio `MatiGaete2023/waffle`. En este equipo, el clon es `D:\cmgaete\Downloads\Morph\waffle`. Se trabaja en `estudio/integracion-residencia-resiliencia-20261203`. La promoción a `estudio/paridad-python-rust-20261119` **espera la orden del usuario** («No, todavía», 3-dic).
+- Orquestador: Claude Code. Commits con `Agente: Orquestador · Claude Code`.
+- Fuente vigente: [Estado](ESTADO.md), [plan](PLAN.md), [plan técnico de la tanda](informes/INFORME_AUDITORIA_Y_PLAN_MULTIAGENTE_20261203.md) y [registro](REGISTRO_IMPLEMENTACION.md). Informes de la tanda: [A](informes/AGENTE_A_20261203_correos_residencia_ui.md), [B](informes/AGENTE_B_20261203_residencia_duplicados.md) y [C seleccionado](informes/AGENTE_C_20261203_descargador_lotes.md).
+- Herramientas en este equipo: sin `gh`. El workflow se lanza a mano desde GitHub (Actions → «Flow Rust local · Windows» → «Run workflow», rama de integración, `entrega=true`), porque el disparador `push` solo cubre `estudio/paridad-python-rust-20261119` y `estudio/agente-**`. El estado de un run se lee sin sesión en `https://api.github.com/repos/MatiGaete2023/waffle/actions/runs/<id>`.
 
-La [Tanda 3](PLAN_TANDA_3_20261127.md) sucede al resumen del 26. Los encargos A, B y C se integraron en el orden B, C y A. Las tareas son confirmar la CI, preparar el ejecutable de Windows y probar los flujos reales con la extensión Integral 2.11.0 y la Lite 1.2.0. El resultado de la comparación de encabezados HTML y XLS determina el alcance de la Tanda 4.
+### Sesión del 4 de diciembre
 
-## Resumen
+1. Corrida real CSMP con 2 pestañas, sin historia: COMPLETA en 4 min 38 s. Leyó 966 bitácoras y el paquete conservó 280: la Fase 2 lista todas las medidas y CSMP consulta las por vencer («4») y vencidas («5»). Todas las partes pesaron 25, así que una pestaña quedó 2 min ociosa. La protección se activó 90 veces (9 lecturas de 11–15 s).
+2. Implementado: la Fase 2 lee solo los ingresos verificados de la consulta inicial (arreglo 1); los pesos suman los registros de los filtros de medidas (arreglo 2); y la decisión **R9** del usuario: solo en las filas de la descarga de medidas por vencer (reporte 4) o vencidas (reporte 5), los textos de medida vencida y por vencer dicen el correo al Tribunal. No reemplaza la regla general.
+3. CI con `entrega=true` verde: [47371251010](https://github.com/MatiGaete2023/waffle/actions/runs/47371251010), commit `39fa31f`, que además corrige la etiqueta de Chrome de la extensión a 2.13.1, `flow_rust.exe` SHA-256 `81e2399e30b563d2a43f78e801799b742a02fbd4e0c0ed5d3c21003b22f5c456`. Pendiente: nueva corrida real con `telemetria_descarga.json` (mirar `filas_fuera_de_seleccion` y la duración de la fase de bitácoras). La protección adaptativa no se tocó: suavizarla es decisión del usuario.
 
-**Hechos (26-nov, CI Linux + Windows + regeneración de oráculos en verde — run `45894872026`, commit `60cdfce` en `MatiGaete2023/waffle`)**
+4. Nueva corrida real (4 pestañas, 17 tribunales): bitácoras en 1171 s. La pestaña 3 pareció caída a los 0 s (falsa desconexión tras una historia de 75 s) y dejó SITFA bloqueado. Implementado: código de la caída en la telemetría, segunda oportunidad de 30 s con sondeo, aviso `TAB_RELEASED` a la página de conexión y extensión **2.13.2**; pesos de tramos con 100 filas por página; las fallas de historia ya no bajan la pestaña entera a una lectura (puente y extensión). Detalle en el [registro](REGISTRO_IMPLEMENTACION.md). CI con `entrega=true` verde: [47383286818](https://github.com/MatiGaete2023/waffle/actions/runs/47383286818) (commit `da7bc6b`, `flow_rust.exe` SHA-256 `e5e8d77b9844d1fc304e7f9598fdbb009a73295b74e9c12f6bf15f3bd1ab24f2`; la corrida 47381677975 de `1d139cc` queda descartada). Pendiente: «Recargar» la Integral 2.13.2 y otra corrida real (mirar `desenlace`/`codigo` en `respaldo/telemetria_reparto.json`). La historia misma sigue a una lectura por sus umbrales de lentitud (4 s y 8 s): subirlos es decisión del usuario.
 
-- **Tanda 1 (`HECHO`):** `E-P0-C1` (rango único, persistencia y Meta 4), `E-P0-B1` (entrega segura `FlowRustOwnership/1`, actualizador SHA-256 y `flow-anonimo` v1.2.0 40/40) y `E-P1-A1` (integridad `NURUS_DECISIONES`, Word por fila, conciliación, correos y CC exacto).
-- **Tanda 2 (`HECHO`):** `E-P1-A2` (`BackgroundJob<T>`, `on_exit()`, WCAG AA ≥ 4,5:1, rediseños Asistente y COM seguro), `E-P1-B2` (cuotas XML/ZIP reales, rutas canónicas anti-traversal, lectura única de historias y `flow-meta4` 32/32) y `E-P1-C2` (puente HTTP `chunked`/acotado, extensión Integral `2.10.0`, «Modo Rápido Seguro» `V-01`..`V-04` sin caché entre lotes del día y display Descargador).
-- **E-Q11 (`HECHO`):** descarga conjunta CSMP (`flujo_csmp.rs`) y «Retomar pendientes».
-- **E-P2-OPT (`HECHO`):** calibración real de «Modo Rápido Seguro», aviso si Chrome sigue en extensión `2.9.0` y limpieza de rendimiento/clippy.
-- **Plan Waffle (`HECHO`):** política multi-tribunal con perfil Tomé para otros tribunales válidos y revisión manual para vacíos/marcadores/ambiguos (`flow-python` `be9d9ae`, `app/` y `flow-motor`), regeneración de `rust/casos` y validación diferenciada de fechas del formulario SITFA en `lote.rs` y `bitacoras.rs`.
-- **Fuera del proyecto por decisión del usuario:** manuales aparte, registrador de observaciones RUS, extractores de estructura, variables Word por fila, exclusión manual de una fila, paginación del Word manual, M6, M7, formatos antiguos de Meta 4, conteo del Anonimizador, firma Authenticode del instalador y **caché entre lotes del día** en el Descargador.
+### Sesión del 3 de diciembre
 
-**Siguiente paso (entrega `--release` + prueba operativa real)**
+1. Rama publicada (`ec2f71a`) y [CI #29](https://github.com/MatiGaete2023/waffle/actions/runs/47173929134) con `entrega=true` en verde sobre `83ba8d6`. El usuario revisó y descargó las capturas.
+2. Primera corrida real multipestaña con historia: más de 30 minutos y paquete rechazado por el contrato (`calendarios, registro N: Cobertura de fila incompatible con su consulta`). Causa: las filas de un calendario con una fila apartada por 3.A declaraban `COMPLETA`. Corregido en `ad55c61`.
+3. En el mismo commit: telemetría anónima por paquete (`telemetria_descarga.json`, `telemetria_lecturas.json` por parte y `respaldo/telemetria_reparto.json`), Modo Rápido con tope 4 y pausa mínima 100 ms (extensión 2.13.1) y limpieza A-03 (0 advertencias).
+4. Documentación al día: estado, plan y relevo reescritos. Los documentos reemplazados pasaron a `historico/`: la Tanda 3, la revisión y el análisis del 24-nov, y el relevo del 26-27.
 
-1. Lanzar `workflow_dispatch` con `entrega=true` en `MatiGaete2023/waffle` (`estudio/paridad-python-rust-20261119`) para producir el artefacto `Flow_Rust_Windows_exe` (`--release`, `SHA256.txt`, `Instalar_Flow.cmd`, instalador Inno Setup y `LEEME.txt`) y `Flow_Rust_Local_Capturas_Windows`.
-2. Prueba operativa real del usuario en Windows (extensión Integral `2.10.0`, SITFA real, Outlook COM, Excel preservado COM, Meta 4 y actualización desde OneDrive).
-3. Comparación mensual (`01/11/2026`–`26/11/2026` y mes completo en paralelo con Python) para el acta de aceptación (solo el usuario declara `ACEPTADO`).
+### Hallazgos de la corrida real (solo conteos y tiempos)
 
-## Reparto vigente (decisión del usuario del 26-nov; revertible)
+- La Fase 2 con 4 pestañas terminó todas sus partes. La parte más pesada, con 100 filas, fijó el tiempo total: unos 4 min de bitácoras y unos 17,5 min de historia.
+- Las páginas de historia pesan 1–7 MB y tardan 5–70 s. La protección deja esa pestaña en una lectura, así que el tope 4 acelera bitácoras y calendarios, pero no la historia.
+- El armado del paquete tardó 268 s.
+- La protección no se veía en pantalla. Ahora queda en `telemetria_lecturas.json` (`veces_a_una_lectura`, `lentas_4s`, `degradaciones`).
 
-| Agente · ejecutor | Rama | Territorio |
-|---|---|---|
-| A · ChatGPT | `estudio/agente-a-<tema>-<fecha>` | Asistente: `sincronizar.rs`, `trabajo.rs`, `copia_excel.rs`, `producto_excel.rs`, `productos.rs`, `conciliar.rs`, `estadisticas.rs`, `ordenes.rs`, `config.rs`, `outlook.rs`, `preparados.rs`, `theme.rs`, `ui.rs` |
-| B · ChatGPT | `estudio/agente-b-<tema>-<fecha>` | Entrega, seguridad y herramientas auxiliares: `installer/`, `tools/verify_flow_rust_installer.ps1`, `app/tests/instalador.rs`, `actualizacion.rs`, `anon.rs`, `rust/crates/flow-anonimo/`, `rust/crates/flow-meta4/`, `lectura.rs` |
-| C · ChatGPT | `estudio/agente-c-<tema>-<fecha>` | Descargador y Meta 4 UI: `descargador/`, `descargador_ui.rs`, `descargador_resultados_ui.rs`, `meta4_ui.rs` |
+### Evidencia local de esta sesión
 
-- **El Orquestador (Antigravity)** compila, prueba (`tools/probar_app.sh todo`, `flow-anonimo`, `flow-meta4`, `clippy --lib`, 6 verificadores), resuelve ajustes de compilación/oráculos, integra con `merge --no-ff` (o aplica `.patch` en modo ZIP + `.patch`) y es el único que edita `ESTADO.md`, `PLAN.md`, `REGISTRO_IMPLEMENTACION.md`, `AGENTS.md`, `CONTINUACION.md` y `.github/workflows/**`.
+| Criterio | Evidencia |
+|---|---|
+| Contrato 3.A | `calendario_con_fila_apartada_y_proyecciones_validas_pasa_el_contrato` (calendario `PARCIAL`, todas sus filas `PARCIAL`, incidencia `CAL_FILA_ESTADO_FECHA`). El respaldo real (una copia) se reempaquetó y validó. |
+| Telemetría | Asertos en `bitacoras_repartidas_entre_pestanas…` (2 partes, 6 registros, `trabajo` por pestaña, `sesion` por parte, ZIP válido con 18 filas de registros) y `el_error_no_lleva_la_ruta_del_paquete`. Un barrido de la telemetría real no encontró rutas, RIT, RUT ni correos. |
+| Modo Rápido | `despacho_tope_cuatro_y_degradacion` y la estadística de `PausaAdaptativa` (31 lecturas, 2 fallidas, 2 lentas, 1 muy lenta, 1 degradación, pausa máxima 2000 ms). La extensión exige `Math.min(4,task.parallel)`. |
+| Batería | `tools/probar_app.sh todo` sin `FLOW_E3_PAQUETE`: 160 de biblioteca, 172 del ejecutable y 4 del instalador. Clippy de biblioteca y los 6 verificadores en verde; `inventario_escrituras` clasifica las 3 escrituras de telemetría. |
+
+### Qué queda
+
+1. ~~CI de la rama con `entrega=true`.~~ **Hecho:** [run #30](https://github.com/MatiGaete2023/waffle/actions/runs/47193165678) sobre `36f4949`, `linux` y `validar` en verde; `flow_rust.exe` SHA-256 `9b1da756854b506994a96e87d7588457be39fc03b301b02b89a7176c40c0941b`. Contrato 3.A corregido, telemetría y tope 4 / 100 ms quedan `HECHO`.
+2. **Nueva corrida real del usuario.** Actualizar el `.exe`, «Recargar» la Integral 2.13.2 y rehacer el paquete fallido con «Re-empaquetar desde respaldo…». Pedir solo `telemetria_descarga.json`.
+3. ~~Velocidad de la historia.~~ El usuario eligió repartir historias enteras entre pestañas; quedó implementado (`AyudaHistoria` en `historia.rs` y las pestañas libres en `bitacoras_repartidas`). CI [run #31](https://github.com/MatiGaete2023/waffle/actions/runs/47203711828) en verde (`fcc38ae`, SHA-256 `57e29805a88a77327a8938ea27c17ba4aca323157c25a8bf17e1949fd57e4e39`). Falta medirlo en la corrida real con `historias_leidas_por_otra_pestana`; si `historia_ayuda_por_pestana` muestra fallas sin historias pedidas, SITFA bloquea a la pestaña ayudante. Riesgo a vigilar: las pestañas comparten la sesión de SITFA.
+4. **Promoción en espera.** Al recibir la orden, volver a verificar las puntas de las dos ramas (la de destino era `d2c245e`, ancestro de la integración), avanzar sin `--force` y verificar su CI.
+5. **Contraste con SITFA y Office y acta**, a cargo del usuario. `ACEPTADO` solo en el acta.
+
+### Reproducción del contexto E3
+
+Usar un checkout o un archivo de la referencia indicada en [Verificación](VERIFICACION.md). En este equipo, los paquetes sintéticos y la expectativa quedaron en `app/target/auditoria-e3-3ca9baf/datos-exactos/`. Las capturas están en `app/target/auditoria-e3-3ca9baf/capturas/`. Si se cambia de equipo, las salidas de `target/` se regeneran.
 
 ## Procedimiento de revisión e integración
 
 1. Leer el informe: firma completa y línea `Agente: <letra> · <herramienta>` en cada commit (`git log --format='%h %s | %(trailers:key=Agente,valueonly)'`). Confirmar con `git diff --stat` que solo tocó sus archivos.
 2. Verificar la CI directamente (`gh run list` / `gh run view`), nunca solo la cita del agente: `linux` y `validar` en `success`, y «Regenerar los oráculos» **corrido** (no «skipped») cuando el cambio toca oráculos o referencia.
 3. Si hubo cambios de oráculos, regenerar en Linux el oráculo del encargo dos veces y exigir bytes idénticos al versionado.
-4. Integrar en `estudio/paridad-python-rust-20261119`. Correr `tools/probar_app.sh todo`, `cargo clippy --manifest-path app/Cargo.toml --locked --lib -- -D warnings` y los 6 verificadores estáticos (`inventario_escrituras`, `verificar_solo_lectura`, `verificar_referencia_python`, `check_real_ids app/src`, `check_contactos app/src`, `verificar_textos_umbrales`) más `check_links.py`.
+4. Integrar en la rama de destino que fije el usuario (hoy la de integración; la promoción a `estudio/paridad-python-rust-20261119` espera su orden). Correr `tools/probar_app.sh todo`, `cargo clippy --manifest-path app/Cargo.toml --locked --lib -- -D warnings` y los 6 verificadores estáticos (`inventario_escrituras`, `verificar_solo_lectura`, `verificar_referencia_python`, `check_real_ids app/src`, `check_contactos app/src`, `verificar_textos_umbrales`) más `check_links.py`.
 5. Actualizar `ESTADO.md`, `PLAN.md` y `REGISTRO_IMPLEMENTACION.md` (entrada de 10 líneas como máximo) y publicar. Recién con la CI de Windows en verde en la rama principal el encargo queda `HECHO`.
 6. Lo ambiguo lo decide el orquestador y lo registra como revertible en `PLAN.md`. Solo se pregunta al usuario lo que cambie reglas o textos judiciales (tandas de opción múltiple, máximo 4).
 
@@ -59,8 +76,4 @@ La [Tanda 3](PLAN_TANDA_3_20261127.md) sucede al resumen del 26. Los encargos A,
 - No hacer trabajo pesado en cada cuadro de la interfaz (`BackgroundJob<T>`).
 - Clippy se corre con `--lib -- -D warnings`.
 
-## Pendiente del usuario
-
-- Prueba operativa real con el `.exe` de la entrega (`entrega=true`): extensión Integral `2.10.0`, «Consultar y crear paquete», descarga conjunta CSMP y «Retomar pendientes», Modo Rápido Seguro, Meta 4 con alcance acreditado, actualizar desde OneDrive, Excel preservado COM y «Guardar un borrador de prueba en Outlook».
-- Lista `dir /b` (solo nombres) si persiste algún lote antiguo de Python rechazado por Resultados.
-- Acta de un mes real en paralelo con Python (~25-dic).
+El reparto con tres agentes del 26-27 de noviembre está en [historico/CONTINUACION_hasta_20261127.md](historico/CONTINUACION_hasta_20261127.md).

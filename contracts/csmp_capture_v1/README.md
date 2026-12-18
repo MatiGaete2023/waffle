@@ -1,5 +1,7 @@
 # CSMP_CAPTURE_V1 — contrato local 1.0.0
 
+> **Aviso · Versión Python congelada (3-dic-2026).** La versión Python (Flow Python: `src/`, `descargador/`, `tests/`, `anonimizador/`, `META4_Bitacoras/`, `descargador_lite/` y la rama `flow-python`) **ya no recibe mejoras ni actualizaciones, salvo orden expresa del usuario**. Se conserva solo como referencia funcional y como oráculo de las pruebas de Flow Rust; todo desarrollo nuevo se hace en `app/` (Flow Rust). Ver [PYTHON_CONGELADO.md](../../PYTHON_CONGELADO.md).
+
 Implementación compartida: `nurus.capture.contract`, compatible con Python 3.10
 productor y Python 3.12–3.14 consumidor. No importa UI, Office ni módulos personal.
 El ZIP transporta capturas ya obtenidas; no ejecuta instrucciones ni accede a red.

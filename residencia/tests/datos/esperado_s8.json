@@ -1,0 +1,31 @@
+{
+  "_origen": "Escrito a mano desde docs/residencia/Plan_ejecucion_Informe_Residencia.md §8, antes de existir el motor. No regenerar desde código.",
+  "_decision_20261217": "El usuario ordenó acercar el informe a la planilla institucional: un NO en V ya no pasa solo a SI por el histórico; queda propuesto (REVISAR). Por eso V esperado = NO en A1 y A2.",
+  "corte": "2026-10-31",
+  "filas": [
+    {
+      "ingreso_id": "ingreso-A1", "persona": "A", "hoja": "ESPERA",
+      "base": { "Q": "NO", "V": "NO", "W": null, "H": null, "I": 16 },
+      "esperado": { "Q": "SI", "V": "NO", "W": "2026-10-22", "H": "2010-11-01", "I": 15, "resaltada_por_orden": true },
+      "edad_fuente": 16,
+      "centro_acreditado": ["2026-10-12", "2026-10-22"],
+      "otra_entidad": ["2026-10-26"]
+    },
+    {
+      "ingreso_id": "ingreso-A2", "persona": "A", "hoja": "CUMPLIMIENTO",
+      "base": { "Q": "NO", "V": "NO", "W": "2026-10-30", "H": null, "I": 16 },
+      "esperado": { "Q": "SI", "V": "NO", "W": "2026-10-30", "H": "2010-11-01", "I": 15, "resaltada_por_orden": true },
+      "edad_fuente": 16,
+      "centro_acreditado": ["2026-10-28"],
+      "otra_entidad": []
+    },
+    {
+      "ingreso_id": "ingreso-B1", "persona": "B", "hoja": "CUMPLIMIENTO",
+      "base": { "Q": "NO", "V": "NO", "W": null, "H": "2012-03-15", "I": 14 },
+      "esperado": { "Q": "NO", "V": "NO", "W": "2026-10-29", "H": "2012-03-15", "I": 14, "resaltada_por_orden": false },
+      "edad_fuente": 14,
+      "centro_acreditado": ["2026-10-29"],
+      "otra_entidad": []
+    }
+  ]
+}

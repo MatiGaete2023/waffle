@@ -11,6 +11,9 @@ mod captura_trabajo;
 mod conciliar;
 mod config;
 mod estadisticas;
+mod arte;
+mod iconos;
+mod riel;
 mod copia_excel;
 mod demo;
 mod descargador_resultados_ui;
@@ -26,6 +29,7 @@ mod personalizar;
 mod preparados;
 mod productos;
 mod revision_ui;
+mod residencia_ui;
 mod sincronizar;
 mod theme;
 mod trabajo;
@@ -105,6 +109,9 @@ impl eframe::App for FlowApp {
     }
 }
 
+/// Ícono de la ventana: 64×64 píxeles RGBA.
+pub(crate) const ICONO_VENTANA: &[u8] = include_bytes!("../recursos/iconos/ventana_64.rgba");
+
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if let Some(destino) = autodiagnostico::ruta_desde_argumentos(&args) {
@@ -122,7 +129,9 @@ fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Flow — Asistente CSMP")
         .with_inner_size(TAMANO_INICIAL)
-        .with_min_inner_size([1100.0, 680.0]);
+        .with_min_inner_size([1100.0, 680.0])
+        // U09 (D15): ícono de la ventana y de la barra de tareas (64×64 RGBA de tools/generar_iconos.py).
+        .with_icon(egui::IconData { rgba: ICONO_VENTANA.to_vec(), width: 64, height: 64 });
     if screenshot.is_some() {
         viewport = viewport.with_active(false);
         #[cfg(target_os = "windows")]
@@ -144,7 +153,9 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Flow",
         options,
-        Box::new(move |_cc| {
+        Box::new(move |cc| {
+            // Instrument Sans, Fraunces y JetBrains Mono incrustadas; Segoe UI y Consolas quedan de respaldo.
+            theme::instalar_fuentes(&cc.egui_ctx);
             let mut app = ui::App::new(screenshot);
             if let Some(p) = abrir {
                 app.abrir_externo(p);

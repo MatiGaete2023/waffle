@@ -1,6 +1,6 @@
 //! Ayuda incluida en el ejecutable: una sección por vista y las reglas que no cambian. Texto fijo, sin red.
 
-pub const SECCIONES: [(&str, &str); 10] = [
+pub const SECCIONES: [(&str, &str); 11] = [
     ("Trabajo", "Abre la nómina (Excel, HTML/XML de SITFA o el ZIP del Descargador), elige la etapa y revisa cada fila: la observación sale de las reglas y puedes editarla, excluir la fila o consignar. «Actualizar desde Excel» trae los cambios de un libro editado y «Conciliar capturas» compara dos paquetes. La edición masiva se deshace."),
     ("Correos", "Prepara borradores por tribunal, modalidad o filas elegidas, con firma y CC fijo. Solo se guardan en Borradores de Outlook (Windows con Outlook de escritorio) o como .eml; nada se envía. Un borrador cuyo origen cambió se marca como obsoleto."),
     ("Resoluciones", "Genera los proyectos de resolución Word desde las matrices institucionales o desde tus plantillas propias (Ajustes). Cada proyecto se guarda en una carpeta nueva."),
@@ -9,6 +9,7 @@ pub const SECCIONES: [(&str, &str); 10] = [
     ("Anonimizador", "Copia con identidades ficticias de tablas, texto, calendarios, Word, ZIP y paquetes de captura. Estricto es lo recomendado. Cada copia se verifica antes de publicarse y el original no se modifica. Revisa a mano toda copia antes de compartirla."),
     ("Descargador", "Lee SITFA con tu sesión (nunca guarda credenciales) y arma el paquete del lote con su consolidado, el Libro CSMP, el cruce y las bitácoras. Solo lectura."),
     ("Meta 4", "Elige Desde y Hasta para buscar la última observación del centro en las bitácoras del Descargador. Si dejas Desde en blanco, se usa el mes móvil que termina en Hasta. El rango incluye ambos días y se guarda en el reporte. Para buscar observaciones con otras fechas, vuelve a generar desde los lotes. «Regenerar» rehace la planilla desde un Registros.xlsx revisado con el período de ese reporte."),
+    ("Residencia", "Importa la base y los paquetes CSMP, confirma el corte y revisa la cobertura y los duplicados. Exporta Informe y Control desde Windows con Excel de escritorio. «Envío institucional limpio» conserva las tres hojas originales del Informe."),
     ("Ajustes", "Umbrales y textos de las observaciones (los valores base son los del original), carpeta de productos, cuenta de Outlook, matrices Word propias y el autodiagnóstico."),
     ("Reglas que no cambian", "Flow no escribe en RUS ni en SATURNO. Outlook solo recibe borradores con CC a ucc_concepcion@pjud.cl; nunca se envía. No hay credenciales, cookies ni tokens en archivos. Todo el procesamiento es local. Nada de lo que muestra Flow es una aceptación institucional."),
 ];

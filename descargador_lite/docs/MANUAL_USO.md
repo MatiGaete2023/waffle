@@ -1,5 +1,7 @@
 # SITFA Lite · Manual de uso
 
+> **Aviso · Versión Python congelada (3-dic-2026).** La versión Python (Flow Python: `src/`, `descargador/`, `tests/`, `anonimizador/`, `META4_Bitacoras/`, `descargador_lite/` y la rama `flow-python`) **ya no recibe mejoras ni actualizaciones, salvo orden expresa del usuario**. Se conserva solo como referencia funcional y como oráculo de las pruebas de Flow Rust; todo desarrollo nuevo se hace en `app/` (Flow Rust). Ver [PYTHON_CONGELADO.md](../../PYTHON_CONGELADO.md).
+
 SITFA Lite descarga los XLS que produce RUS/SITFA, con todas sus páginas, y los nombra según la consulta. Si una consulta no tiene registros y dejas marcado «PDF si no hay registros», guarda un pantallazo PDF de SITFA como constancia; si lo desmarcas, la consulta queda anotada como «sin registros».
 
 **Hace:** Seguimiento (Informe seguimiento), Seguimiento (Búsqueda litigantes), Informes por vencer y Medidas por vencer.
