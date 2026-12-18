@@ -244,7 +244,7 @@ mod tests {
         ];
         let cols = [("tribunal", 0), ("programa", 1), ("vencimiento", 2)].into();
         evaluar_con_captura(
-            &Config::default(),
+            &Config { reglas_obs_dic2026: false, ..Config::default() },
             Mode::Informes,
             &Fila {
                 values: &values,

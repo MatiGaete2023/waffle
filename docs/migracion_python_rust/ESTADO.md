@@ -1,10 +1,27 @@
 # Estado de Flow Rust
 
-Actualizado: 1 de diciembre de 2026. Las **Tandas 1 y 2** (`E-P0-C1`, `E-P0-B1`, `E-P1-A1`, `E-P1-A2`, `E-P1-B2`, `E-P1-C2`), `E-Q11`, **E-P2-OPT**, el **Plan Waffle** y la **Auditoría Integral + Modernización UI Opción A + Consolidado Lite solo columnas originales** (correcciones de seguridad/PII `PII-1..3`/`SEC-1..8`/`SEC-12..13`, estabilidad/concurrencia en `puente.rs`/extensión/núcleo, optimizaciones `OnceLock`/`IndexMap`/XLS, rediseño `egui 0.31+` con barra de estado global y 3 sub-pestañas en Descargador, y `exportar_libro_solo_originales` para modo Lite) están implementados y verificados en local (270/270 pruebas Rust y 6 verificadores en verde; pendiente CI remota de este commit). Es la única fuente del estado: se edita en el mismo commit que cierra cada encargo.
+Actualizado: 18 de diciembre de 2026 (ver «Reglas OBS del 18-dic-2026»). Antes: 1 de diciembre de 2026. Las **Tandas 1 y 2** (`E-P0-C1`, `E-P0-B1`, `E-P1-A1`, `E-P1-A2`, `E-P1-B2`, `E-P1-C2`), `E-Q11`, **E-P2-OPT**, el **Plan Waffle** y la **Auditoría Integral + Modernización UI Opción A + Consolidado Lite solo columnas originales** (correcciones de seguridad/PII `PII-1..3`/`SEC-1..8`/`SEC-12..13`, estabilidad/concurrencia en `puente.rs`/extensión/núcleo, optimizaciones `OnceLock`/`IndexMap`/XLS, rediseño `egui 0.31+` con barra de estado global y 3 sub-pestañas en Descargador, y `exportar_libro_solo_originales` para modo Lite) están implementados y verificados en local (270/270 pruebas Rust y 6 verificadores en verde; pendiente CI remota de este commit). Es la única fuente del estado: se edita en el mismo commit que cierra cada encargo.
 
 - Aplicación: `app/` (`flow_rust.exe`). Referencia funcional: rama `flow-python` en `MatiGaete2023/waffle` (fijada en `be9d9aee717d`).
 - Rama única: `estudio/paridad-python-rust-20261119`.
 - Estados: **Sí** (existe y tiene contraste con Python), **Parcial** (falta lo que se indica), **No** (ausente). Ninguno significa «aceptado»: eso solo lo declara el usuario en un acta.
+
+## Reglas OBS del 18-dic-2026 · 64 decisiones (rama `claude/sweet-goodall-0aky0l`)
+
+**ABIERTO: implementado y probado en local; falta la CI y la revisión del usuario.** No se ha empujado a `estudio/` ni se ha compilado el `.exe`: el usuario debe confirmarlo. La fuente es «Waffle · Reglas para generar observaciones» (64 decisiones y las precisiones I-B, II-B, III-A y IV-A).
+
+- Interruptor en Ajustes: «Reglas OBS del 18-dic-2026» (`Config.reglas_obs_dic2026`, activado por omisión). Solo actúa junto con la redacción del registro. Los textos y umbrales nuevos van en `TEXTOS_REGISTRO` (24) y `UMBRALES_REGISTRO` (`peticion_cuenta` 30 y `similitud_programas` 80 %). `TEXTOS`, `UMBRALES`, `textos_base.json` y la paridad con Python no cambian.
+- Espera: proyección futura, del mes o vencida (I-B); constancia de ingreso efectivo en SIS al final (III-A); DCE con su texto ordinario.
+- Cumplimiento: prórroga con fecha de término e inconsistencia del egreso (II-B); mayoría de edad en una sola oración; T5 y fichas antiguas o recientes; causa finalizada.
+- Informes: informe pendiente y fecha de petición de cuenta por fila en Revisión, en plazo o reiterada, guardada en la sesión.
+- Historia: búsqueda según el último ciclo; otros programas con ingreso en SIS, programas equivalentes (alias o ≥80 %) y reingresos (IV-A).
+- Composición y Revisión: un solo «Se hace presente que», trámites de una misma resolución unidos, la reiteración no se activa por la fecha SIS y el panel «Fundamentos de la propuesta».
+- Datos: columna «Fecha ingreso» del histórico, que se agrega al contrato (`ingreso_date`). El formato día/mes o mes/día se deduce del paquete y, si es ambiguo, no se consigna.
+- Pruebas: `motor::decisiones_obs` (10 pruebas, 39 decisiones con conteo), además de las nuevas en `cronologia` y `trabajo`. En local: `probar_app.sh todo` 152 + 177 + 1 y los cuatro verificadores en verde.
+- `BLOQUEADO` o parcial:
+  - catálogo de la «planilla de Residencia» y «sedes confirmadas» (IV-A): no existen en Rust; se usan los alias de Ajustes;
+  - decisión 53 (corrección ortográfica) y decisión 63 (OBS manual, sin cambios);
+  - el formato real de «Fecha Ingreso» en SITFA se debe confirmar con datos reales.
 
 ## Descargador · multipestaña, Lite y bitácoras (01-dic-2026)
 

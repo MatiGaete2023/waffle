@@ -2120,6 +2120,8 @@ impl App {
         let tab = self.inspector_tab;
         let mut cambio = false;
         let mut consignacion: Option<(String, bool)> = None;
+        let mut peticion: Option<Result<Option<chrono::NaiveDate>, String>> = None;
+        let es_informes = self.work.as_ref().is_some_and(|w| w.mode() == crate::motor::Mode::Informes);
         let mut aplicar_origen: Option<std::collections::BTreeMap<String, String>> = None;
         let rev = self.revision;
         let mut origen_buf = self.origen_buf.take();
@@ -2284,6 +2286,39 @@ impl App {
                     ui.add_space(4.0);
                     theme::seccion(ui, p, "Reglas aplicadas");
                     ui.label(RichText::new(r.eventos.join(" · ")).size(11.5).color(p.muted).monospace());
+                }
+                // Decisión 62: fundamentos a pedido; no modifican la observación ni el texto editado.
+                if !r.eventos.is_empty() || !r.explicaciones.is_empty() {
+                    egui::CollapsingHeader::new("Fundamentos de la propuesta").id_salt(("fundamentos", i)).default_open(false).show(ui, |ui| {
+                        for e in &r.eventos {
+                            ui.label(RichText::new(format!("• {}", crate::motor::fundamento(e))).size(12.0));
+                        }
+                        for e in &r.explicaciones {
+                            ui.label(RichText::new(format!("○ {e}")).size(12.0).color(p.muted));
+                        }
+                        if r.editada.is_some() {
+                            ui.label(RichText::new("La observación tiene texto editado: los fundamentos describen la propuesta del motor, no la edición.").size(11.5).italics());
+                        }
+                    });
+                }
+                if es_informes {
+                    ui.add_space(4.0);
+                    theme::seccion(ui, p, "Petición de cuenta (opcional)");
+                    let id = ui.make_persistent_id(("peticion_cuenta", i));
+                    let mut buf: String = ui.data_mut(|d| d.get_temp(id)).unwrap_or_else(|| {
+                        r.peticion_cuenta.map(|f| f.format("%d/%m/%Y").to_string()).unwrap_or_default()
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Fecha en que el Tribunal pidió cuenta de este informe");
+                        ui.add(egui::TextEdit::singleline(&mut buf).hint_text("dd/mm/aaaa").desired_width(110.0));
+                        if ui.button("Aplicar").on_hover_text("Waffle cuenta el plazo desde esta fecha; sin fecha se mantiene la regla actual.").clicked() {
+                            let t = buf.trim();
+                            peticion = Some(if t.is_empty() { Ok(None) } else {
+                                chrono::NaiveDate::parse_from_str(t, "%d/%m/%Y").map(Some).map_err(|_| "Fecha de petición inválida: usa dd/mm/aaaa.".to_string())
+                            });
+                        }
+                    });
+                    ui.data_mut(|d| d.insert_temp(id, buf));
                 }
             }); }
             let contexto = w.paquete.as_ref().and_then(|pq| {
@@ -2474,6 +2509,16 @@ impl App {
                 }
                 Some(Err(e)) => self.aviso(e, true),
                 None => {}
+            }
+        }
+        if let Some(p) = peticion {
+            let res = p.and_then(|fecha| self.work.as_mut().map_or(Ok(()), |w| w.fijar_peticion_cuenta(i, fecha, &self.cfg)));
+            match res {
+                Ok(()) => {
+                    self.aviso("Fecha de petición de cuenta aplicada y fila recalculada.".to_string(), false);
+                    cambio = true;
+                }
+                Err(e) => self.aviso(e, true),
             }
         }
         if let Some((programa, marcar)) = consignacion {
@@ -3822,6 +3867,16 @@ impl App {
                         guardar = true;
                         reanalizar = true;
                     }
+                    ui.add_enabled_ui(self.cfg.redaccion_registro, |ui| {
+                        if ui
+                            .checkbox(&mut self.cfg.reglas_obs_dic2026, "Reglas OBS del 18-dic-2026 (64 decisiones)")
+                            .on_hover_text("Proyección de ingreso con correo, constancia SIS de ingreso efectivo, prórroga con término, último ciclo de búsqueda, una sola «Se hace presente que» y demás decisiones del 18-dic-2026. Desmarcado: redacción del 20-nov.")
+                            .changed()
+                        {
+                            guardar = true;
+                            reanalizar = true;
+                        }
+                    });
                 });
                 ui.add_space(8.0);
                 theme::card(p).show(ui, |ui| {
@@ -3831,7 +3886,7 @@ impl App {
                     // `_filter_config_parameters`: coincidencia normalizada con la etiqueta o la clave.
                     let consulta = normalizar(&self.filtro_umbrales);
                     egui::Grid::new("umb").num_columns(3).spacing([10.0, 5.0]).striped(true).show(ui, |ui| {
-                        for (k, base, label) in UMBRALES {
+                        for (k, base, label) in UMBRALES.into_iter().chain(config::UMBRALES_REGISTRO) {
                             if !consulta.is_empty() && !normalizar(&format!("{label} {k}")).contains(&consulta) {
                                 continue;
                             }
@@ -3865,7 +3920,7 @@ impl App {
                     ui.set_width(ui.available_width());
                     theme::seccion(ui, p, "Textos de las observaciones");
                     egui::ComboBox::from_id_salt("txt").width(380.0).selected_text(self.texto_sel.clone()).show_ui(ui, |ui| {
-                        for (k, _) in config::TEXTOS {
+                        for (k, _) in config::TEXTOS.into_iter().chain(config::TEXTOS_REGISTRO) {
                             let marca = if self.cfg.textos.contains_key(k) { " ✎" } else { "" };
                             ui.selectable_value(&mut self.texto_sel, k.to_string(), format!("{k}{marca}"));
                         }
@@ -3896,6 +3951,10 @@ impl App {
                         }
                     });
                     ui.label(RichText::new("Las variables entre llaves ({PROGRAMA}, {FECHA_VENCIMIENTO}…) se completan solas.").size(12.0).color(p.muted));
+                    let previa = crate::motor::vista_previa_ficticia(&self.cfg.texto(&k));
+                    if !previa.is_empty() {
+                        ui.label(RichText::new(format!("Vista previa con datos ficticios: {previa}")).size(12.0).italics());
+                    }
                     self.editor_plantillas(ui, p);
                 });
             }

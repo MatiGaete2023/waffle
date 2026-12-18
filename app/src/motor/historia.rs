@@ -268,15 +268,45 @@ pub(super) fn reitera(ctx: &mut Ctx, materia: Materia) -> Option<Frag> {
         return None;
     }
     let materia_txt = ctx.render(clave, &[])?.partes.into_iter().map(|(t, _)| t).collect::<Vec<_>>().join(" ");
+    let fecha = previa.fecha;
+    reiteracion(ctx, original, materia_txt, fecha)
+}
+
+fn reiteracion(ctx: &mut Ctx, original: &str, materia_txt: String, fecha: NaiveDate) -> Option<Frag> {
     let mut frag = ctx.render(
         "HISTORIA.REITERA",
-        &[("MATERIA", materia_txt), ("FECHA_ANTERIOR", fecha_es(previa.fecha))],
+        &[("MATERIA", materia_txt), ("FECHA_ANTERIOR", fecha_es(fecha))],
     )?;
     ctx.eventos.push(original.into());
     for (_, grupo) in &mut frag.partes {
         *grupo = 'T';
     }
     Some(frag)
+}
+
+/// Decisiones 20 y 30: reiteración de una materia con texto propio (varias instituciones como curador, la misma ficha
+/// desactualizada), citando la primera observación del Centro sobre ella.
+pub(super) fn reitera_texto(ctx: &mut Ctx, original: &str, patron: &str, materia_txt: String) -> Option<Frag> {
+    if ctx.cfg.desactivadas.contains(original) || ctx.sin_bitacoras {
+        return None;
+    }
+    let captura = ctx.captura?;
+    let previa = captura
+        .notas_centro
+        .iter()
+        .filter(|n| n.fecha < ctx.hoy && trata_materia(&n.texto, patron))
+        .min_by_key(|n| n.fecha)?;
+    let fecha = previa.fecha;
+    reiteracion(ctx, original, materia_txt.trim_end_matches(['.', ' ']).to_string(), fecha)
+}
+
+/// Decisión 31: el Centro observó antes la falta de actualización o confección de la ficha individual.
+pub(super) fn ficha_observada(ctx: &Ctx, fecha_ficha: NaiveDate) -> bool {
+    let Some(captura) = ctx.captura else { return false };
+    captura.notas_centro.iter().filter(|n| n.fecha <= fecha_ficha && n.fecha < ctx.hoy).any(|n| {
+        let t = clave_texto(&n.texto);
+        t.contains("no registra ficha individual") || t.contains("ficha individual actualizada por ultima vez")
+    })
 }
 
 /// `analisis_historia.posterior`: por folio si ambos son numéricos; si no, por fecha.
@@ -488,6 +518,10 @@ pub(super) fn busqueda_historia(ctx: &mut Ctx) -> Vec<Frag> {
             None => {}
         }
     }
+    if ctx.obs() {
+        let nuevo = |t: &TramiteCausa| reciente(t) && !en_bitacora(t, notas, "busqueda");
+        return busqueda_registro(ctx, cadenas, huerfanos, &nuevo);
+    }
     let mut salida = Vec::new();
     for cadena in cadenas {
         let (orden, ult) = (cadena[0], cadena[cadena.len() - 1]);
@@ -549,6 +583,154 @@ pub(super) fn proyeccion_ingreso(ctx: &Ctx) -> Option<String> {
     Some(texto[desde..hasta].trim().to_owned())
 }
 
+/// Decisiones 1 a 4: proyección del programa en la última observación del Centro que no sea una reiteración íntegra
+/// (una reiteración no reactiva ni oculta la proyección). Devuelve el mes proyectado respecto del corte (`Greater`:
+/// futuro, `Equal`: en curso, `Less`: transcurrido) y su texto «marzo de 2027».
+pub(super) fn proyeccion_registro(ctx: &Ctx) -> Option<(std::cmp::Ordering, String)> {
+    use chrono::Datelike;
+    static PROYECCION: OnceLock<Regex> = OnceLock::new();
+    let re = PROYECCION.get_or_init(|| {
+        Regex::new(&format!(
+            r"(?i)proyect(?:a|ó|o)\s+(?:el\s+|la\s+)?(?:fecha\s+de\s+)?ingreso(?:\s+efectivo)?\s+para\s+(?:el\s+mes\s+de\s+|el\s+|)({}|setiembre)\b(?:\s+(?:de\s+|del\s+)?(\d{{4}}))?",
+            MESES.join("|")
+        ))
+        .unwrap()
+    });
+    let mut notas: Vec<&NotaCentro> = ctx.captura?.notas_centro.iter().filter(|n| n.fecha <= ctx.hoy).collect();
+    notas.sort_by_key(|n| std::cmp::Reverse(n.fecha));
+    for nota in notas {
+        let texto = nota.texto.split_whitespace().collect::<Vec<_>>().join(" ");
+        let Some(hallazgo) = re.captures(&texto) else {
+            if clave_texto(&texto).contains("se reitera observacion anterior") {
+                continue;
+            }
+            return None;
+        };
+        let nombre = hallazgo[1].to_lowercase();
+        let mes = if nombre == "setiembre" { 9 } else { MESES.iter().position(|m| *m == nombre)? as u32 + 1 };
+        let anio = match hallazgo.get(2) {
+            Some(a) => a.as_str().parse().ok()?,
+            None => nota.fecha.year() + i32::from(mes < nota.fecha.month()),
+        };
+        let estado = (anio, mes).cmp(&(ctx.hoy.year(), ctx.hoy.month()));
+        return Some((estado, format!("{} de {anio}", MESES[mes as usize - 1])));
+    }
+    None
+}
+
+/// Similitud de dos nombres normalizados (1 − distancia de Levenshtein / largo mayor).
+pub(crate) fn similitud(a: &str, b: &str) -> f64 {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let n = a.len().max(b.len());
+    if n == 0 {
+        return 1.0;
+    }
+    let mut previa: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut fila = vec![i + 1; b.len() + 1];
+        for (j, cb) in b.iter().enumerate() {
+            fila[j + 1] = (previa[j] + usize::from(ca != cb)).min(previa[j + 1] + 1).min(fila[j] + 1);
+        }
+        previa = fila;
+    }
+    1.0 - previa[b.len()] as f64 / n as f64
+}
+
+fn codigos(clave: &str) -> Vec<&str> {
+    clave.split(|c: char| !c.is_ascii_digit()).filter(|s| !s.is_empty()).collect()
+}
+
+/// Decisiones 24, 27, 53 e IV-A: identidad de programas. Primero las equivalencias verificadas (alias del catastro),
+/// luego la similitud de nombres desde el umbral configurable (80 % inclusive), salvo que códigos de proyecto
+/// comparables demuestren que son proyectos distintos. Devuelve la similitud aplicada, o None si son distintos.
+pub(crate) fn equivalentes(cfg: &crate::config::Config, a: &str, b: &str) -> Option<f64> {
+    let (ka, kb) = (clave_texto(a), clave_texto(b));
+    if ka.is_empty() || kb.is_empty() {
+        return None;
+    }
+    if ka == kb {
+        return Some(1.0);
+    }
+    let canonico = |k: &str| -> String {
+        cfg.aliases
+            .iter()
+            .find(|(alias, _)| clave_texto(alias) == k)
+            .map(|(_, destino)| clave_texto(destino))
+            .unwrap_or_else(|| k.to_string())
+    };
+    if canonico(&ka) == canonico(&kb) {
+        return Some(1.0);
+    }
+    let (ca, cb) = (codigos(&ka), codigos(&kb));
+    if !ca.is_empty() && !cb.is_empty() && ca != cb {
+        return None;
+    }
+    let umbral = cfg.umbral("similitud_programas") as f64 / 100.0;
+    let s = similitud(&ka, &kb);
+    (s + 1e-9 >= umbral).then_some(s)
+}
+
+fn partes_sis(texto: &str) -> Option<(u32, u32, i32)> {
+    let t = texto.trim();
+    let mut p = t.split(['/', '-']);
+    let (a, b, c) = (p.next()?.parse().ok()?, p.next()?.parse().ok()?, p.next()?);
+    (p.next().is_none() && c.len() == 4).then_some(())?;
+    Some((a, b, c.parse().ok()?))
+}
+
+/// Decisión 6: formato de «Fecha Ingreso» deducido de valores inequívocos del paquete (no se asume el de «Fecha
+/// Egreso»). `Some(true)`: mes/día/año; `Some(false)`: día/mes/año; None: sin valores inequívocos o contradictorios.
+pub(crate) fn formato_fecha_sis<'a>(valores: impl Iterator<Item = &'a str>) -> Option<bool> {
+    let (mut mes_primero, mut dia_primero) = (false, false);
+    for (a, b, _) in valores.filter_map(partes_sis) {
+        mes_primero |= b > 12 && a <= 12;
+        dia_primero |= a > 12 && b <= 12;
+    }
+    match (mes_primero, dia_primero) {
+        (true, false) => Some(true),
+        (false, true) => Some(false),
+        _ => None,
+    }
+}
+
+fn fecha_sis(texto: &str, mes_primero: Option<bool>) -> Option<NaiveDate> {
+    if let Ok(f) = NaiveDate::parse_from_str(texto.trim(), "%Y-%m-%d") {
+        return Some(f);
+    }
+    let (a, b, anio) = partes_sis(texto)?;
+    match mes_primero? {
+        true => NaiveDate::from_ymd_opt(anio, a, b),
+        false => NaiveDate::from_ymd_opt(anio, b, a),
+    }
+}
+
+/// Decisiones 6 y 7 (III-A): mientras RUS mantenga en espera la intervención y SIS registre su ingreso efectivo
+/// vigente («Fecha Ingreso» de «Ingreso Histórico Protección»), la observación termina con la constancia SIS.
+pub(super) fn constancia_sis(ctx: &mut Ctx, programa: &str) {
+    let Some(historico) = ctx.captura.and_then(|c| c.historico.as_ref()).filter(|h| h.verificada) else { return };
+    let hallado = historico
+        .vigentes
+        .iter()
+        .zip(historico.ingresos.iter().chain(std::iter::repeat(&None)))
+        .filter(|(nombre, _)| equivalentes(ctx.cfg, nombre, programa).is_some())
+        .filter_map(|(_, fecha)| *fecha)
+        .max();
+    if let Some(fecha) = hallado {
+        if let Some(frag) = ctx.render("REGISTRO.SIS_INGRESO_EFECTIVO", &[("FECHA_INGRESO", fecha_es(fecha))]) {
+            ctx.sis = Some(frag.texto());
+            ctx.explicar(format!(
+                "Constancia SIS: «Fecha Ingreso» {} de «Ingreso Histórico Protección» para la misma intervención en espera (III-A).",
+                fecha_es(fecha)
+            ));
+        }
+    }
+}
+
+/// Lectura de la columna «Fecha Ingreso» de SIS: solo dd/mm/aaaa, dd-mm-aaaa o ISO; otro formato queda sin fecha.
+pub(crate) fn leer_fecha_sis(texto: &str, mes_primero: Option<bool>) -> Option<NaiveDate> {
+    fecha_sis(texto, mes_primero)
+}
+
 /// `reglas_historia.causa_finalizada`: causa P con «Conciliacion» o «Dictación de sentencia» sin «Egreso de servicio…»
 /// en esa fecha o después. El cierre puede ser el trámite de contexto anterior a la ventana: la regla no caduca
 /// cuando la sentencia sale de ella.
@@ -560,6 +742,9 @@ pub(super) fn causa_finalizada(ctx: &mut Ctx, rit: &str) -> Option<Frag> {
     let cierre = ultimo(tramites_con_contexto(captura, &CIERRES))?;
     if tramites_con_contexto(captura, &EGRESO_SERVICIO).any(|t| t.fecha >= cierre.fecha) {
         return None;
+    }
+    if ctx.obs() {
+        return ctx.render_como("HISTORIA.P_FINALIZADA", "REGISTRO.P_FINALIZADA", &[]);
     }
     ctx.render("HISTORIA.P_FINALIZADA", &[])
 }
@@ -575,6 +760,7 @@ pub(super) fn prorroga(
     vencida: bool,
     por_vencer: bool,
     egreso_dicho: bool,
+    egreso_visible: bool,
 ) -> Vec<Frag> {
     let (Some(captura), Some(egreso)) = (ctx.captura, egreso) else {
         return Vec::new();
@@ -598,6 +784,28 @@ pub(super) fn prorroga(
     if !novedad(ult, &captura.notas_centro) || (pendiente && (!reciente || compartida)) {
         return Vec::new();
     }
+    if ctx.obs() {
+        // Decisiones 8 a 10 (II-B): fórmula de prórroga con el egreso proyectado de RUS como término, salvo que esa
+        // fecha ya esté impresa o sea anterior a la prórroga (inconsistencia: el egreso va aparte).
+        let inconsistente = egreso < ult.fecha;
+        let vars = [("FECHA", fecha_es(ult.fecha)), ("FOLIO", folio_o_sf(ult)), ("EGRESO", fecha_es(egreso))];
+        let texto = if inconsistente || egreso_visible { "REGISTRO.PRORROGA_SIN_TERMINO" } else { "REGISTRO.PRORROGA" };
+        let mut salida: Vec<Frag> = ctx.render_como("REGISTRO.PRORROGA", texto, &vars).map(|f| cita(f, ult)).into_iter().collect();
+        ctx.explicar(if egreso_visible {
+            "Prórroga: se omite «hasta el …» porque esa fecha ya figura en la observación (II-B)."
+        } else if inconsistente {
+            "Prórroga: el egreso proyectado de RUS es anterior a la resolución; el término no se completa y el egreso se dice aparte (decisión 9)."
+        } else {
+            "Prórroga: el trámite proviene de la historia de la causa; la fecha «hasta el …» es el egreso proyectado registrado en RUS y debe verificarse antes de consignar (II-B)."
+        });
+        if inconsistente && !egreso_visible && !compartida {
+            salida.extend(ctx.render(
+                "HISTORIA.EGRESO_PROYECTADO",
+                &[("FECHA_EGRESO_PROYECTADO", fecha_es(egreso))],
+            ));
+        }
+        return salida;
+    }
     let mut salida: Vec<Frag> = constancia_tramite(ctx, ult).into_iter().collect();
     if !pendiente && !egreso_dicho && !compartida {
         salida.extend(ctx.render(
@@ -614,8 +822,9 @@ fn cita(mut frag: Frag, tramite: &TramiteCausa) -> Frag {
         "actuacion" => "en actuación de fecha",
         _ => return frag,
     };
+    let mayuscula = denominacion.replacen("en ", "Por ", 1);
     for (texto, _) in &mut frag.partes {
-        *texto = texto.replacen("en resolución de fecha", denominacion, 1);
+        *texto = texto.replacen("en resolución de fecha", denominacion, 1).replacen("Por resolución de fecha", &mayuscula, 1);
     }
     frag
 }
@@ -657,6 +866,10 @@ fn sujeto(prefijo: &str) -> Vec<String> {
 }
 
 fn constancia(texto: &str, nombre: &[&str], programa: &str) -> bool {
+    constancia_con(texto, nombre, &|p: &str| p == programa)
+}
+
+fn constancia_con(texto: &str, nombre: &[&str], es_programa: &dyn Fn(&str) -> bool) -> bool {
     static CONSTANCIA: OnceLock<Regex> = OnceLock::new();
     static NEGACION: OnceLock<Regex> = OnceLock::new();
     let constancia = CONSTANCIA.get_or_init(|| Regex::new(
@@ -667,7 +880,7 @@ fn constancia(texto: &str, nombre: &[&str], programa: &str) -> bool {
     texto.split(['.', '\n']).any(|oracion| {
         constancia.captures_iter(oracion).any(|hallazgo| {
             let previo = &oracion[..hallazgo.get(0).unwrap().start()];
-            if clave_texto(&hallazgo[1]) != programa || negacion.is_match(&clave_texto(previo)) {
+            if !es_programa(&clave_texto(&hallazgo[1])) || negacion.is_match(&clave_texto(previo)) {
                 return false;
             }
             let sujeto = sujeto(previo);
@@ -708,6 +921,9 @@ pub(super) fn otro_programa(ctx: &mut Ctx, actual: &str, primero: &str, nombre: 
         .bitacora
         .as_ref()
         .is_some_and(|b| !matches!(b.cobertura.as_str(), "COMPLETA" | "VACIA_COMPROBADA"));
+    if ctx.obs() {
+        return otro_programa_registro(ctx, captura, historico, parcial, actual, primero, nombre);
+    }
     let actual = clave_texto(actual);
     let nombre = clave_texto(&limpiar_nombre(nombre));
     let nombre: Vec<_> = nombre.split_whitespace().collect();
@@ -749,6 +965,131 @@ pub(super) fn otro_programa(ctx: &mut Ctx, actual: &str, primero: &str, nombre: 
     salida
 }
 
+/// Decisiones 21 a 23, 27, 28 e IV-A: otros ingresos efectivos vigentes en SIS que el Centro no consignó, con su fecha,
+/// en una sola oración. Se omite DCE como otro programa. El mismo programa (por equivalencia) es la intervención actual.
+/// Un reingreso (mismo programa, otra fecha) es un hecho nuevo: una constancia anterior a esa fecha no lo cubre.
+fn otro_programa_registro(
+    ctx: &mut Ctx,
+    captura: &ContextoFila,
+    historico: &crate::captura_trabajo::ResumenHistorico,
+    parcial: bool,
+    actual: &str,
+    primero: &str,
+    nombre: &str,
+) -> Vec<Frag> {
+    let nombre = clave_texto(&limpiar_nombre(nombre));
+    let nombre: Vec<_> = nombre.split_whitespace().collect();
+    let mut elegidos: Vec<(String, Option<NaiveDate>)> = Vec::new();
+    let fechas = historico.ingresos.iter().chain(std::iter::repeat(&None));
+    for (otro, fecha) in historico.vigentes.iter().zip(fechas) {
+        let clave = clave_texto(otro);
+        if clave.is_empty() {
+            continue;
+        }
+        if let Some(s) = equivalentes(ctx.cfg, otro, actual) {
+            if s < 1.0 {
+                ctx.explicar(format!("«{otro}» se trata como la intervención actual por similitud de nombre ({:.0} %) (IV-A).", s * 100.0));
+            }
+            continue;
+        }
+        if crate::util::es_dce(otro) {
+            ctx.explicar(format!("«{otro}» es DCE: se omite como otro programa (decisión 21)."));
+            continue;
+        }
+        if elegidos.iter().any(|(e, f)| equivalentes(ctx.cfg, e, otro).is_some() && f == fecha) {
+            continue;
+        }
+        if ctx.consignados.iter().any(|c| equivalentes(ctx.cfg, c, otro).is_some()) {
+            continue;
+        }
+        if clave_texto(primero).is_empty() {
+            ctx.marcar(2, "OTRO_PROGRAMA_SIN_NOMBRE", "Otro programa vigente en el histórico, pero no se pudo determinar el primer nombre: revisar esta fila");
+            break;
+        }
+        let es_programa = |p: &str| equivalentes(ctx.cfg, p, otro).is_some();
+        let notas: Vec<&NotaCentro> = captura.notas_persona.iter().flat_map(|ingreso| ingreso.iter()).collect();
+        let consignada = notas.iter().any(|n| {
+            constancia_con(&n.texto, &nombre, &es_programa)
+                && fecha.is_none_or(|f| n.fecha >= f || clave_texto(&n.texto).contains(&clave_texto(&fecha_es(f))))
+        });
+        if consignada {
+            continue;
+        }
+        if fecha.is_some() && notas.iter().any(|n| constancia_con(&n.texto, &nombre, &es_programa)) {
+            ctx.explicar(format!("«{otro}»: reingreso posterior a la constancia anterior; se informa como hecho nuevo (decisión 28)."));
+        }
+        if parcial {
+            ctx.marcar(2, "OTRO_PROGRAMA_BITACORA_PARCIAL", &format!("Bitácora incompleta: no se puede descartar que el ingreso efectivo a «{otro}» ya se haya consignado"));
+        } else if notas.iter().any(|n| mencion(&n.texto, &clave)) {
+            ctx.marcar(3, "OTRO_PROGRAMA_MENCION_PREVIA", &format!("La bitácora menciona «{otro}» sin una constancia reconocible: revisar si ya se consignó"));
+        }
+        elegidos.push((otro.clone(), *fecha));
+    }
+    if elegidos.is_empty() {
+        return Vec::new();
+    }
+    let partes: Vec<String> = elegidos
+        .iter()
+        .map(|(p, f)| match f {
+            Some(f) => format!("al programa {p} desde el {}", fecha_es(*f)),
+            None => format!("al programa {p}"),
+        })
+        .collect();
+    let vars = [("PNOMBRE", primero.to_string()), ("PROGRAMAS", crate::util::lista_y(&partes))];
+    let Some(frag) = ctx.render_como("HISTORIA.OTRO_PROGRAMA", "REGISTRO.OTRO_PROGRAMA_SIS", &vars) else {
+        return Vec::new();
+    };
+    ctx.otros_programas.extend(elegidos.into_iter().map(|(p, _)| p));
+    vec![frag]
+}
+
+/// Decisiones 25 y 26: solo el último ciclo de búsqueda y sus actuaciones nuevas. Orden y cierre nuevos van en una
+/// oración; si la orden ya se consignó, solo el cierre (o la petición de cuenta) nuevo.
+fn busqueda_registro(
+    ctx: &mut Ctx,
+    cadenas: Vec<Vec<&TramiteCausa>>,
+    huerfanos: Vec<&TramiteCausa>,
+    nuevo: &dyn Fn(&TramiteCausa) -> bool,
+) -> Vec<Frag> {
+    let Some(cadena) = cadenas.into_iter().filter(|c| c.iter().any(|t| nuevo(t))).last() else {
+        return huerfanos.into_iter().filter(|t| nuevo(t)).last().and_then(|t| constancia_tramite(ctx, t)).into_iter().collect();
+    };
+    let orden = cadena[0];
+    let es_cierre = |t: &TramiteCausa| CIERRES_BUSQUEDA.contains(&clave_texto(&t.descripcion).as_str());
+    let cierre = cadena[1..].iter().copied().rfind(|t| es_cierre(t));
+    let cierre_nuevo = cierre.filter(|t| nuevo(t));
+    let cierre_txt = |t: &TramiteCausa| {
+        if clave_texto(&t.descripcion) == SIN_EFECTO_BUSQUEDA { "se dejó sin efecto" } else { "se dio por terminada" }.to_string()
+    };
+    let (ev_cierre, base) = (
+        |t: &TramiteCausa| if clave_texto(&t.descripcion) == SIN_EFECTO_BUSQUEDA { "HISTORIA.R11_SIN_EFECTO" } else { "HISTORIA.R11_TERMINO" },
+        [("FECHA", fecha_es(orden.fecha)), ("FOLIO", folio_o_sf(orden))],
+    );
+    let mut salida = Vec::new();
+    if nuevo(orden) {
+        if let Some(c) = cierre_nuevo {
+            let mut vars = base.to_vec();
+            vars.extend([("CIERRE", cierre_txt(c)), ("FECHA_CIERRE", fecha_es(c.fecha)), ("FOLIO_CIERRE", folio_o_sf(c))]);
+            salida.extend(ctx.render_como("HISTORIA.R11_ORDEN", "REGISTRO.R11_ORDEN_Y_CIERRE", &vars));
+            ctx.eventos.push(ev_cierre(c).into());
+            return salida;
+        }
+        salida.extend(ctx.render_como("HISTORIA.R11_ORDEN", "REGISTRO.R11_ORDEN", &base));
+    } else if let Some(c) = cierre_nuevo {
+        let mut vars = base.to_vec();
+        vars.extend([("CIERRE", cierre_txt(c)), ("FECHA_CIERRE", fecha_es(c.fecha)), ("FOLIO_CIERRE", folio_o_sf(c))]);
+        salida.extend(ctx.render_como(ev_cierre(c), "REGISTRO.R11_CIERRE", &vars));
+        return salida;
+    }
+    if cierre.is_none() {
+        for t in cadena[1..].iter().filter(|t| nuevo(t) && clave_texto(&t.descripcion) == PIDE_CUENTA_BUSQUEDA) {
+            let vars = [("FECHA", fecha_es(t.fecha)), ("FOLIO", folio_o_sf(t))];
+            salida.extend(ctx.render_como("HISTORIA.R11_PIDE_CUENTA", "REGISTRO.R11_PIDE_CUENTA", &vars));
+        }
+    }
+    salida
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -772,7 +1113,7 @@ mod tests {
             resolucion,
         ];
         evaluar_con_captura(
-            &Config::default(),
+            &Config { reglas_obs_dic2026: false, ..Config::default() },
             Mode::Espera,
             &Fila {
                 values: &values,
@@ -919,7 +1260,7 @@ mod tests {
             Cell::Date(egreso.parse().unwrap()),
         ];
         evaluar_con_captura(
-            &Config::default(),
+            &Config { reglas_obs_dic2026: false, ..Config::default() },
             Mode::Cumplimiento,
             &Fila {
                 values: &values,
@@ -1050,6 +1391,7 @@ mod tests {
         let captura = ContextoFila { tramites: Some(tramites.into()), notas_centro: notas.into(), ..Default::default() };
         let mut cfg = Config {
             redaccion_registro: redaccion,
+            reglas_obs_dic2026: false,
             ..Config::default()
         };
         for d in c["desactivadas"].as_array().unwrap() {

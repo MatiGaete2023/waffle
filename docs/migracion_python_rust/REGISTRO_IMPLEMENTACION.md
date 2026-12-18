@@ -537,3 +537,11 @@ E-R3 · Meta 4: contraste ampliado (`92ab9c1`, CI Windows verde, run 45656558813
 - Cambio: turno por plantilla en búsqueda→Excel y un reintento; códigos de error con `motivo`; versión de extensión por rango (2.12.0); Lite admite la Integral; «Solo documentos Lite», «Leer bitácoras» y «Reutilizar bitácoras» (6–48 h, revierte «lecturas frescas»); D2–D5.
 - Pruebas locales: `probar_app.sh todo` 151 + 166 + 4; `flow-meta4` y `flow-anonimo` en verde; verificadores aplicables en verde.
 - Pendiente: confirmar la CI; A7.3 `BLOQUEADO` hasta probar la captura en Chrome; `quick-xml` 0.42 fuera; SITFA real. Informe: `informes/CIERRE_DESCARGADOR_20261201.md`.
+
+## 2026-12-18 · Reglas OBS: 64 decisiones del documento del usuario
+
+- Encargo: aplicar «Waffle · Reglas para generar observaciones» (64 decisiones; I-B, II-B, III-A, IV-A) a la redacción del registro.
+- Cambio: interruptor `reglas_obs_dic2026` (solo con `redaccion_registro`); `TEXTOS_REGISTRO` 24 y `UMBRALES_REGISTRO` 2, separados de los bloques de paridad; `componer_registro`; proyección I-B, prórroga II-B, constancia SIS III-A, otros programas IV-A, búsqueda por ciclo, petición de cuenta por fila (UI y sesión), «Fundamentos» en Revisión.
+- Datos: «Fecha ingreso» del histórico → `ingreso_date` (extensión aditiva); el formato día/mes o mes/día se deduce y, si es ambiguo, no se consigna.
+- Pruebas: `motor::decisiones_obs` (39 decisiones contadas), `reglas_obs_dic2026_ignoran_la_fecha_sis_y_no_reducen_la_mayoria`, `la_peticion_de_cuenta_se_fija_en_informes_y_sobrevive_a_la_sesion`; `probar_app.sh todo` 152 + 177 + 1; verificadores en verde.
+- Pendiente: CI; parcial o `BLOQUEADO`: planilla de Residencia, sedes, decisión 53 y formato SITFA real de «Fecha Ingreso». Sin `.exe` ni push a `estudio/` hasta que el usuario lo confirme.

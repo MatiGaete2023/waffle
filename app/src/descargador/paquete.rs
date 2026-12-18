@@ -65,7 +65,12 @@ pub const TABLAS: [&str; 9] = [
 const EXTENDIDAS: [&str; 2] = ["escritos", "historico_proteccion"];
 /// `contract.EXTENSIONS`: columnas aditivas al final, solo si alguna fila las trae.
 fn extensiones(tabla: &str) -> &'static [&'static str] {
-    if tabla == "historia_tramites" { &["folio", "stage", "annex_visible", "raw_json"] } else { &[] }
+    match tabla {
+        "historia_tramites" => &["folio", "stage", "annex_visible", "raw_json"],
+        // Decisión 6 (18-dic-2026): «Fecha Ingreso» de SIS; solo si alguna fila la trae (paquetes de Python no la tienen).
+        "historico_proteccion" => &["ingreso_date"],
+        _ => &[],
+    }
 }
 
 fn sha256(datos: &[u8]) -> String {
@@ -1726,6 +1731,11 @@ fn exportar_historico(entradas: Option<&[Value]>, d: &mut Datos, capturada: &str
                 ("historico_id", format!("{qid}-{}", s("fila"))), ("program_name", s("programa")), ("egreso_date", s("fecha_egreso")),
                 ("egreso_cause", s("causal_egreso")), ("ownership", texto(&e["ownership"])), ("raw_json", json_python(&crudo, false)),
             ]));
+            if let Some(ingreso) = f["fecha_ingreso"].as_str().filter(|v| !v.trim().is_empty()) {
+                if let Some(ultima) = filas.last_mut() {
+                    ultima.insert("ingreso_date".into(), json!(ingreso.trim()));
+                }
+            }
         }
     }
     if !vacias {

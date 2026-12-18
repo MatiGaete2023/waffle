@@ -80,9 +80,24 @@ impl Cronologia {
         let Some((fecha, anterior)) = &self.ultima_no_reiterada else {
             return;
         };
-        let propuesta = cuerpo(&resultado.observacion);
+        let obs = config.obs_dic2026();
+        // III-A: la constancia SIS es un estado vigente; no decide si la observación se repite.
+        let sin_sis = |t: &str| -> String {
+            static SIS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+            let re = SIS.get_or_init(|| regex::Regex::new(r"\s*en sis consta ingreso efectivo con fecha \d{1,2} de [a-z]+ de \d{4}").unwrap());
+            re.replace_all(t, "").trim().to_string()
+        };
+        let (propuesta, anterior) = if obs {
+            let base = match &resultado.sufijo_sis {
+                Some(s) => resultado.observacion.replacen(s.as_str(), "", 1),
+                None => resultado.observacion.clone(),
+            };
+            (sin_sis(&cuerpo(&base)), sin_sis(anterior))
+        } else {
+            (cuerpo(&resultado.observacion), anterior.clone())
+        };
         if propuesta.is_empty()
-            || &propuesta != anterior
+            || propuesta != anterior
             || config.desactivadas.contains(REITERACION)
             || resultado
                 .eventos
@@ -95,6 +110,13 @@ impl Cronologia {
             propuesta == cuerpo("Medida revisada, sin observaciones.")
                 || (propuesta.starts_with("la derivacion ")
                     && propuesta.ends_with(" no se encuentra sujeta a seguimiento por este centro"))
+                // Decisiones 38 y 18-20/30: la mayoría de edad alcanzada y las reiteraciones por materia no se
+                // reducen a una reiteración general ni se encadenan.
+                || (obs
+                    && resultado
+                        .eventos
+                        .iter()
+                        .any(|regla| regla == "COMUN.MAYORIA_EDAD" || regla == "HISTORIA.REITERA"))
         } else {
             resultado
                 .eventos
@@ -111,6 +133,10 @@ impl Cronologia {
             "CT-07: la observación propuesta repetía la del {}; se consigna la reiteración. Texto propuesto originalmente: {}",
             fecha.format("%d/%m/%Y"), resultado.observacion
         ));
+        let texto = match resultado.sufijo_sis.as_deref().filter(|_| obs) {
+            Some(s) => format!("{texto} {s}"),
+            None => texto,
+        };
         resultado.observacion = if let Some((nombre, _)) = prefijo(&resultado.observacion) {
             format!("{nombre}: {texto}")
         } else {
@@ -312,6 +338,33 @@ mod tests {
             crono.aplicar_reiteracion(&mut distinta, &Config::default());
             assert!(distinta.eventos.is_empty());
         }
+    }
+
+    #[test]
+    fn reglas_obs_dic2026_ignoran_la_fecha_sis_y_no_reducen_la_mayoria() {
+        // III-A y decisión 38: la constancia SIS acompaña a la reiteración; la mayoría alcanzada no se reitera.
+        let corte = "2026-12-18".parse().unwrap();
+        let anterior = "El programa proyecta el ingreso para marzo de 2027. (En SIS consta ingreso efectivo con fecha 3 de marzo de 2026).";
+        let entrada = Entrada { texto: anterior.into(), ..evento("centro", "2026-11-12T09:00:00-03:00", true, true) };
+        let crono = ordenar(vec![entrada], "2026-06-20".parse().unwrap(), corte, true);
+        let sufijo = "(En SIS consta ingreso efectivo con fecha 5 de diciembre de 2026).";
+        let mut resultado = Resultado {
+            observacion: format!("Persona ficticia: El programa proyecta el ingreso para marzo de 2027. {sufijo}"),
+            eventos: vec!["ESPERA.E07_PROYECCION_FUTURA".into()],
+            sufijo_sis: Some(sufijo.into()),
+            ..Default::default()
+        };
+        crono.aplicar_reiteracion(&mut resultado, &Config::default());
+        assert_eq!(
+            resultado.observacion,
+            format!("Persona ficticia: Se reitera observación anterior del 12 de noviembre de 2026. {sufijo}")
+        );
+        let mayoria = "Persona ficticia alcanzó la mayoría de edad el 1 de diciembre de 2026.";
+        let entrada = Entrada { texto: mayoria.into(), ..evento("centro", "2026-12-10T09:00:00-03:00", true, true) };
+        let crono = ordenar(vec![entrada], "2026-06-20".parse().unwrap(), corte, true);
+        let mut resultado = Resultado { observacion: mayoria.into(), eventos: vec!["COMUN.MAYORIA_EDAD".into()], ..Default::default() };
+        crono.aplicar_reiteracion(&mut resultado, &Config::default());
+        assert_eq!((resultado.observacion.as_str(), resultado.eventos.len()), (mayoria, 1));
     }
 
     #[test]

@@ -1797,6 +1797,7 @@ mod tests {
         let datos: Value = serde_json::from_str(include_str!("../../tests/datos/bitacoras.json")).unwrap();
         let catalogo: Catalogo = serde_json::from_value(datos["catalogo"].clone()).unwrap();
         let (mut iguales, mut fallos) = (0usize, Vec::new());
+        let mut fechas_ingreso_sis = 0usize;
         let mut avances: Vec<(String, usize, usize, usize)> = Vec::new();
         let escenarios = datos["escenarios"].as_array().unwrap();
         for e in escenarios {
@@ -1880,7 +1881,17 @@ mod tests {
                 }
             }
             if let Some(esperado) = e.get("historicos") {
-                let obtenido = historicos(&carpeta);
+                let mut obtenido = historicos(&carpeta);
+                // Diferencia declarada (decisión 6, 18-dic-2026): Flow Rust conserva «Fecha Ingreso» de SIS en cada fila.
+                if let Some(capturas) =
+                    obtenido.get_mut("historico.json").and_then(|h| h.get_mut("capturas")).and_then(Value::as_object_mut)
+                {
+                    for fila in capturas.values_mut().filter_map(|c| c["filas"].as_array_mut()).flatten() {
+                        if fila.as_object_mut().and_then(|f| f.remove("fecha_ingreso")).is_some() {
+                            fechas_ingreso_sis += 1;
+                        }
+                    }
+                }
                 if &obtenido != esperado {
                     diferencias.push(format!("histórico:\n    Rust   {obtenido}\n    Python {esperado}"));
                 }
@@ -1910,6 +1921,8 @@ mod tests {
         assert!(distintos.is_empty(), "el avance por fila no cubre cada registro");
         assert!(avances.iter().all(|(_, _, _, consultas)| *consultas > 0), "falta el evento de consulta");
         assert_eq!(escenarios.len(), 21, "el fixture cambió de tamaño: regenerar y revisar");
+        println!("FECHA_INGRESO_SIS: {fechas_ingreso_sis} filas del histórico con «Fecha Ingreso»");
+        assert!(fechas_ingreso_sis >= 4, "el histórico perdió «Fecha Ingreso» de SIS");
         assert_eq!(escenarios.iter().filter(|e| e.get("paquete").is_some()).count(), 5);
         assert!(fallos.is_empty(), "{} escenarios difieren de Flow Python", fallos.len());
     }

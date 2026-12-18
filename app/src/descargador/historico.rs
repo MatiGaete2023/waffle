@@ -173,8 +173,14 @@ pub fn capturar(carpeta: &Path, datos: &[u8], persona: &Value, capturada: &str, 
                 .as_array()
                 .map(|f| f
                     .iter()
-                    .map(|f| json!({"fila": f["fila"], "programa": f["Programa"], "fecha_egreso": f["Fecha egreso"],
-                        "causal_egreso": f["Causal egreso"]}))
+                    .map(|f| {
+                        let mut fila = json!({"fila": f["fila"], "programa": f["Programa"], "fecha_egreso": f["Fecha egreso"],
+                            "causal_egreso": f["Causal egreso"]});
+                        if let Some(ingreso) = f["Fecha ingreso"].as_str() {
+                            fila["fecha_ingreso"] = json!(ingreso);
+                        }
+                        fila
+                    })
                     .collect::<Vec<_>>())
                 .unwrap_or_default());
             entrada["advertencias"] =

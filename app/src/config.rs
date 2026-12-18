@@ -91,8 +91,48 @@ pub const TEXTOS: [(&str, &str); 58] = [
     ("ESPERA.E07_PROYECCION", "Medida revisada, a la espera de ingreso efectivo. {PROYECCION}"),
 ];
 
+/// Umbrales propios de las reglas OBS del 18-dic-2026 (sin equivalente en Flow Python; el verificador de paridad no los lee).
+pub const UMBRALES_REGISTRO: [(&str, i64, &str); 2] = [
+    ("peticion_cuenta", 30, "Petición de cuenta indicada por el revisor: reiterar desde"),
+    ("similitud_programas", 80, "Programas equivalentes: similitud mínima (%)"),
+];
+
+/// Textos de las reglas OBS del 18-dic-2026 (64 decisiones del usuario). Solo rigen con `reglas_obs_dic2026` y la
+/// redacción del registro; con la bandera desactivada el motor usa `TEXTOS` (paridad con Flow Python).
+pub const TEXTOS_REGISTRO: [(&str, &str); 24] = [
+    ("ESPERA.E07_PROYECCION_FUTURA", "Medida revisada, a la espera de ingreso efectivo. El programa proyecta el ingreso para {MES_PROYECTADO}. Por parte de este Centro solamente se remite correo electrónico al programa consultando la fecha estimada de ingreso."),
+    ("ESPERA.E07_PROYECCION_MES", "Medida revisada, a la espera de ingreso efectivo. El programa proyectó el ingreso para {MES_PROYECTADO}. Se remite correo electrónico al programa consultando la fecha de ingreso efectivo."),
+    ("ESPERA.E07_PROYECCION_VENCIDA", "El programa proyectó el ingreso efectivo para {MES_PROYECTADO}. Al {FECHA_CORTE}, RUS mantiene la intervención en espera."),
+    ("ESPERA.E07_VENCIDA_SOLO_CORREO", "El programa proyectó el ingreso efectivo para {MES_PROYECTADO}. Al {FECHA_CORTE}, RUS mantiene la intervención en espera. Se remite correo electrónico al programa consultando al respecto."),
+    ("ESPERA.E07_VENCIDA_PROYECTO_Y_CORREO", "El programa proyectó el ingreso efectivo para {MES_PROYECTADO}. Al {FECHA_CORTE}, RUS mantiene la intervención en espera. Se remite proyecto de resolución pidiendo cuenta del ingreso efectivo y correo electrónico al programa consultando al respecto."),
+    ("REGISTRO.SIS_INGRESO_EFECTIVO", "(En SIS consta ingreso efectivo con fecha {FECHA_INGRESO})."),
+    ("REGISTRO.PRORROGA", "Por resolución de fecha {FECHA} (folio {FOLIO}) se prorroga la vigencia de la medida hasta el {EGRESO}."),
+    ("REGISTRO.PRORROGA_SIN_TERMINO", "Por resolución de fecha {FECHA} (folio {FOLIO}) se prorroga la vigencia de la medida."),
+    ("REGISTRO.T5_INSTITUCIONES", "{PNOMBRE} registra {N} instituciones distintas como curadores ad litem en RUS. Se sugiere regularizar dicha situación."),
+    ("REGISTRO.MATERIA_INSTITUCIONES", "{PNOMBRE} registra {N} instituciones distintas como curadores ad litem en RUS"),
+    ("REGISTRO.MATERIA_FICHA_ANTIGUA", "Ficha individual actualizada por última vez el {FECHA_FICHA_INDIVIDUAL}"),
+    ("REGISTRO.PROXIMA_MAYORIA_EGRESO", "{PNOMBRE} alcanzará la mayoría de edad el {FECHA_MAYORIA}, con anterioridad a la fecha de egreso proyectado registrada en RUS."),
+    ("REGISTRO.P_FINALIZADA", "Atendido que la causa se encuentra finalizada, se remite proyecto de resolución que aplica nomenclatura “Egreso de servicio protección especializada y otras redes”, a fin de regularizar informáticamente la causa."),
+    ("REGISTRO.OTRO_PROGRAMA_SIS", "Se hace presente que {PNOMBRE} cuenta con ingreso efectivo {PROGRAMAS}, según consta en SIS."),
+    ("REGISTRO.I01_PENDIENTE_GENERAL", "Informe de avance vencido en RUS desde el {FECHA_VENCIMIENTO}."),
+    ("REGISTRO.I01_PENDIENTE_DCE", "Informe diagnóstico vencido en RUS desde el {FECHA_VENCIMIENTO}."),
+    ("REGISTRO.I01_CUENTA_EN_PLAZO", "{INFORME} vencido desde el {FECHA_VENCIMIENTO}. El Tribunal pidió cuenta del informe el {FECHA_PETICION}; el plazo de {DIAS} días para su entrega se encuentra en curso."),
+    ("REGISTRO.I01_REITERA_GENERAL", "Informe de avance vencido desde el {FECHA_VENCIMIENTO}. Habiéndose pedido cuenta del informe el {FECHA_PETICION} sin que conste su entrega, se remite proyecto de resolución reiterando lo pedido y correo al programa {PROGRAMA} requiriendo su envío."),
+    ("REGISTRO.I01_REITERA_DCE", "Informe diagnóstico vencido desde el {FECHA_VENCIMIENTO}. Habiéndose pedido cuenta del informe el {FECHA_PETICION} sin que conste su entrega, se remite proyecto de resolución reiterando lo pedido y correo al programa {PROGRAMA} requiriendo su envío."),
+    ("REGISTRO.R11_ORDEN", "Por resolución de fecha {FECHA} (folio {FOLIO}) se decretó orden de búsqueda."),
+    ("REGISTRO.R11_ORDEN_Y_CIERRE", "Por resolución de fecha {FECHA} (folio {FOLIO}) se decretó orden de búsqueda, que {CIERRE} por resolución de fecha {FECHA_CIERRE} (folio {FOLIO_CIERRE})."),
+    ("REGISTRO.R11_CIERRE", "Por resolución de fecha {FECHA_CIERRE} (folio {FOLIO_CIERRE}) {CIERRE} la orden de búsqueda decretada el {FECHA}."),
+    ("REGISTRO.R11_PIDE_CUENTA", "Por resolución de fecha {FECHA} (folio {FOLIO}) se pidió cuenta de la orden de búsqueda."),
+    ("REGISTRO.TRAMITES_MISMA_RESOLUCION", "En resolución de fecha {FECHA} (folio {FOLIO}), constan los trámites {LISTA}."),
+];
+
 pub fn texto_base(key: &str) -> &'static str {
-    TEXTOS.iter().find(|(k, _)| *k == key).map(|(_, t)| *t).unwrap_or("")
+    TEXTOS
+        .iter()
+        .chain(TEXTOS_REGISTRO.iter())
+        .find(|(k, _)| *k == key)
+        .map(|(_, t)| *t)
+        .unwrap_or("")
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -236,6 +276,9 @@ pub struct Config {
     pub metricas_locales: bool,
     /// Redacción del registro mensual del usuario (decisiones R1–R6 del 20-nov-2026). false: textos de Flow Python.
     pub redaccion_registro: bool,
+    /// Reglas OBS del 18-dic-2026 (64 decisiones y precisiones I-B, II-B, III-A, IV-A). Solo rige con
+    /// `redaccion_registro`; desmarcada, el motor conserva la redacción del 20-nov.
+    pub reglas_obs_dic2026: bool,
 }
 
 impl Default for Config {
@@ -245,7 +288,7 @@ impl Default for Config {
         tribunales.insert("MULCHEN".into(), Tribunal { nombre: "Jgdo. L. y G. de Mulchén".into(), para: String::new() });
         tribunales.insert("TOME".into(), Tribunal { nombre: "Juzgado de Familia de Tomé".into(), para: String::new() });
         Config {
-            umbrales: UMBRALES.iter().map(|(k, v, _)| (k.to_string(), *v)).collect(),
+            umbrales: UMBRALES.iter().chain(UMBRALES_REGISTRO.iter()).map(|(k, v, _)| (k.to_string(), *v)).collect(),
             textos: BTreeMap::new(),
             desactivadas: BTreeSet::new(),
             contactos: BTreeMap::new(),
@@ -266,6 +309,7 @@ impl Default for Config {
             cuenta_outlook: String::new(),
             metricas_locales: false,
             redaccion_registro: true,
+            reglas_obs_dic2026: true,
         }
     }
 }
@@ -275,7 +319,14 @@ impl Config {
         self.umbrales
             .get(k)
             .copied()
-            .unwrap_or_else(|| UMBRALES.iter().find(|(n, _, _)| *n == k).map(|(_, v, _)| *v).unwrap_or(30))
+            .unwrap_or_else(|| {
+                UMBRALES.iter().chain(UMBRALES_REGISTRO.iter()).find(|(n, _, _)| *n == k).map(|(_, v, _)| *v).unwrap_or(30)
+            })
+    }
+
+    /// Reglas OBS del 18-dic-2026 activas (requieren la redacción del registro).
+    pub fn obs_dic2026(&self) -> bool {
+        self.redaccion_registro && self.reglas_obs_dic2026
     }
 
     pub fn texto(&self, k: &str) -> String {
@@ -284,7 +335,7 @@ impl Config {
 
     /// Completa lo que una configuración anterior no tiene, sin cambiar lo existente.
     pub fn completar(&mut self) {
-        for (k, v, _) in UMBRALES {
+        for (k, v, _) in UMBRALES.into_iter().chain(UMBRALES_REGISTRO) {
             self.umbrales.entry(k.to_string()).or_insert(v);
         }
         for (k, p) in plantillas_base() {

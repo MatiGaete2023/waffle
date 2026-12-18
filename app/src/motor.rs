@@ -11,6 +11,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::OnceLock;
 
 mod historia;
+pub(crate) use historia::{formato_fecha_sis, leer_fecha_sis};
+#[cfg(test)]
+mod decisiones_obs;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Mode {
@@ -55,6 +58,10 @@ pub struct Resultado {
     pub avisos: Vec<String>,
     /// Programas vigentes que la propuesta afirma con `HISTORIA.OTRO_PROGRAMA`, para consignarlos en Trabajo.
     pub otros_programas: Vec<String>,
+    /// Decisión 62: fundamentos de inclusión u omisión que se muestran a pedido, nunca dentro de la observación.
+    pub explicaciones: Vec<String>,
+    /// Constancia SIS (III-A) agregada al final de la observación, para conservarla al reiterar.
+    pub sufijo_sis: Option<String>,
 }
 
 /// Datos de toda la nómina que las reglas usan por fila.
@@ -68,6 +75,8 @@ pub struct Prepaso {
     pub consignados: HashMap<usize, Vec<String>>,
     /// El paquete se descargó sin bitácoras: las reglas no concluyen nada de que falten.
     pub sin_bitacoras: bool,
+    /// I-B: fecha en que el Tribunal pidió cuenta del informe, indicada expresamente por el revisor, por fila.
+    pub peticion_cuenta: HashMap<usize, NaiveDate>,
 }
 
 #[derive(Clone, Debug)]
@@ -92,6 +101,10 @@ fn estructura(key: &str) -> &'static str {
         "INFORMES.I02_POR_VENCER_DCE" | "INFORMES.I02_POR_VENCER_GENERAL" => "A",
         "COMUN.CURADOR" | "CUMPLIMIENTO.C07_SIN_FICHA" | "CUMPLIMIENTO.C07_FICHA_ANTIGUA" | "CUMPLIMIENTO.C08_FICHA_FAE" | "HISTORIA.T5_INSTITUCIONES" => "T",
         "COMUN.MAYORIA_EDAD" => "CT",
+        "ESPERA.E07_PROYECCION_FUTURA" | "ESPERA.E07_PROYECCION_MES" | "ESPERA.E07_VENCIDA_SOLO_CORREO"
+        | "ESPERA.E07_VENCIDA_PROYECTO_Y_CORREO" => "CCA",
+        "INFORMES.I01_REITERA_GENERAL" | "INFORMES.I01_REITERA_DCE" => "CA",
+        "REGISTRO.T5_INSTITUCIONES" => "T",
         _ => "C",
     }
 }
@@ -141,6 +154,9 @@ struct Ctx<'a> {
     consignados: &'a [String],
     otros_programas: Vec<String>,
     sin_bitacoras: bool,
+    peticion_cuenta: Option<NaiveDate>,
+    explicaciones: Vec<String>,
+    sis: Option<String>,
 }
 
 impl<'a> Ctx<'a> {
@@ -149,12 +165,29 @@ impl<'a> Ctx<'a> {
     }
 
     fn render(&mut self, key: &str, vars: &[(&str, String)]) -> Option<Frag> {
+        self.render_como(key, key, vars)
+    }
+
+    /// Reglas OBS del 18-dic-2026 activas.
+    fn obs(&self) -> bool {
+        self.cfg.obs_dic2026()
+    }
+
+    fn explicar(&mut self, t: impl Into<String>) {
+        let t = t.into();
+        if !self.explicaciones.contains(&t) {
+            self.explicaciones.push(t);
+        }
+    }
+
+    /// Registra el evento `key` (activación, acciones, reiteración) con el texto de `texto` (decisiones del 18-dic).
+    fn render_como(&mut self, key: &str, texto: &str, vars: &[(&str, String)]) -> Option<Frag> {
         if self.cfg.desactivadas.contains(key) || self.invalidas.contains(key) {
             return None;
         }
         self.eventos.push(key.to_string());
-        let plantilla = self.cfg.texto(key);
-        let letras: Vec<char> = estructura(key).chars().collect();
+        let plantilla = self.cfg.texto(texto);
+        let letras: Vec<char> = estructura(if key == texto { key } else { texto }).chars().collect();
         let partes = if letras.len() == 1 {
             vec![(format_map(&plantilla, vars), letras[0])]
         } else {
@@ -234,6 +267,166 @@ fn componer(pfx: &str, frags: &[Frag]) -> String {
         }
     }
     format!("{pfx}{}", vistas_or.join(" "))
+}
+
+fn mayuscula_inicial(t: &str) -> String {
+    let mut c = t.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
+/// Decisión 47: constancias de trámites de la misma resolución (tipo, fecha y folio) en una oración.
+fn unir_misma_resolucion(piezas: Vec<(u8, usize, String)>, plantilla: &str) -> Vec<(u8, usize, String)> {
+    static T: OnceLock<Regex> = OnceLock::new();
+    let re = T.get_or_init(|| {
+        Regex::new(r"^Se hace presente que en (resolución|escrito|actuación) de fecha (.+?) \(folio ([^)]+)\), consta el trámite «(.+)»\.?$").unwrap()
+    });
+    let clave = |t: &str| re.captures(t).map(|c| (c[1].to_string(), c[2].to_string(), c[3].to_string(), c[4].to_string()));
+    let mut grupos: Vec<((String, String, String), Vec<String>)> = Vec::new();
+    for (_, _, t) in &piezas {
+        if let Some((tipo, fecha, folio, desc)) = clave(t).filter(|c| c.2 != "s/f") {
+            match grupos.iter_mut().find(|(k, _)| *k == (tipo.clone(), fecha.clone(), folio.clone())) {
+                Some((_, l)) if !l.contains(&desc) => l.push(desc),
+                Some(_) => {}
+                None => grupos.push(((tipo, fecha, folio), vec![desc])),
+            }
+        }
+    }
+    let mut hechos: Vec<(String, String, String)> = Vec::new();
+    let mut salida = Vec::new();
+    for (g, n, t) in piezas {
+        let Some((tipo, fecha, folio, _)) = clave(&t) else {
+            salida.push((g, n, t));
+            continue;
+        };
+        let k = (tipo.clone(), fecha.clone(), folio.clone());
+        let Some((_, descs)) = grupos.iter().find(|(x, _)| *x == k).filter(|(_, d)| d.len() >= 2) else {
+            salida.push((g, n, t));
+            continue;
+        };
+        if hechos.contains(&k) {
+            continue;
+        }
+        hechos.push(k);
+        let lista = crate::util::lista_y(&descs.iter().map(|d| format!("«{d}»")).collect::<Vec<_>>());
+        let texto = format_map(plantilla, &[("FECHA", fecha), ("FOLIO", folio), ("LISTA", lista)])
+            .replacen("En resolución de fecha", &format!("En {tipo} de fecha"), 1);
+        salida.push((g, n, texto));
+    }
+    salida
+}
+
+/// `componer` con las decisiones del 18-dic-2026: «Se hace presente que» una sola vez (45), sin «Asimismo» (46),
+/// trámites de una misma resolución en una oración (47) y la constancia SIS una vez al final (III-A).
+fn componer_registro(pfx: &str, frags: &[Frag], misma_resolucion: &str, sis: Option<&str>) -> String {
+    let orden = |g: char| match g {
+        'C' => 0,
+        'A' => 1,
+        'T' => 2,
+        _ => 3,
+    };
+    let mut piezas: Vec<(u8, usize, String)> = Vec::new();
+    let mut dichos = BTreeSet::new();
+    for f in frags {
+        if let Some(d) = f.dato {
+            if !dichos.insert(d) {
+                continue;
+            }
+        }
+        for (t, g) in &f.partes {
+            let n = piezas.len();
+            piezas.push((orden(*g), n, t.clone()));
+        }
+    }
+    piezas.sort_by_key(|p| (p.0, p.1));
+    let piezas = unir_misma_resolucion(piezas, misma_resolucion);
+    let mut vista = false;
+    let mut textos = Vec::new();
+    for (_, _, t) in piezas {
+        let resto = t.strip_prefix("Asimismo, se hace presente que ").or_else(|| t.strip_prefix("Se hace presente que "));
+        let t = match resto {
+            Some(r) if vista => mayuscula_inicial(r),
+            Some(_) => {
+                vista = true;
+                t
+            }
+            None => t,
+        };
+        let n = normalizar_fragmento(&t);
+        if !n.is_empty() {
+            textos.push(n);
+        }
+    }
+    if textos.is_empty() {
+        return String::new();
+    }
+    let texto = textos.join(" ").replace("..", ".");
+    let mut vistas_or: Vec<String> = Vec::new();
+    for o in oraciones(&texto) {
+        if !vistas_or.contains(&o) {
+            vistas_or.push(o);
+        }
+    }
+    let mut cuerpo = vistas_or.join(" ");
+    if let Some(s) = sis.map(str::trim).filter(|s| !s.is_empty()) {
+        if !cuerpo.contains(s) {
+            cuerpo = format!("{cuerpo} {s}");
+        }
+    }
+    format!("{pfx}{cuerpo}")
+}
+
+/// Cierra la observación con el compositor que corresponda a la configuración.
+fn cerrar(ctx: &Ctx, pfx: &str, frags: &[Frag]) -> String {
+    if ctx.obs() {
+        componer_registro(pfx, frags, &ctx.cfg.texto("REGISTRO.TRAMITES_MISMA_RESOLUCION"), ctx.sis.as_deref())
+    } else {
+        componer(pfx, frags)
+    }
+}
+
+/// Decisión 61: texto con variables completadas con datos ficticios, para la vista previa de Ajustes.
+pub fn vista_previa_ficticia(plantilla: &str) -> String {
+    const EJEMPLO: [(&str, &str); 31] = [
+        ("PNOMBRE", "Ana"), ("PROGRAMA", "PRM Ejemplo"), ("OTRO_PROGRAMA", "AFT Ejemplo"),
+        ("PROGRAMAS", "al programa AFT Ejemplo desde el 12 de octubre de 2026"), ("FECHA", "10 de diciembre de 2026"),
+        ("FOLIO", "125"), ("DESC", "Designa abogado"), ("EGRESO", "10 de junio de 2027"),
+        ("FECHA_VENCIMIENTO", "15 de marzo de 2027"), ("FECHA_EGRESO_PROYECTADO", "10 de junio de 2027"),
+        ("FECHA_MAYORIA", "15 de enero de 2027"), ("FECHA_OIDO", "3 de diciembre de 2026"),
+        ("FECHA_AUDIENCIA", "20 de enero de 2027"), ("FECHAS_AUDIENCIA", "el 20 y el 27 de enero de 2027"),
+        ("FECHA_RESOLUCION", "1 de diciembre de 2026"), ("FECHA_INGRESO", "15 de diciembre de 2026"),
+        ("FECHA_FICHA_INDIVIDUAL", "2 de marzo de 2026"), ("FECHA_OBSERVACION_ANTERIOR", "6 de octubre de 2026"),
+        ("FECHA_ANTERIOR", "6 de octubre de 2026"), ("MATERIA", "No registra curador ad litem en RUS"),
+        ("N", "2"), ("MES_PROYECTADO", "marzo de 2027"), ("FECHA_CORTE", "18 de diciembre de 2026"),
+        ("FECHA_PETICION", "10 de noviembre de 2026"), ("DIAS", "30"), ("INFORME", "Informe de avance"),
+        ("CIERRE", "se dejó sin efecto"), ("FECHA_CIERRE", "8 de diciembre de 2026"), ("FOLIO_CIERRE", "131"),
+        ("LISTA", "«Designa abogado» y «Derecho a ser oído»"), ("FECHA_LIMITE", "25 de diciembre de 2026"),
+    ];
+    format_map(plantilla, &EJEMPLO.iter().map(|(k, v)| (*k, v.to_string())).collect::<Vec<_>>())
+}
+
+/// Decisión 62: fundamento breve de una regla aplicada (se muestra a pedido, fuera de la observación).
+pub fn fundamento(evento: &str) -> String {
+    let d = match evento {
+        e if e.starts_with("ESPERA.E07_PROYECCION_FUTURA") => "Proyección futura vigente del programa: solo correo al programa; sin proyecto de petición de cuenta (decisión 1).",
+        e if e.starts_with("ESPERA.E07_PROYECCION_MES") => "Mes proyectado en curso: se mantiene la proyección y solo se consulta el ingreso efectivo (decisión 2).",
+        e if e.starts_with("ESPERA.E07_VENCIDA") || e == "ESPERA.E07_PROYECCION_VENCIDA" => "Mes proyectado ya transcurrido y RUS mantiene la espera: rigen las gestiones ordinarias del tribunal (decisión 3).",
+        "REGISTRO.SIS_INGRESO_EFECTIVO" => "«Fecha Ingreso» de «Ingreso Histórico Protección» (SIS) para la misma intervención que RUS mantiene en espera (decisiones 6 y 7, III-A).",
+        "REGISTRO.PRORROGA" => "Trámite «Prorroga» acreditado en la historia; el término es el egreso proyectado de RUS, que el revisor debe verificar (decisión 8, II-B).",
+        "HISTORIA.OTRO_PROGRAMA" => "Ingreso efectivo vigente en SIS a otro programa no consignado por el Centro (decisiones 21 a 23 y 28).",
+        "HISTORIA.T5_INSTITUCIONES" => "RUS registra varias instituciones como curador ad litem (decisiones 19 y 20).",
+        "HISTORIA.REITERA" => "Materia persistente ya observada: se reitera con la fecha de la primera observación (decisiones 18, 20 y 30).",
+        "HISTORIA.P_FINALIZADA" => "Causa finalizada sin egreso de servicio: prioridad y proyecto de nomenclatura (decisiones 42 y 43).",
+        e if e.starts_with("REGISTRO.I01_PENDIENTE") => "Informe vencido con escrito pendiente atribuible: no se pide cuenta del mismo informe (decisiones 13 y 14).",
+        "REGISTRO.I01_CUENTA_EN_PLAZO" => "El revisor indicó la fecha de petición de cuenta y el plazo sigue en curso (decisión 16, I-B).",
+        e if e.starts_with("INFORMES.I01_REITERA") => "Cumplido el plazo desde la petición de cuenta indicada por el revisor: se reitera la gestión (decisión 16, I-B).",
+        e if e.starts_with("HISTORIA.R11") => "Último ciclo de búsqueda con sus actuaciones nuevas (decisiones 25 y 26).",
+        "COMUN.REITERA_OBSERVACION" => "La observación propuesta repetía la anterior: se reitera íntegramente (decisión 50).",
+        _ => "",
+    };
+    if d.is_empty() { format!("{evento}: regla aplicada según su texto configurado.") } else { format!("{evento}: {d}") }
 }
 
 /// E-04 declara «no requiere gestión del Tribunal»: sobra si la observación trae una acción del Centro o del Tribunal.
@@ -339,7 +532,19 @@ fn curador(ctx: &mut Ctx, f: &Fila) -> Vec<Frag> {
     if n >= 2 {
         ctx.marcar(1, "T5_INSTITUCIONES", "Curador con varias instituciones en RUS");
         let pn = primer_nombre(&f.text("nombre"));
-        return ctx.render("HISTORIA.T5_INSTITUCIONES", &[("N", n.to_string()), ("PNOMBRE", pn)]).into_iter().collect();
+        let vars = [("N", n.to_string()), ("PNOMBRE", pn)];
+        if ctx.obs() {
+            // Decisiones 19 y 20: fórmula nueva; si la situación persiste, se reitera con la fecha original.
+            if ctx.cfg.desactivadas.contains("HISTORIA.T5_INSTITUCIONES") {
+                return vec![];
+            }
+            let materia = format_map(&ctx.cfg.texto("REGISTRO.MATERIA_INSTITUCIONES"), &vars);
+            if let Some(frag) = historia::reitera_texto(ctx, "HISTORIA.T5_INSTITUCIONES", "instituciones distintas como curadores", materia) {
+                return vec![frag];
+            }
+            return ctx.render_como("HISTORIA.T5_INSTITUCIONES", "REGISTRO.T5_INSTITUCIONES", &vars).into_iter().collect();
+        }
+        return ctx.render("HISTORIA.T5_INSTITUCIONES", &vars).into_iter().collect();
     }
     vec![]
 }
@@ -358,7 +563,10 @@ fn espera(ctx: &mut Ctx, f: &Fila, trib: &str) -> String {
     let prog = if ctx.cfg.redaccion_registro { titulo_programa_registro(&programa) } else { titulo_programa(&programa) };
     if es_derivacion_sin_seguimiento(&programa) {
         let fr: Vec<Frag> = ctx.render("COMUN.NO_SEGUIMIENTO", &[("PROGRAMA", prog)]).into_iter().collect();
-        return componer(&pfx, &fr);
+        return cerrar(ctx, &pfx, &fr);
+    }
+    if ctx.obs() {
+        historia::constancia_sis(ctx, &programa);
     }
     let mut frags: Vec<Frag> = Vec::new();
     let nac = f.date("nacimiento");
@@ -366,11 +574,11 @@ fn espera(ctx: &mut Ctx, f: &Fila, trib: &str) -> String {
         if edad(fnac, ctx.hoy) >= 18 {
             frags.extend(ctx.render("COMUN.MAYORIA_EDAD", &[("PNOMBRE", pn.clone()), ("FECHA_MAYORIA", fecha_es(fecha_mayoria(fnac)))]));
             ctx.marcar(3, "REVISAR_MAYORIA", "Mayoría de edad");
-            return componer(&pfx, &frags);
+            return cerrar(ctx, &pfx, &frags);
         }
     }
     if let Some(finalizada) = historia::causa_finalizada(ctx, &f.text("rit")) {
-        return componer(&pfx, &[finalizada]);
+        return cerrar(ctx, &pfx, &[finalizada]);
     }
     if let Some(fnac) = nac {
         let dm = (fecha_mayoria(fnac) - ctx.hoy).num_days();
@@ -386,7 +594,28 @@ fn espera(ctx: &mut Ctx, f: &Fila, trib: &str) -> String {
     // Proyección de ingreso informada por el programa (11-nov-2026): se copia la oración de la última observación
     // mientras el mes proyectado no llegue; no se repiten correo ni proyecto.
     let mut proyeccion = false;
-    if let Some(oracion) = historia::proyeccion_ingreso(ctx) {
+    let dce = es_dce(&programa);
+    // Decisiones 1 a 4 (18-dic-2026): la proyección se clasifica respecto del mes del corte; DCE conserva su
+    // tratamiento ordinario.
+    let mut proyeccion_vencida: Option<String> = None;
+    if ctx.obs() {
+        match historia::proyeccion_registro(ctx).filter(|_| !dce) {
+            Some((estado, mes)) if estado != std::cmp::Ordering::Less => {
+                let key = if estado == std::cmp::Ordering::Greater { "ESPERA.E07_PROYECCION_FUTURA" } else { "ESPERA.E07_PROYECCION_MES" };
+                if let Some(frag) = ctx.render(key, &[("MES_PROYECTADO", mes)]) {
+                    frags.push(frag);
+                    principal = true;
+                    proyeccion = true;
+                    ctx.explicar("Proyección de ingreso vigente: se omiten el proyecto de petición de cuenta del ingreso y la resolución reciente (decisiones 1 y 2).");
+                }
+            }
+            Some((_, mes)) => proyeccion_vencida = Some(mes),
+            None => {}
+        }
+        if dce && historia::proyeccion_registro(ctx).is_some() {
+            ctx.explicar("Derivación DCE: la proyección de ingreso no altera su tratamiento ordinario (decisión 4).");
+        }
+    } else if let Some(oracion) = historia::proyeccion_ingreso(ctx) {
         if let Some(frag) = ctx.render("ESPERA.E07_PROYECCION", &[("PROYECCION", oracion)]) {
             frags.push(frag);
             principal = true;
@@ -405,7 +634,6 @@ fn espera(ctx: &mut Ctx, f: &Fila, trib: &str) -> String {
     if f.has("espera") && espera.map_or(true, |e| e < 0) {
         ctx.aviso("tiempo de espera ausente o inválido (G-05)");
     }
-    let dce = es_dce(&programa);
     let umbral = if dce {
         ctx.p("espera_dce")
     } else if ["LAJA", "MULCHEN", "TOME"].contains(&trib) {
@@ -426,9 +654,23 @@ fn espera(ctx: &mut Ctx, f: &Fila, trib: &str) -> String {
                 None
             };
             if let Some(k) = key {
-                frags.extend(ctx.render(k, &[]));
+                if let Some(mes) = &proyeccion_vencida {
+                    let k = if k == "ESPERA.E05_SOLO_CORREO" { "ESPERA.E07_VENCIDA_SOLO_CORREO" } else { "ESPERA.E07_VENCIDA_PROYECTO_Y_CORREO" };
+                    let vars = [("MES_PROYECTADO", mes.clone()), ("FECHA_CORTE", fecha_es(ctx.hoy))];
+                    frags.extend(ctx.render(k, &vars));
+                    proyeccion_vencida = None;
+                } else {
+                    frags.extend(ctx.render(k, &[]));
+                }
                 principal = true;
             }
+        }
+    }
+    if let Some(mes) = proyeccion_vencida {
+        let vars = [("MES_PROYECTADO", mes), ("FECHA_CORTE", fecha_es(ctx.hoy))];
+        if let Some(frag) = ctx.render("ESPERA.E07_PROYECCION_VENCIDA", &vars) {
+            frags.push(frag);
+            principal = true;
         }
     }
     if !principal {
@@ -445,7 +687,7 @@ fn espera(ctx: &mut Ctx, f: &Fila, trib: &str) -> String {
     frags.extend(audiencia(ctx, f));
     frags.extend(curador(ctx, f));
     frags.extend(historia::otro_programa(ctx, &programa, &pn, &nombre));
-    componer(&pfx, &sin_parentesis_admin(frags))
+    cerrar(ctx, &pfx, &sin_parentesis_admin(frags))
 }
 
 const RESIDENCIAS: [&str; 5] = ["rta", "rtt", "res", "rfa", "rva"];
@@ -469,7 +711,7 @@ fn cumplimiento(ctx: &mut Ctx, f: &Fila, fecha_hoja2: Option<NaiveDate>) -> Stri
         if vencida {
             fr.extend(ctx.render("HISTORIA.MEDIDA_SIN_VIGENCIA", &[("FECHA_EGRESO_PROYECTADO", vence_txt)]));
         }
-        return componer(&pfx, &fr);
+        return cerrar(ctx, &pfx, &fr);
     }
     let c05 = fegr.is_some() && dpe.is_some_and(|d| 0 <= d && d <= medida) && !vencida;
     let c05_key = if dpe == Some(0) { "CUMPLIMIENTO.C05_VENCE_HOY" } else { "CUMPLIMIENTO.C05_POR_VENCER" };
@@ -486,11 +728,11 @@ fn cumplimiento(ctx: &mut Ctx, f: &Fila, fecha_hoja2: Option<NaiveDate>) -> Stri
             } else if c05 {
                 fr.extend(ctx.render(c05_key, &[("FECHA_EGRESO_PROYECTADO", vence_txt.clone())]));
             }
-            return componer(&pfx, &fr);
+            return cerrar(ctx, &pfx, &fr);
         }
     }
     if let Some(finalizada) = historia::causa_finalizada(ctx, &f.text("rit")) {
-        return componer(&pfx, &[finalizada]);
+        return cerrar(ctx, &pfx, &[finalizada]);
     }
     marcar_duplicidad(ctx);
     historia::marcas_sin_efecto(ctx);
@@ -505,7 +747,18 @@ fn cumplimiento(ctx: &mut Ctx, f: &Fila, fecha_hoja2: Option<NaiveDate>) -> Stri
         }
         if let Some(e) = fegr {
             let may = fecha_mayoria(fnac);
-            if e > may {
+            if e > may && proxima && ctx.obs() {
+                // Decisión 36: una sola frase con la fecha de mayoría de edad.
+                if let Some(i) = frags.iter().rposition(|f| f.texto().contains(&fecha_es(may))) {
+                    frags.remove(i);
+                    ctx.eventos.retain(|e| e != "COMUN.PROXIMA_MAYORIA");
+                }
+                frags.extend(ctx.render_como(
+                    "COMUN.PROXIMA_MAYORIA",
+                    "REGISTRO.PROXIMA_MAYORIA_EGRESO",
+                    &[("PNOMBRE", pn.clone()), ("FECHA_MAYORIA", fecha_es(may))],
+                ));
+            } else if e > may {
                 if proxima {
                     frags.extend(ctx.render("HISTORIA.EGRESO_POSTERIOR_MAYORIA", &[]));
                 } else {
@@ -558,7 +811,8 @@ fn cumplimiento(ctx: &mut Ctx, f: &Fila, fecha_hoja2: Option<NaiveDate>) -> Stri
     // El egreso se dice una sola vez (decisión x): lo dice la frase de la medida o la de ingreso reciente.
     let egreso_dicho = vencida || c05 || (c03 && fegr.is_some());
     let vencida_valida = vencida && !ctx.invalidas.contains("CUMPLIMIENTO.C04_VENCIDA");
-    frags.extend(historia::prorroga(ctx, fegr, vencida_valida, c05, egreso_dicho));
+    let egreso_visible = fegr.is_some_and(|e| frags.iter().any(|f| f.texto().contains(&fecha_es(e))));
+    frags.extend(historia::prorroga(ctx, fegr, vencida_valida, c05, egreso_dicho, egreso_visible));
     frags.extend(historia::solicitud_dce(ctx, &programa, vencida_valida));
     let evidencia = Default::default();
     frags.extend(historia::escrito_sin_ingreso(ctx, &programa, None, &evidencia));
@@ -582,10 +836,24 @@ fn cumplimiento(ctx: &mut Ctx, f: &Fila, fecha_hoja2: Option<NaiveDate>) -> Stri
             }
             Some(fi) => {
                 let dd = (hoy - fi).num_days();
+                let vars = [("FECHA_FICHA_INDIVIDUAL", fecha_es(fi))];
                 if dd > ctx.p("ficha_antigua") {
-                    frags.extend(ctx.render("CUMPLIMIENTO.C07_FICHA_ANTIGUA", &[("FECHA_FICHA_INDIVIDUAL", fecha_es(fi))]));
+                    // Decisión 30: la misma ficha desactualizada ya observada se reitera solo en su materia.
+                    let reiterada = if ctx.obs() && !ctx.cfg.desactivadas.contains("CUMPLIMIENTO.C07_FICHA_ANTIGUA") {
+                        let materia = format_map(&ctx.cfg.texto("REGISTRO.MATERIA_FICHA_ANTIGUA"), &vars);
+                        let patron = format!("ficha individual actualizada por ultima vez el {}", crate::captura_trabajo::clave_texto(&fecha_es(fi)));
+                        historia::reitera_texto(ctx, "CUMPLIMIENTO.C07_FICHA_ANTIGUA", &patron, materia)
+                    } else {
+                        None
+                    };
+                    frags.extend(reiterada.or_else(|| ctx.render("CUMPLIMIENTO.C07_FICHA_ANTIGUA", &vars)));
                 } else if 0 <= dd && dd <= ctx.p("ficha_reciente") {
-                    frags.extend(ctx.render("CUMPLIMIENTO.C07_FICHA_RECIENTE", &[("FECHA_FICHA_INDIVIDUAL", fecha_es(fi))]));
+                    // Decisión 31: la actualización reciente se informa solo si antes se observó su falta.
+                    if !ctx.obs() || historia::ficha_observada(ctx, fi) {
+                        frags.extend(ctx.render("CUMPLIMIENTO.C07_FICHA_RECIENTE", &vars));
+                    } else {
+                        ctx.explicar("Ficha individual actualizada recientemente: se omite porque el Centro no observó antes su falta de actualización o confección (decisión 31).");
+                    }
                 }
             }
         }
@@ -602,7 +870,7 @@ fn cumplimiento(ctx: &mut Ctx, f: &Fila, fecha_hoja2: Option<NaiveDate>) -> Stri
     }
     if !principal && frags.is_empty() {
         let fr: Vec<Frag> = ctx.render("CUMPLIMIENTO.C09_SIN_OBSERVACIONES", &[]).into_iter().collect();
-        return componer(&pfx, &fr);
+        return cerrar(ctx, &pfx, &fr);
     }
     // `solo_historia`: todo lo emitido en la fila proviene de reglas de historia.
     if !principal && !ctx.eventos.is_empty() && ctx.eventos.iter().all(|e| e.starts_with("HISTORIA.")) {
@@ -610,7 +878,7 @@ fn cumplimiento(ctx: &mut Ctx, f: &Fila, fecha_hoja2: Option<NaiveDate>) -> Stri
             frags.insert(0, base);
         }
     }
-    componer(&pfx, &frags)
+    cerrar(ctx, &pfx, &frags)
 }
 
 /// contexto_excel.py::VENTANA_INFORME_AUDIENCIA (ev_78c4c6e4).
@@ -627,7 +895,7 @@ fn informes(ctx: &mut Ctx, f: &Fila) -> String {
     let prog = if ctx.cfg.redaccion_registro { titulo_programa_registro(&programa) } else { titulo_programa(&programa) };
     if es_derivacion_sin_seguimiento(&programa) {
         let fr: Vec<Frag> = ctx.render("COMUN.NO_SEGUIMIENTO", &[("PROGRAMA", prog)]).into_iter().collect();
-        return componer(&pfx, &fr);
+        return cerrar(ctx, &pfx, &fr);
     }
     let Some(fv) = f.date("vencimiento") else {
         ctx.aviso("sin fecha de vencimiento (G-05)");
@@ -638,7 +906,7 @@ fn informes(ctx: &mut Ctx, f: &Fila) -> String {
         return String::new();
     }
     if let Some(finalizada) = historia::causa_finalizada(ctx, &f.text("rit")) {
-        return componer(&pfx, &[finalizada]);
+        return cerrar(ctx, &pfx, &[finalizada]);
     }
     let dce = es_dce(&programa);
     let vencido = dias < 0;
@@ -647,6 +915,12 @@ fn informes(ctx: &mut Ctx, f: &Fila) -> String {
     let mut frags = Vec::new();
     if vencido && historia::informe_pendiente(ctx, &programa, Some(fv), &evidencia) {
         ctx.marcar(2, "I01_ESCRITO_PENDIENTE", "Informe vencido en RUS con escrito de informe pendiente de resolver: no se pide cuenta");
+        if ctx.obs() {
+            // Decisiones 13 y 14: vencimiento de RUS y bandeja; sin correo ni proyecto que pidan cuenta del mismo informe.
+            let k = if dce { "REGISTRO.I01_PENDIENTE_DCE" } else { "REGISTRO.I01_PENDIENTE_GENERAL" };
+            frags.extend(ctx.render(k, &[("FECHA_VENCIMIENTO", fecha_es(fv))]));
+            ctx.explicar("Informe vencido con escrito pendiente atribuible al mismo informe: se omiten el correo y el proyecto que piden cuenta de ese informe (decisión 14).");
+        }
         frags.extend(ctx.render("HISTORIA.INFORME_AVANCE_PENDIENTE", &[]));
     } else {
         let desde = vencido.then_some(fv);
@@ -679,7 +953,23 @@ fn informes(ctx: &mut Ctx, f: &Fila) -> String {
         } else {
             "INFORMES.I02_POR_VENCER_GENERAL"
         };
-        frags.extend(ctx.render(llave, &vars));
+        let peticion = ctx.peticion_cuenta.filter(|p| ctx.obs() && *p <= ctx.hoy);
+        if let Some(fp) = peticion.filter(|_| matches!(llave, "INFORMES.I01_VENCIDO_DCE" | "INFORMES.I01_VENCIDO_GENERAL")) {
+            // Decisiones 15 y 16 (I-B): plazo desde la petición de cuenta indicada por el revisor para este informe.
+            let plazo = ctx.p("peticion_cuenta");
+            vars.push(("FECHA_PETICION", fecha_es(fp)));
+            if (ctx.hoy - fp).num_days() < plazo {
+                vars.push(("DIAS", plazo.to_string()));
+                vars.push(("INFORME", if dce { "Informe diagnóstico" } else { "Informe de avance" }.into()));
+                frags.extend(ctx.render("REGISTRO.I01_CUENTA_EN_PLAZO", &vars));
+                ctx.explicar(format!("Petición de cuenta del {} indicada por el revisor: el plazo de {plazo} días sigue en curso; no se propone nueva gestión (decisión 16).", fecha_es(fp)));
+            } else {
+                let (k, t) = if dce { ("INFORMES.I01_REITERA_DCE", "REGISTRO.I01_REITERA_DCE") } else { ("INFORMES.I01_REITERA_GENERAL", "REGISTRO.I01_REITERA_GENERAL") };
+                frags.extend(ctx.render_como(k, t, &vars));
+            }
+        } else {
+            frags.extend(ctx.render(llave, &vars));
+        }
         frags.extend(ingreso);
         frags.extend(escrito);
     }
@@ -688,7 +978,7 @@ fn informes(ctx: &mut Ctx, f: &Fila) -> String {
             frags.extend(ctx.render("HISTORIA.J2_ACUMULADOS", &[("N", n.to_string()), ("FECHA", fecha_es(antiguo))]));
         }
     }
-    componer(&pfx, &frags)
+    cerrar(ctx, &pfx, &frags)
 }
 
 /// Avisos que solo se muestran (no cambian la observación): N-01 y N-02.
@@ -748,6 +1038,9 @@ pub(crate) fn evaluar_con_captura(
         consignados: pre.consignados.get(&idx).map_or(&[], Vec::as_slice),
         otros_programas: Vec::new(),
         sin_bitacoras: pre.sin_bitacoras,
+        peticion_cuenta: pre.peticion_cuenta.get(&idx).copied(),
+        explicaciones: Vec::new(),
+        sis: None,
     };
     if mode == Mode::Cumplimiento {
         if let Some(e) = f.date("egreso_proy") {
@@ -779,7 +1072,16 @@ pub(crate) fn evaluar_con_captura(
             eventos.push(e);
         }
     }
-    Resultado { observacion, eventos, marcas: ctx.marcas, avisos: ctx.avisos, otros_programas: ctx.otros_programas }
+    let sufijo_sis = ctx.sis.filter(|s| !observacion.is_empty() && observacion.contains(s.as_str()));
+    Resultado {
+        observacion,
+        eventos,
+        marcas: ctx.marcas,
+        avisos: ctx.avisos,
+        otros_programas: ctx.otros_programas,
+        explicaciones: ctx.explicaciones,
+        sufijo_sis,
+    }
 }
 
 /// Acciones (correos y proyectos) según las reglas aplicadas, nunca por palabras de la observación.
@@ -789,7 +1091,16 @@ pub fn acciones(eventos: &[String], vence_hoja2: Option<NaiveDate>, hoy: NaiveDa
     if has("ESPERA.E05_") {
         a.push("programa_espera");
     }
-    if has("ESPERA.E05_PROYECTO_Y_CORREO") {
+    let es = |k: &str| eventos.iter().any(|e| e == k);
+    if !a.contains(&"programa_espera")
+        && (es("ESPERA.E07_PROYECCION_FUTURA")
+            || es("ESPERA.E07_PROYECCION_MES")
+            || es("ESPERA.E07_VENCIDA_SOLO_CORREO")
+            || es("ESPERA.E07_VENCIDA_PROYECTO_Y_CORREO"))
+    {
+        a.push("programa_espera");
+    }
+    if has("ESPERA.E05_PROYECTO_Y_CORREO") || es("ESPERA.E07_VENCIDA_PROYECTO_Y_CORREO") {
         a.push("PC_IE");
     }
     if has("INFORMES.I01_") {

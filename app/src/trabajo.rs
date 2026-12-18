@@ -48,6 +48,10 @@ pub struct Registro {
     /// Revisión que tenía la copia de Excel al guardarla o al importarla, y la local en ese momento (`sync_base`, `sync_local`).
     pub sync_base: Option<BTreeMap<String, String>>,
     pub sync_local: Option<BTreeMap<String, String>>,
+    /// Decisión 16 (I-B): fecha en que el Tribunal pidió cuenta de este informe, indicada por el revisor.
+    pub peticion_cuenta: Option<NaiveDate>,
+    /// Decisión 62: fundamentos de inclusión u omisión del motor (se muestran a pedido; no van a la observación).
+    pub explicaciones: Vec<String>,
 }
 
 impl Default for Registro {
@@ -77,6 +81,8 @@ impl Default for Registro {
             id_excel: String::new(),
             sync_base: None,
             sync_local: None,
+            peticion_cuenta: None,
+            explicaciones: Vec::new(),
         }
     }
 }
@@ -195,6 +201,8 @@ struct Decision {
     sync_base: Option<BTreeMap<String, String>>,
     #[serde(default)]
     sync_local: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    peticion_cuenta: Option<NaiveDate>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -368,6 +376,11 @@ impl Trabajo {
             ingresos.get(id.as_str()).copied()
         });
         pre.sin_bitacoras = self.paquete.as_ref().is_some_and(|p| p.fuente.bitacoras_omitidas());
+        for (n, i) in filas_idx.iter().enumerate() {
+            if let Some(fecha) = viejos.get(&(i + 1)).and_then(|v| v.peticion_cuenta) {
+                pre.peticion_cuenta.insert(n, fecha);
+            }
+        }
         if let Some(col) = columna_id {
             for (n, f) in filas.iter().enumerate() {
                 let Some(id) = f.values.get(col).map(Cell::display) else { continue };
@@ -411,6 +424,7 @@ impl Trabajo {
                 excluido,
                 fecha_hoja2,
                 otros_programas: r.otros_programas,
+                explicaciones: r.explicaciones,
                 ..Default::default()
             };
             if let Some(res) = self.cols.get("res").and_then(|c| f.values.get(*c)) {
@@ -430,6 +444,7 @@ impl Trabajo {
                 reg.sync_local = v.sync_local.clone();
                 reg.sync_decisiones = v.sync_decisiones.clone();
                 reg.resolucion = v.resolucion.clone();
+                reg.peticion_cuenta = v.peticion_cuenta;
                 if !v.res.is_empty() {
                     reg.res = v.res.clone();
                 }
@@ -601,6 +616,11 @@ impl Trabajo {
             ingresos.get(id.as_str()).copied()
         });
         pre_despues.sin_bitacoras = self.paquete.as_ref().is_some_and(|p| p.fuente.bitacoras_omitidas());
+        for (n, r) in self.registros.iter().enumerate() {
+            if let Some(fecha) = r.peticion_cuenta {
+                pre_despues.peticion_cuenta.insert(n, fecha);
+            }
+        }
         if let Some(col) = columna_id {
             for (n, f) in filas_despues.iter().enumerate() {
                 let Some(id) = f.values.get(col).map(Cell::display) else { continue };
@@ -640,6 +660,7 @@ impl Trabajo {
             reg.avisos = r.avisos;
             reg.excluido = excluido;
             reg.otros_programas = r.otros_programas;
+            reg.explicaciones = r.explicaciones;
         }
         Ok(peers)
     }
@@ -717,6 +738,25 @@ impl Trabajo {
         self.id_registro(r).and_then(|id| self.consignaciones.get(&id).cloned()).unwrap_or_default()
     }
 
+    /// Decisión 16 (I-B): fija o quita la fecha en que el Tribunal pidió cuenta del informe de la fila y recalcula.
+    /// Solo en Informes; una fecha posterior al corte se rechaza.
+    pub fn fijar_peticion_cuenta(&mut self, fila: usize, fecha: Option<NaiveDate>, cfg: &Config) -> Result<(), String> {
+        if self.mode() != Mode::Informes {
+            return Err("La fecha de petición de cuenta solo se indica en Informes.".into());
+        }
+        let corte = self.corte.unwrap_or_else(crate::util::hoy);
+        if fecha.is_some_and(|f| f > corte) {
+            return Err("La fecha de petición de cuenta no puede ser posterior al corte.".into());
+        }
+        let r = self.registros.get_mut(fila).ok_or("Selecciona registros del trabajo actual.")?;
+        if r.peticion_cuenta == fecha {
+            return Ok(());
+        }
+        r.peticion_cuenta = fecha;
+        self.analizar(cfg);
+        Ok(())
+    }
+
     /// P1: marca (o deshace) la constancia de otro programa como consignada y recalcula. Idempotente.
     pub fn consignar(&mut self, fila: usize, programa: &str, consignar: bool, cfg: &Config) -> Option<String> {
         let id = self.id_registro(self.registros.get(fila)?)?;
@@ -772,6 +812,7 @@ impl Trabajo {
                 || r.sync_decisiones.is_some()
                 || !r.id_excel.is_empty()
                 || (!r.resolucion.is_empty() && r.resolucion != "auto")
+                || r.peticion_cuenta.is_some()
             {
                 s.decisiones.insert(
                     r.fila_excel,
@@ -781,6 +822,7 @@ impl Trabajo {
                         anulaciones: r.anulaciones.clone(), sync_anulaciones: r.sync_anulaciones.clone(), sync_decisiones: r.sync_decisiones.clone(),
                         resolucion: r.resolucion.clone(),
                         id_excel: r.id_excel.clone(), sync_base: r.sync_base.clone(), sync_local: r.sync_local.clone(),
+                        peticion_cuenta: r.peticion_cuenta,
                     },
                 );
             }
@@ -791,7 +833,9 @@ impl Trabajo {
 
     fn restaurar(&mut self, cfg: &Config) {
         self.restaurar_desde(&self.sesion_path());
-        if !self.consignaciones.is_empty() || self.registros.iter().any(|r| !r.anulaciones.is_empty()) {
+        if !self.consignaciones.is_empty()
+            || self.registros.iter().any(|r| !r.anulaciones.is_empty() || r.peticion_cuenta.is_some())
+        {
             self.analizar(cfg);
         }
     }
@@ -822,6 +866,7 @@ impl Trabajo {
                 r.id_excel = d.id_excel.clone();
                 r.sync_base = d.sync_base.clone();
                 r.sync_local = d.sync_local.clone();
+                r.peticion_cuenta = d.peticion_cuenta;
                 if !d.res.is_empty() {
                     r.res = d.res.clone();
                 }
@@ -890,6 +935,30 @@ mod tests {
         assert_eq!(w.registros.iter().map(|r| r.seleccionada).collect::<Vec<_>>(), [false, true, false]);
         assert_eq!(w.registros[0].editada.as_deref(), Some("Edición ficticia"));
     }
+    /// Decisión 15: la fecha de petición de cuenta se fija solo en Informes, no después del corte, y sobrevive a la sesión.
+    #[test]
+    fn la_peticion_de_cuenta_se_fija_en_informes_y_sobrevive_a_la_sesion() {
+        let cfg = Config::default();
+        let fecha = chrono::NaiveDate::from_ymd_opt(2026, 12, 1);
+        let fixture = include_bytes!("../../rust/crates/flow-trabajo/tests/datos/paquete_estructura.zip");
+        let corte = chrono::NaiveDate::from_ymd_opt(2026, 12, 18).unwrap();
+                let mut espera = Trabajo { registros: vec![Registro::default()], ..Default::default() };
+        assert!(espera.fijar_peticion_cuenta(0, fecha, &cfg).is_err());
+        let mut w = Trabajo::abrir(PathBuf::from("sintetico.zip"), fixture.to_vec(), Some(Mode::Informes), corte, &cfg).unwrap();
+        assert_eq!(w.mode(), Mode::Informes);
+        assert!(!w.registros.is_empty());
+        assert!(w.fijar_peticion_cuenta(0, chrono::NaiveDate::from_ymd_opt(2026, 12, 19), &cfg).is_err());
+        assert!(w.fijar_peticion_cuenta(w.registros.len(), fecha, &cfg).is_err());
+        w.fijar_peticion_cuenta(0, fecha, &cfg).unwrap();
+        assert_eq!(w.registros[0].peticion_cuenta, fecha);
+        let carpeta = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/test_out");
+        let ruta = carpeta.join(format!("peticion_{}.json", chrono::Utc::now().timestamp_micros()));
+        w.escribir_sesion(&ruta).unwrap();
+        w.registros[0].peticion_cuenta = None;
+        w.restaurar_desde(&ruta);
+        assert_eq!(w.registros[0].peticion_cuenta, fecha);
+    }
+
     /// C2.5: al abrir un paquete sin bitácoras se avisa, y las reglas reciben la marca.
     #[test]
     fn un_paquete_sin_bitacoras_se_abre_con_el_aviso() {
@@ -952,7 +1021,7 @@ mod tests {
     #[ignore = "requiere FLOW_E3_PAQUETE"]
     fn cumplimiento_usa_contexto_e3_del_exportador_python_para_el_proximo_informe() {
         let ruta = crate::prueba_entorno::requerida("FLOW_E3_PAQUETE");
-        let cfg = Config::default();
+        let cfg = Config { reglas_obs_dic2026: false, ..Config::default() };
         let mut trabajo = Trabajo::abrir_archivo(
             ruta.into(),
             Some(Mode::Cumplimiento),
@@ -978,7 +1047,7 @@ mod tests {
     #[ignore = "requiere FLOW_E3_PAQUETE"]
     fn a2_consignacion_p1_y_sesion() {
         let ruta = crate::prueba_entorno::requerida("FLOW_E3_PAQUETE");
-        let cfg = Config::default();
+        let cfg = Config { reglas_obs_dic2026: false, ..Config::default() };
         let mut trabajo = Trabajo::abrir_archivo(
             ruta.clone().into(),
             Some(Mode::Cumplimiento),
@@ -1097,7 +1166,7 @@ mod tests {
             PathBuf::from(ruta).with_file_name("contexto-e3-espera.zip"),
             Some(Mode::Espera),
             "2026-10-19".parse().unwrap(),
-            &Config::default(),
+            &Config { reglas_obs_dic2026: false, ..Config::default() },
         ).unwrap();
         let registro = &trabajo.registros[0];
         assert_eq!(registro.propuesta, concat!(
@@ -1136,7 +1205,7 @@ mod tests {
             PathBuf::from(ruta).with_file_name("contexto-e3-informes.zip"),
             Some(Mode::Informes),
             "2026-10-19".parse().unwrap(),
-            &Config::default(),
+            &Config { reglas_obs_dic2026: false, ..Config::default() },
         ).unwrap();
         let avisos: Vec<_> = trabajo.registros.iter().flat_map(|r| &r.avisos)
             .filter(|a| a.starts_with("CAL-03")).map(String::as_str).collect();
@@ -1149,7 +1218,7 @@ mod tests {
     #[ignore = "requiere FLOW_E3_PAQUETE"]
     fn trabajo_reitera_contexto_e3_del_exportador_python_solo_para_el_ingreso() {
         let ruta = crate::prueba_entorno::requerida("FLOW_E3_PAQUETE");
-        let mut cfg = Config::default();
+        let mut cfg = Config { reglas_obs_dic2026: false, ..Config::default() };
         let mut w = Trabajo::abrir_archivo(
             PathBuf::from(ruta).with_file_name("contexto-e3-reiteracion.zip"),
             Some(Mode::Cumplimiento),
@@ -1364,7 +1433,7 @@ mod tests {
         let filas = esperado["filas"].as_array().unwrap();
         let corte_fijo: NaiveDate = esperado["corte_fijo"].as_str().unwrap().parse().unwrap();
         let corte_movido: NaiveDate = esperado["corte_movido"].as_str().unwrap().parse().unwrap();
-        let cfg = Config::default();
+        let cfg = Config { reglas_obs_dic2026: false, ..Config::default() };
         let mut etapas = 0usize;
         let (mut filas_total, mut identicas, mut r1, mut r6) = (0usize, 0usize, 0usize, 0usize);
         let (mut filas_corte, mut identicas_corte, mut constancias) = (0usize, 0usize, 0usize);

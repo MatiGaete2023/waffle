@@ -613,6 +613,8 @@ pub fn leer_historico(
         .ok_or("HISTORICO_NO_VERIFICADA")?;
     let col = |h: &str| cabecera.iter().position(|c| *c == normalizar(h)).ok_or("HISTORICO_NO_VERIFICADA");
     let (col_fecha, col_causal) = (col("Fecha egreso")?, col("Causal egreso")?);
+    // Decisión 6: «Fecha Ingreso» es opcional; su formato se valida al usarla (`motor::leer_fecha_sis`).
+    let col_ingreso = col("Fecha ingreso").ok();
     let (mut resultado, mut advertencias) = (vec![], vec![]);
     for (i, fila) in filas.iter().enumerate() {
         let c = celdas(*fila);
@@ -625,8 +627,12 @@ pub fn leer_historico(
             continue;
         }
         let literal: serde_json::Map<String, Value> = originales.iter().cloned().zip(valores.iter().map(|v| json!(v))).collect();
-        resultado.push(json!({"Programa":valores[col_programa],"Fecha egreso":valores[col_fecha],"Causal egreso":valores[col_causal],
-            "fila":i + 1,"literal":literal}));
+        let mut leida = json!({"Programa":valores[col_programa],"Fecha egreso":valores[col_fecha],"Causal egreso":valores[col_causal],
+            "fila":i + 1,"literal":literal});
+        if let Some(c) = col_ingreso {
+            leida["Fecha ingreso"] = json!(valores[c]);
+        }
+        resultado.push(leida);
     }
     let campos = campos_titular(&doc, &egreso, &programas);
     let unidos = campos.iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>().join(" | ");

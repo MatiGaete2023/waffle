@@ -289,6 +289,9 @@ pub struct ResumenHistorico {
     pub verificada: bool,
     /// Programas vigentes: fecha de egreso «--» y causal «SIN INFORMACION» en la misma fila.
     pub vigentes: Vec<String>,
+    /// «Fecha Ingreso» de SIS de cada programa vigente (paralela a `vigentes`); None si el paquete no la trae o no se
+    /// pudo leer con un formato inequívoco (decisión 6).
+    pub ingresos: Vec<Option<NaiveDate>>,
     pub filas: usize,
     pub discordante: bool,
 }
@@ -718,6 +721,9 @@ fn contextos(fuente: &Captura, corte: NaiveDate) -> HashMap<String, ContextoFila
     const PERSONA: [&str; 3] = ["source_system", "court_code", "person_id"];
     let escritos_por_consulta = filas_por_consulta(fuente, "escritos");
     let historico_por_consulta = filas_por_consulta(fuente, "historico_proteccion");
+    let formato_ingreso_sis = crate::motor::formato_fecha_sis(
+        historico_por_consulta.values().flatten().map(|f| f.get("ingreso_date")),
+    );
     let historia_por_consulta = filas_por_consulta(fuente, "historia_tramites");
     let bitacora_por_consulta = filas_por_consulta(fuente, "bitacoras");
     let calendario_por_consulta = filas_por_consulta(fuente, "calendarios");
@@ -922,6 +928,7 @@ fn contextos(fuente: &Captura, corte: NaiveDate) -> HashMap<String, ContextoFila
                 )
                 && filas.iter().all(|f| f.get("ownership") == "VERIFICADA");
             let mut vigentes: Vec<String> = Vec::new();
+            let mut ingresos: Vec<Option<NaiveDate>> = Vec::new();
             for f in filas.iter().filter(|_| verificada) {
                 let fecha = f.get("egreso_date").trim();
                 let sin_fecha = fecha.chars().count() == 2
@@ -939,6 +946,7 @@ fn contextos(fuente: &Captura, corte: NaiveDate) -> HashMap<String, ContextoFila
                     && !vigentes.contains(&nombre)
                 {
                     vigentes.push(nombre);
+                    ingresos.push(crate::motor::leer_fecha_sis(f.get("ingreso_date"), formato_ingreso_sis));
                 }
             }
             ctx.historico = Some(ResumenHistorico {
@@ -946,6 +954,7 @@ fn contextos(fuente: &Captura, corte: NaiveDate) -> HashMap<String, ContextoFila
                 leido: q.leido.clone(),
                 verificada,
                 vigentes,
+                ingresos,
                 filas: filas.len(),
                 discordante: q.discordante,
             });
