@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><title>Waffle · Informes por vencer</title>
+<link rel="stylesheet" href="panel.css"><link rel="stylesheet" href="lote.css"></head>
+<body><header><b>WAFFLE &nbsp; / &nbsp; RUS</b><span>INFORMES &nbsp; 1.0.0</span></header>
+<main>
+<div class="barra"><h1>Informes por vencer</h1><span class="pill">25 días · Sin envío al tribunal</span></div>
+<section>
+<div class="barra"><button id="elegirLibro" class="sec">Elegir Excel de Waffle</button><input hidden id="libro" type="file" accept=".xlsx"><span id="nombre">Ningún archivo cargado</span>
+<button class="sec" id="cruzar">Actualizar cruce</button></div>
+<div id="general" hidden>
+<div id="totales" class="barra" aria-live="polite"></div>
+<div class="barra"><label for="grupo">Trabajar en</label><select id="grupo"></select><button id="ir">Ir a SITFA</button></div>
+<details><summary>Avance por tribunal y modalidad</summary><div id="grupos"></div></details>
+</div></section>
+<p id="aviso" role="status">Abre Informes en SITFA y carga el libro. Se incluyen las filas ocultas y filtradas (*).</p>
+<div class="barra"><progress hidden id="avance"></progress><button hidden id="detener">Detener después de esta fila</button></div>
+<section hidden id="vista">
+<h2 id="contexto"></h2><div id="resumen"></div>
+<div class="barra"><input type="search" id="buscar" aria-label="Filtrar filas" placeholder="RIT, NNA o programa">
+<select id="filtro" aria-label="Mostrar filas"><option value="">Todas</option><option value="pendiente">Seleccionadas</option><option value="excluida">Excluidas</option><option value="hoy">Revisión de hoy</option><option value="confirmada">Confirmadas</option></select>
+<button id="todas" class="sec">Marcar visibles</button><button id="ninguna" class="sec">Desmarcar visibles</button></div>
+<div class="tabla"><table><thead><tr><th>Incluir</th><th>Fila</th><th>RIT y NNA · Ver texto</th><th>Vence</th><th>Resultado</th></tr></thead><tbody id="items"></tbody></table></div>
+<div id="seleccion"></div>
+<label id="consent"><input type="checkbox" id="autorizar"> Revisé el texto y confirmo las gestiones indicadas. Autorizo estas altas administrativas en estado Realizada.</label>
+<div class="barra"><button id="iniciar">Registrar seleccionadas</button><button id="analizar" class="sec">Revisar sin escribir</button></div>
+</section>
+<section hidden id="revision">
+<h2>Revisión de hoy</h2><p>Compara la actividad del centro con el texto del Excel. Solo se registrarán las que apruebes. Las demás se postergan.</p>
+<div class="barra"><button id="refrescar" class="sec">Releer pendientes</button><button id="elegir" class="sec">Seleccionar revisables de esta vista</button></div>
+<div id="historial"></div><button id="aprobar">Aprobar y registrar (0)</button>
+</section>
+<button id="releer" hidden>Volver a comprobar la última respuesta sin reenviar</button>\n<section hidden id="cierre">
+<div class="barra"><div><h2 id="estado"></h2><span class="nota">La copia incluye todos los lotes confirmados.</span></div>
+<button id="exportar">Finalizar y descargar Excel</button><button class="sec" id="cerrar">Cerrar trabajo</button></div>
+</section>
+<p class="nota">El cruce usa la página actual. Mantén el panel abierto durante el registro. Ante un resultado incierto, revisa la bitácora sin recargar el formulario.</p>
+<dialog id="dialogo"><h2 id="titulo"></h2><p id="detalle"></p><div class="barra"><button id="cancelar" class="sec">Volver</button><button id="aceptar">Continuar</button></div></dialog>
+</main>
+<script src="reglas.js"></script><script src="excel.js"></script><script src="sitfa.js"></script><script src="puente.js"></script>
+<script src="sesion.js"></script><script src="motor.js"></script><script src="lote.js"></script>
+</body></html>

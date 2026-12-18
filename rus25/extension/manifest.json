@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "Waffle · Informes a 25 días",
+  "description": "Informes por vencer. Selección, revisión de hoy y una copia consolidada de Waffle.",
+  "version": "1.0.0",
+  "minimum_chrome_version": "112",
+  "permissions": [
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://familia.pjud.cl/*"
+  ],
+  "action": {
+    "default_title": "Abrir registrador de informes"
+  },
+  "background": {
+    "service_worker": "inicio.js"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'none'; base-uri 'none'"
+  }
+}
