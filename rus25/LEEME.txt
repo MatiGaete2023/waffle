@@ -1,0 +1,43 @@
+WAFFLE · RUS25 · INFORMES POR VENCER · 1.0.0
+18 de diciembre de 2026
+
+Extensión independiente para Chrome en Windows. Usa tu sesión habitual de SITFA. No requiere instalar Python, ejecutar Waffle ni abrir Excel. Admite .xlsx de Waffle sin cifrado, macros ni firma, menores de 65 MB. Requiere permiso para cargar extensiones descomprimidas y descargar archivos.
+
+ACTUALIZAR DESDE 0.2.1
+
+1. Termina cualquier registro en curso y comprueba que tienes el último Excel. Cierra el panel y las bitácoras con la X. Respalda la carpeta anterior fuera de la carpeta instalada.
+2. Extrae el ZIP. Copia el CONTENIDO de extension dentro de la misma carpeta extension que usa Chrome. Acepta el reemplazo. Evita dejar extension dentro de extension. No borres la extensión en Chrome ni sus datos.
+3. Abre chrome://extensions y pulsa Recargar en Waffle. Comprueba que indica 1.0.0. Si es la primera instalación, usa Cargar descomprimida y elige la carpeta que contiene manifest.json, si tu equipo lo permite.
+4. Usa un solo perfil y una sola pestaña de trabajo. El avance no se sincroniza entre equipos. No mezcles versiones. No hay cambio alguno en Flow Rust.
+
+PRIMERA COMPROBACIÓN
+
+Abre Informes, selecciona tribunal, modalidad y Por vencer (a 25 días). Pulsa Buscar medida. Desde esa pestaña abre el icono de Waffle y elige el último Excel actualizado. Comprueba el tribunal y el número de registros. Prueba Revisar sin escribir. Esa acción abre las bitácoras para leerlas y no debe generar altas ni descargas. La primera vez, limita el registro real a una gestión que debas realizar y comprueba su resultado antes de continuar.
+
+TRABAJAR CON EL MISMO EXCEL
+
+• Usa la hoja INFORMES y AP1 = TT. Se incluyen las filas ocultas y filtradas (*). La extensión cruza los códigos de tribunal, causa e ingreso (V, W, X en el formato actual). La vista de SITFA define el plazo y la modalidad. Se toma el texto de OBSERVACION, normalmente AO. Se conserva CC.
+• Un 1 en AP, como número o texto, se respeta. Otros valores, espacios, fórmulas o errores en AP no están vacíos. Las claves ambiguas y los textos que no pueden registrarse se informan en la fila.
+• El resumen superior es de todo el libro. El de la tabla corresponde a la página que se pudo comprobar. El selector Trabajar en indica grupos del libro, no coincidencias aseguradas. Despliega Avance por tribunal y modalidad para ver el detalle.
+• Elige un grupo y pulsa Ir a SITFA. La búsqueda no registra observaciones. Si aparece un error, revisa los filtros, selecciona la combinación y el programa general manualmente, pulsa Buscar medida en SITFA y después Actualizar cruce. Si hay más páginas, avanza en SITFA y actualiza el cruce. Mantén la misma pestaña y el mismo panel.
+• Desmarca lo que quieras excluir. Puedes buscar por RIT, NNA o programa y marcar o desmarcar las visibles. Un filtro de búsqueda solo oculta filas. También se procesarán las seleccionadas fuera del filtro, con aviso. Usa Excluidas para reincorporarlas. Las exclusiones se conservan para el mismo libro.
+• Pulsa el nombre para ver el texto. Comprobar sin escribir inspecciona esa ficha. Registrar solo esta permite el alta individual con confirmación. Para un lote, revisa la selección, confirma las gestiones y pulsa Registrar seleccionadas. Estado administrativo Realizada, sin envío al tribunal. Esta herramienta no envía correos.
+• Deja que termine cada operación. No intervengas en la pestaña de trabajo. Detener después de esta fila deja resolver el intento en curso.
+
+REVISIÓN DE HOY
+
+Cualquier observación del centro con fecha de hoy en Chile continental, incluso de otro usuario u otra etapa, se aparta antes de preparar el alta. Se informa por separado si figura actividad del tribunal. Un texto idéntico ya existente en Informes queda bloqueado aunque sea de otro día. No se asigna TT por detectar una anotación previa.
+
+Revisa las observaciones anteriores y el texto propuesto. Selecciona las que autorizas individualmente o con Seleccionar revisables de esta vista. Pulsa Aprobar y registrar y confirma el detalle. La extensión vuelve a abrir cada bitácora. Si cambió la evidencia, la ficha requiere una decisión nueva. Puedes excluir o dejar pendientes las demás. Al regresar desde otra vista, usa Releer pendientes. La autorización nunca se recupera automáticamente.
+
+FINALIZAR Y RECUPERAR
+
+• Cambia de tribunal o modalidad tantas veces como necesites. No se descarga un Excel por lote. Al terminar pulsa Finalizar y descargar Excel. Revisa el desglose y elige Descargar consolidado. La copia incorpora los 1 numéricos de las altas confirmadas de todos los lotes del libro. El original no se sobrescribe.
+• Verifica la copia en Descargas antes de cerrar. Si cancelaste la descarga, pulsa Volver a descargar. Para continuar con el mismo libro pulsa Actualizar cruce. Para un nuevo trabajo usa la última copia descargada.
+• Si se cerró el panel sin descargar, abre el mismo archivo original sin volver a guardarlo, en el mismo perfil y con la misma extensión. Se recuperan confirmaciones verificables y exclusiones aunque ahora estés en otra vista. Un archivo con bytes distintos se trata como otro libro. El registro local conserva huellas, fila, estado y recibos. No almacena el Excel, nombres ni textos de bitácora. Borrar los datos del perfil puede destruir el avance.
+• Si una operación quedó incierta, NO repitas la observación. Si el panel ofrece Volver a comprobar, conserva abierta la ventana de respuesta y pulsa ese botón. Solo intenta releer la respuesta. No recargues el resultado de un POST ni uses Cancelar en el detalle. Si no hay confirmación, cierra con la X, abre Obs desde SITFA y verifica manualmente. Las reservas inciertas permanecen protegidas y no se marcan como TT. Si constatas el alta por otra vía, concilia manualmente la copia y no repitas el registro.
+• Si la extensión confirma el alta pero falla el almacenamiento local, descarga la copia de emergencia antes de cerrar. Si necesitas retroceder, exporta lo comprobado, verifica los intentos pendientes y vuelve a colocar los archivos de la versión respaldada. Recargar una versión anterior no revierte registros reales.
+
+LÍMITES
+
+Las pruebas se realizaron en Chrome con datos ficticios y un puente de extensión simulado. Queda pendiente validar la extensión cargada en el perfil de destino y el comportamiento real de los filtros, bitácoras y copias en el entorno institucional. No se ejecutaron altas reales durante el desarrollo. Consulta VERIFICACION.md para conocer la cobertura y las limitaciones.
