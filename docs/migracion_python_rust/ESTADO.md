@@ -2,11 +2,11 @@
 
 ## Reglas OBS del 18-dic-2026 sobre Cuaderno · 64 decisiones y riel sin solaparse
 
-**HECHO (`3ad659e` en `estudio/integracion-cuaderno-20261217`, por orden del usuario): entrega [50361713887](https://github.com/MatiGaete2023/waffle/actions/runs/50361713887) con `Flow_Rust_Windows_exe`, CI 50361717359 y Residencia 50361717318 en verde. Falta la revisión del usuario y su decisión sobre MOT-01.** La primera entrega (`e5536d4`, run 50342013644) partió de `estudio/paridad` del 1-dic, sin Cuaderno ni Residencia: **no se instala**.
+**HECHO (`3ad659e` en `estudio/integracion-cuaderno-20261217`, por orden del usuario): entrega [50361713887](https://github.com/MatiGaete2023/waffle/actions/runs/50361713887) con `Flow_Rust_Windows_exe`, CI 50361717359 y Residencia 50361717318 en verde. Falta la revisión del usuario.** La primera entrega (`e5536d4`, run 50342013644) partió de `estudio/paridad` del 1-dic, sin Cuaderno ni Residencia: **no se instala**.
 
 - Reglas OBS (decisiones 1–64, I-B, II-B, III-A, IV-A): interruptor «Reglas OBS del 18-dic-2026» (`reglas_obs_dic2026`, solo con redacción del registro). `TEXTOS_REGISTRO` (24) y `UMBRALES_REGISTRO` (2) van aparte de `TEXTOS`, `TEXTOS_CORREO` (R9) y `UMBRALES`; la paridad no cambia. El detalle está en el registro del 18-dic.
 - SIS: se usa `ingresos_vigentes` de Cuaderno (MOT-01), y el formato de «Fecha ingreso» se deduce del paquete. Con `2/10/2026` y `11/25/2025` del ejemplo SITFA, el formato es mes/día. Una fecha ambigua sin formato deducible no se lee (Cuaderno la leía como día/mes). `ingreso_date` y la extensión del contrato quedaron descartados: Cuaderno lleva la fecha en `raw_json`.
-- **[CONFLICTO_ABIERTO] MOT-01 frente a la decisión 7 y III-A.** Con las reglas OBS, Espera conserva su gestión y agrega «(En SIS consta ingreso efectivo con fecha …)», sin el proyecto de nomenclatura «Ingreso Efectivo». Sin ellas, rige MOT-01. Lo decide el usuario.
+- **MOT-01 frente a la decisión 7: decidido por el usuario el 18-dic-2026 a favor de la decisión 7 (III-A).** Espera conserva su gestión y agrega «(En SIS consta ingreso efectivo con fecha …)», sin el proyecto de nomenclatura «Ingreso Efectivo». MOT-01 queda solo para el modo sin las reglas OBS (interruptor apagado).
 - Interfaz:
   - En ventanas bajas, el pie del riel (Contactos, Ajustes, Tema, Modo seguro) ya no se dibuja sobre «Resguardo»: el riel se desplaza.
   - En Correos, el «×» de cada tarjeta se reserva primero, de modo que un título largo se trunca sin ensanchar la lista ni desplazar el detalle.

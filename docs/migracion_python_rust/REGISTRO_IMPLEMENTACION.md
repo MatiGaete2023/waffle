@@ -632,9 +632,9 @@ E-R3 · Meta 4: contraste ampliado (`92ab9c1`, CI Windows verde, run 45656558813
 - Encargo: aplicar «Waffle · Reglas para generar observaciones» (64 decisiones + I-B, II-B, III-A, IV-A).
 - Error de base: la primera pasada (`e5536d4`, entrega 50342013644) salió de `estudio/paridad` del 1-dic. Se fusionó `estudio/integracion-cuaderno-20261217` (`18e59d3`) sin reescribir historia.
 - Cambio: interruptor `reglas_obs_dic2026`; `TEXTOS_REGISTRO` 24 / `UMBRALES_REGISTRO` 2; `componer_registro`; proyección, prórroga, SIS, otros programas, búsqueda, petición de cuenta y «Fundamentos».
-- SIS: `ingresos_vigentes` de Cuaderno con formato deducido (mes/día en el ejemplo SITFA); [CONFLICTO_ABIERTO] MOT-01 frente a la decisión 7, que rige solo con las reglas OBS.
+- SIS: `ingresos_vigentes` de Cuaderno con formato deducido (mes/día en el ejemplo SITFA); MOT-01 frente a la decisión 7: el usuario eligió la 7 (18-dic); MOT-01 solo sin las reglas OBS.
 - Interfaz: el pie del riel ya no se superpone en ventanas bajas (el riel se desplaza); el «×» de Correos ya no ensancha la lista.
 - Pruebas: `ui_ventana_baja_…` (falla sin la corrección), `mot01_…` en ambos modos, `decisiones_obs`; `probar_app.sh todo` 174 + 222 + 1; verificadores en verde.
 - CI (`3ad659e`): entrega 50361713887 (`Flow_Rust_Windows_exe`), push 50361717359 y Residencia 50361717318 en verde.
-- Pendiente: decisión MOT-01/7; parcial o `BLOQUEADO`: Residencia/sedes, 53, 63, formato SITFA.
+- Pendiente: parcial o `BLOQUEADO`: Residencia/sedes, 53, 63, formato SITFA.
 

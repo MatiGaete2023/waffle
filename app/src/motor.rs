@@ -587,7 +587,7 @@ fn espera(ctx: &mut Ctx, f: &Fila, trib: &str) -> String {
     if let Some(finalizada) = historia::causa_finalizada(ctx, &f.text("rit")) {
         return cerrar(ctx, &pfx, &[finalizada]);
     }
-    // [CONFLICTO_ABIERTO] MOT-01 frente a la decisión 7 y III-A (18-dic-2026): con las reglas OBS, el ingreso efectivo
+    // Decisión del usuario (18-dic-2026): la decisión 7 y III-A prevalecen sobre MOT-01. Con las reglas OBS, el ingreso efectivo
     // en SIS solo agrega su constancia al final y no cambia la gestión base de Espera.
     if ctx.obs() {
         if ctx.sis.is_some() {
