@@ -635,5 +635,6 @@ E-R3 · Meta 4: contraste ampliado (`92ab9c1`, CI Windows verde, run 45656558813
 - SIS: `ingresos_vigentes` de Cuaderno con formato deducido (mes/día en el ejemplo SITFA); [CONFLICTO_ABIERTO] MOT-01 frente a la decisión 7, que rige solo con las reglas OBS.
 - Interfaz: el pie del riel ya no se superpone en ventanas bajas (el riel se desplaza); el «×» de Correos ya no ensancha la lista.
 - Pruebas: `ui_ventana_baja_…` (falla sin la corrección), `mot01_…` en ambos modos, `decisiones_obs`; `probar_app.sh todo` 174 + 222 + 1; verificadores en verde.
-- Pendiente: CI, orden del usuario para el `.exe`, decisión MOT-01/7; parcial o `BLOQUEADO`: Residencia/sedes, 53, 63, formato SITFA.
+- CI (`3ad659e`): entrega 50361713887 (`Flow_Rust_Windows_exe`), push 50361717359 y Residencia 50361717318 en verde.
+- Pendiente: decisión MOT-01/7; parcial o `BLOQUEADO`: Residencia/sedes, 53, 63, formato SITFA.
 
