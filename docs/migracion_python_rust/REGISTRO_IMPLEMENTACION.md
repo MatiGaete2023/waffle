@@ -544,4 +544,5 @@ E-R3 · Meta 4: contraste ampliado (`92ab9c1`, CI Windows verde, run 45656558813
 - Cambio: interruptor `reglas_obs_dic2026` (solo con `redaccion_registro`); `TEXTOS_REGISTRO` 24 y `UMBRALES_REGISTRO` 2, separados de los bloques de paridad; `componer_registro`; proyección I-B, prórroga II-B, constancia SIS III-A, otros programas IV-A, búsqueda por ciclo, petición de cuenta por fila (UI y sesión), «Fundamentos» en Revisión.
 - Datos: «Fecha ingreso» del histórico → `ingreso_date` (extensión aditiva); el formato día/mes o mes/día se deduce y, si es ambiguo, no se consigna.
 - Pruebas: `motor::decisiones_obs` (39 decisiones contadas), `reglas_obs_dic2026_ignoran_la_fecha_sis_y_no_reducen_la_mayoria`, `la_peticion_de_cuenta_se_fija_en_informes_y_sobrevive_a_la_sesion`; `probar_app.sh todo` 152 + 177 + 1; verificadores en verde.
-- Pendiente: CI; parcial o `BLOQUEADO`: planilla de Residencia, sedes, decisión 53 y formato SITFA real de «Fecha Ingreso». Sin `.exe` ni push a `estudio/` hasta que el usuario lo confirme.
+- CI: push 50342016729 y entrega 50342013644 en verde (`Flow_Rust_Windows_exe`), por orden del usuario.
+- Pendiente: parcial o `BLOQUEADO`: planilla de Residencia, sedes, decisión 53 y formato SITFA real de «Fecha Ingreso».

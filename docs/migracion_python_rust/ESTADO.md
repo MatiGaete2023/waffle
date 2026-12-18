@@ -6,9 +6,9 @@ Actualizado: 18 de diciembre de 2026 (ver «Reglas OBS del 18-dic-2026»). Antes
 - Rama única: `estudio/paridad-python-rust-20261119`.
 - Estados: **Sí** (existe y tiene contraste con Python), **Parcial** (falta lo que se indica), **No** (ausente). Ninguno significa «aceptado»: eso solo lo declara el usuario en un acta.
 
-## Reglas OBS del 18-dic-2026 · 64 decisiones (rama `claude/sweet-goodall-0aky0l`)
+## Reglas OBS del 18-dic-2026 · 64 decisiones
 
-**ABIERTO: implementado y probado en local; falta la CI y la revisión del usuario.** No se ha empujado a `estudio/` ni se ha compilado el `.exe`: el usuario debe confirmarlo. La fuente es «Waffle · Reglas para generar observaciones» (64 decisiones y las precisiones I-B, II-B, III-A y IV-A).
+**HECHO (`e5536d4`, CI en verde: push 50342016729 y entrega 50342013644 con `Flow_Rust_Windows_exe`); falta la revisión del usuario.** Empujado a `estudio/` y `.exe` compilado por orden expresa del usuario. La fuente es «Waffle · Reglas para generar observaciones» (64 decisiones y las precisiones I-B, II-B, III-A y IV-A).
 
 - Interruptor en Ajustes: «Reglas OBS del 18-dic-2026» (`Config.reglas_obs_dic2026`, activado por omisión). Solo actúa junto con la redacción del registro. Los textos y umbrales nuevos van en `TEXTOS_REGISTRO` (24) y `UMBRALES_REGISTRO` (`peticion_cuenta` 30 y `similitud_programas` 80 %). `TEXTOS`, `UMBRALES`, `textos_base.json` y la paridad con Python no cambian.
 - Espera: proyección futura, del mes o vencida (I-B); constancia de ingreso efectivo en SIS al final (III-A); DCE con su texto ordinario.
